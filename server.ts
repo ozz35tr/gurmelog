@@ -1,0 +1,88 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import {
+  handleBackup,
+  handleBootstrap,
+  handleFavorites,
+  handleImage,
+  handleMigrate,
+  handlePlaces,
+  handleReviewLikes,
+  handleReviews,
+  handleWishlist,
+} from './server/apiHandlers.js';
+import {
+  handleAutofillPlace,
+  handleResolveDispatch,
+  handleResolveMapsLink,
+  handleResolveSocialLink,
+  handleReverseGeocode,
+} from './server/externalResolvers.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+
+  app.all('/api/bootstrap', (req, res) => void handleBootstrap(req, res));
+  app.get('/api/image', (req, res) => void handleImage(req, res));
+  app.all('/api/places', (req, res) => void handlePlaces(req, res));
+  app.all('/api/reviews', (req, res) => void handleReviews(req, res));
+  app.all('/api/favorites', (req, res) => void handleFavorites(req, res));
+  app.all('/api/review-likes', (req, res) => void handleReviewLikes(req, res));
+  app.all('/api/wishlist', (req, res) => void handleWishlist(req, res));
+  app.all('/api/migrate', (req, res) => void handleMigrate(req, res));
+  app.all('/api/backup', (req, res) => void handleBackup(req, res));
+
+  app.all('/api/resolve', (req, res) => void handleResolveDispatch(req, res));
+  app.get('/api/resolve-maps-link', (req, res) => void handleResolveMapsLink(req, res));
+  app.get('/api/resolve-social-link', (req, res) => void handleResolveSocialLink(req, res));
+  app.get('/api/reverse-geocode', (req, res) => void handleReverseGeocode(req, res));
+  app.post('/api/autofill-place', (req, res) => void handleAutofillPlace(req, res));
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+
+    if (process.env.DISABLE_HMR === 'true') {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result?.code) {
+            next();
+            return;
+          }
+          const patched = result.code
+            .replace('await wsTransport.connect(handlers);', 'return;')
+            .replace(
+              'ws.send(JSON.stringify(data));',
+              'if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));'
+            );
+          res.type('application/javascript').send(patched);
+        } catch {
+          next();
+        }
+      });
+    }
+
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(import.meta.dirname, 'dist');
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(express.static(distDir, { maxAge: '1h' }));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer();

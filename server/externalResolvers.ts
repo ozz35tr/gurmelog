@@ -1,0 +1,2093 @@
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { getQueryParam, readJsonBody, sendJson, type UnifiedRequest, type UnifiedResponse } from './httpUtils.js';
+
+const ALLOWED_MAPS_HOSTS = [
+  'maps.app.goo.gl',
+  'search.app.goo.gl',
+  'goo.gl',
+  'app.goo.gl',
+  'g.page',
+  'share.google',
+  'www.share.google',
+  'maps.google.com',
+  'www.google.com',
+  'google.com',
+];
+
+export function isAllowedGoogleMapsUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    const allowed =
+      ALLOWED_MAPS_HOSTS.includes(host) || /^(www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(host);
+    return allowed ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedMapsRedirectHopUrl(rawUrl: string): URL | null {
+  const direct = isAllowedGoogleMapsUrl(rawUrl);
+  if (direct) return direct;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (/^consent\.google\.[a-z.]{2,6}$/i.test(host)) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidResolvedCoordPair(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    (lat !== 0 || lng !== 0)
+  );
+}
+
+function extractCoordsFromGoogleHtml(html: string): { lat: number; lng: number } | null {
+  if (!html) return null;
+
+  const tryPair = (latRaw: string | undefined, lngRaw: string | undefined) => {
+    if (!latRaw || !lngRaw) return null;
+    const lat = Number(latRaw);
+    const lng = Number(lngRaw);
+    return isValidResolvedCoordPair(lat, lng) ? { lat, lng } : null;
+  };
+
+  // 1) og:url / canonical URL often contains @lat,lng or !3dLAT!4dLNG
+  const ogUrl = extractMetaTag(html, 'og:url');
+  if (ogUrl) {
+    const fromOg = parseDetailsFromUrl(ogUrl);
+    if (typeof fromOg.lat === 'number' && typeof fromOg.lng === 'number') {
+      return { lat: fromOg.lat, lng: fromOg.lng };
+    }
+  }
+
+  // 2) og:image / staticmap URL contains center=LAT,LNG or markers=LAT,LNG or ll=LAT,LNG
+  const ogImage = extractMetaTag(html, 'og:image');
+  if (ogImage) {
+    try {
+      const imgUrl = new URL(ogImage);
+      for (const key of ['center', 'll', 'markers']) {
+        const val = imgUrl.searchParams.get(key) || '';
+        const match = val.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+        const pair = tryPair(match?.[1], match?.[2]);
+        if (pair) return pair;
+      }
+    } catch {
+      const staticMatch = ogImage.match(/(?:center|ll|markers)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
+      const pair = tryPair(staticMatch?.[1], staticMatch?.[2]);
+      if (pair) return pair;
+    }
+  }
+
+  // 3) Embedded protobuf / URL markers in Google Maps HTML (!3dLAT!4dLNG, @LAT,LNG, [null,null,LAT,LNG])
+  const d3Match = html.match(/!3d(-?\d+\.\d{4,})!4d(-?\d+\.\d{4,})/);
+  const d3Pair = tryPair(d3Match?.[1], d3Match?.[2]);
+  if (d3Pair) return d3Pair;
+
+  const atMatch = html.match(/@(-?\d+\.\d{4,}),(-?\d+\.\d{4,})/);
+  const atPair = tryPair(atMatch?.[1], atMatch?.[2]);
+  if (atPair) return atPair;
+
+  const initMatch = html.match(/\[null,null,(-?\d+\.\d{4,}),(-?\d+\.\d{4,})\]/);
+  const initPair = tryPair(initMatch?.[1], initMatch?.[2]);
+  if (initPair) return initPair;
+
+  return null;
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function extractMetaTag(html: string, property: string): string {
+  const regex = new RegExp(
+    `<meta[^>]+(?:property|name)=["']${property}["'][^>]+content=["']([^"']+)["']`,
+    'i'
+  );
+  const match = html.match(regex);
+  if (match?.[1]) return decodeHtmlEntities(match[1].trim());
+
+  const reverseRegex = new RegExp(
+    `<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${property}["']`,
+    'i'
+  );
+  const reverseMatch = html.match(reverseRegex);
+  return reverseMatch?.[1] ? decodeHtmlEntities(reverseMatch[1].trim()) : '';
+}
+
+function parseDetailsFromUrl(
+  urlStr: string,
+  depth = 0
+): {
+  name: string;
+  lat?: number;
+  lng?: number;
+  unwrappedUrl?: string;
+} {
+  try {
+    const parsed = new URL(urlStr);
+    const hostLower = parsed.hostname.toLowerCase();
+    const pathnameLower = parsed.pathname.toLowerCase();
+    const isSorryPage = pathnameLower === '/sorry' || pathnameLower.startsWith('/sorry/');
+    const isConsentPage = /^consent\.google\.[a-z.]{2,6}$/i.test(hostLower);
+    const isShareGoogleRedirect =
+      hostLower === 'share.google' ||
+      hostLower === 'www.share.google' ||
+      pathnameLower === '/share.google';
+
+    if ((isSorryPage || isConsentPage) && depth < 3) {
+      const continueParam = parsed.searchParams.get('continue');
+      if (continueParam && isAllowedGoogleMapsUrl(continueParam)) {
+        const inner = parseDetailsFromUrl(continueParam, depth + 1);
+        return {
+          name: inner.name,
+          lat: inner.lat,
+          lng: inner.lng,
+          unwrappedUrl: inner.unwrappedUrl || continueParam,
+        };
+      }
+      return { name: '' };
+    }
+
+    let name = '';
+    const placeMatch = parsed.pathname.match(/\/maps\/place\/([^/]+)/i);
+    if (placeMatch?.[1]) {
+      name = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+    }
+
+    const qParam = parsed.searchParams.get('q') || parsed.searchParams.get('query') || '';
+    const llParam = parsed.searchParams.get('ll') || parsed.searchParams.get('sll') || '';
+    const coordMatch =
+      urlStr.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+      urlStr.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
+      qParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/) ||
+      llParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/);
+
+    let lat: number | undefined;
+    let lng: number | undefined;
+    if (coordMatch) {
+      const pLat = Number(coordMatch[1]);
+      const pLng = Number(coordMatch[2]);
+      if (isValidResolvedCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+      }
+    } else if (qParam && !name && !isShareGoogleRedirect && !isSorryPage && !isConsentPage) {
+      name = qParam.trim();
+    }
+
+    return { name, lat, lng };
+  } catch {
+    return { name: '' };
+  }
+}
+
+const ALLOWED_SOCIAL_HOSTS = [
+  'instagram.com',
+  'www.instagram.com',
+  'm.instagram.com',
+  'instagr.am',
+];
+
+function isAllowedSocialUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_SOCIAL_HOSTS.includes(host) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeUnicodeEscapes(str: string): string {
+  return str
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\n/g, ' ')
+    .replace(/\\\//g, '/')
+    .replace(/\\"/g, '"');
+}
+
+function stripHtmlTags(str: string): string {
+  return decodeHtmlEntities(str.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isGenericInstagramBoilerplate(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+  return (
+    /^(login\s*[•·-]\s*instagram|instagram|welcome back to instagram)/i.test(clean) ||
+    /sign in to check out what your friends/i.test(clean) ||
+    /create an account or log in to instagram/i.test(clean) ||
+    /giriş yap\s*[•·-]\s*instagram/i.test(clean)
+  );
+}
+
+function extractInstagramUsernameFromUrl(urlStr: string): string {
+  try {
+    const parsed = new URL(urlStr);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return '';
+    const first = segments[0].toLowerCase();
+    const reserved = new Set([
+      'p',
+      'reel',
+      'reels',
+      'tv',
+      'stories',
+      'explore',
+      'accounts',
+      'direct',
+      'share',
+      's',
+      'about',
+      'legal',
+      'developer',
+    ]);
+    if (reserved.has(first)) return '';
+    return segments[0].replace(/^@/, '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function extractShortcodeFromInstagramUrl(urlStr: string): string | null {
+  try {
+    const parsed = new URL(urlStr);
+    const match = parsed.pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+function extractFirstAllowedMapsUrl(text: string): string {
+  if (!text) return '';
+  const matches = text.match(/https?:\/\/[^\s"'<>\\]+/gi) || [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[),.;]+$/, '');
+    const allowed = isAllowedGoogleMapsUrl(cleaned);
+    if (allowed) return allowed.toString();
+  }
+  return '';
+}
+
+function parseInstagramHtmlMetadata(
+  html: string,
+  sourceUrl: string
+): {
+  username: string;
+  displayName: string;
+  description: string;
+  locationText: string;
+  mapsUrl: string;
+} {
+  let username = extractInstagramUsernameFromUrl(sourceUrl);
+  let displayName = '';
+  let description = '';
+  let locationText = '';
+  let mapsUrl = '';
+
+  const titleTagMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const rawTitle = titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].trim()) : '';
+  const ogTitle = extractMetaTag(html, 'og:title');
+  const ogDesc = extractMetaTag(html, 'og:description');
+  const metaDesc = extractMetaTag(html, 'description');
+
+  const candidateTitle = [ogTitle, rawTitle].find((t) => t && !isGenericInstagramBoilerplate(t)) || '';
+  if (candidateTitle) {
+    const handleMatch = candidateTitle.match(/\(@([A-Za-z0-9._]+)\)/);
+    if (handleMatch?.[1] && !username) username = handleMatch[1];
+    const onIgMatch = candidateTitle.match(/^(.+?)\s+(?:on Instagram|Instagram'da)\s*:/i);
+    if (onIgMatch?.[1]) {
+      displayName = onIgMatch[1].trim();
+    } else {
+      displayName = candidateTitle
+        .replace(/\(@[A-Za-z0-9._]+\)/g, '')
+        .replace(/\s*[•·|]\s*Instagram.*$/i, '')
+        .trim();
+    }
+  }
+
+  const candidateDesc = [ogDesc, metaDesc].find((d) => d && !isGenericInstagramBoilerplate(d)) || '';
+  if (candidateDesc) {
+    const fromMatch = candidateDesc.match(/See Instagram photos and videos from\s+(.+?)\s*\(@([A-Za-z0-9._]+)\)/i);
+    if (fromMatch) {
+      if (!displayName) displayName = fromMatch[1].trim();
+      if (!username) username = fromMatch[2].trim();
+    }
+    const postDescMatch = candidateDesc.match(
+      /^\d[\d.,KMBkmb\s]*(?:likes|beğeni)[^-]+-\s*([^\s:]+)\s+(?:on|tarihinde)[^:]*:\s*"?([\s\S]+)"?$/i
+    );
+    if (postDescMatch) {
+      if (!username && !postDescMatch[1].includes(' ')) {
+        username = postDescMatch[1].replace(/^@/, '').trim();
+      }
+      description = postDescMatch[2].replace(/^"|"$/g, '').trim();
+    } else if (!/^[\d.,KMBkmb\s]+Followers/i.test(candidateDesc)) {
+      description = candidateDesc;
+    }
+  }
+
+  const jsonFullName = html.match(/"full_name"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  if (jsonFullName?.[1] && !displayName) {
+    const decoded = decodeUnicodeEscapes(jsonFullName[1]).trim();
+    if (decoded && !isGenericInstagramBoilerplate(decoded)) displayName = decoded;
+  }
+
+  const jsonBio = html.match(/"biography"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  if (jsonBio?.[1]) {
+    const decoded = decodeUnicodeEscapes(jsonBio[1]).trim();
+    if (decoded) description = description ? `${decoded} · ${description}` : decoded;
+  }
+
+  const jsonCity = html.match(/"city_name"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  const jsonStreet = html.match(/"street_address"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  const jsonLocName = html.match(/"location"\s*:\s*\{[^}]*"name"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  const locParts = [
+    jsonStreet?.[1] ? decodeUnicodeEscapes(jsonStreet[1]).trim() : '',
+    jsonCity?.[1] ? decodeUnicodeEscapes(jsonCity[1]).trim() : '',
+    jsonLocName?.[1] ? decodeUnicodeEscapes(jsonLocName[1]).trim() : '',
+  ].filter(Boolean);
+  if (locParts.length > 0) locationText = Array.from(new Set(locParts)).join(', ');
+
+  const embedUsername = html.match(/class=["'][^"']*UsernameText[^"']*["'][^>]*>([^<]+)</i);
+  if (embedUsername?.[1] && !username) {
+    username = decodeHtmlEntities(embedUsername[1]).replace(/^@/, '').trim();
+  }
+  const embedLocation = html.match(/class=["'][^"']*HeaderLocation[^"']*["'][^>]*>([\s\S]*?)<\/a>/i);
+  if (embedLocation?.[1] && !locationText) locationText = stripHtmlTags(embedLocation[1]);
+  const embedCaption = html.match(/class=["'][^"']*Caption[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  if (embedCaption?.[1]) {
+    const cleanCaption = stripHtmlTags(embedCaption[1]);
+    if (cleanCaption && !description) description = cleanCaption;
+  }
+
+  const jsonExtUrl = html.match(/"external_url"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  if (jsonExtUrl?.[1]) {
+    const ext = decodeUnicodeEscapes(jsonExtUrl[1]).trim();
+    const allowedExtMap = extractFirstAllowedMapsUrl(ext);
+    if (allowedExtMap) mapsUrl = allowedExtMap;
+  }
+  if (!mapsUrl && description) mapsUrl = extractFirstAllowedMapsUrl(description);
+
+  if (displayName && /^@[A-Za-z0-9._]+$/.test(displayName)) {
+    if (!username) username = displayName.slice(1);
+    displayName = '';
+  }
+
+  return {
+    username: username.slice(0, 80),
+    displayName: displayName.slice(0, 120),
+    description: description.slice(0, 500),
+    locationText: locationText.slice(0, 120),
+    mapsUrl,
+  };
+}
+
+const ALLOWED_PLACE_CATEGORIES = new Set([
+  'restaurant',
+  'esnaf',
+  'cafe',
+  'bakery',
+  'bistro',
+  'bufe',
+  'bar',
+  'pastane',
+  'hamburger',
+  'kasap',
+  'sarkuteri',
+  'isletme',
+]);
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4Match) return false;
+  const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function sanitizePublicHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (!parsed.hostname.includes('.') || isPrivateOrLocalHostname(parsed.hostname)) return '';
+    return parsed.toString().slice(0, 600);
+  } catch {
+    return '';
+  }
+}
+
+export async function reverseGeocodeAreaFromCoords(
+  lat: number,
+  lng: number
+): Promise<{ area: string; city: string }> {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      String(lat)
+    )}&lon=${encodeURIComponent(String(lng))}&zoom=14&accept-language=tr`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'MekanNotu/1.0',
+        Accept: 'application/json',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) return { area: '', city: '' };
+    const data = (await response.json()) as { address?: Record<string, string | undefined> };
+    const addr = data.address || {};
+    const district =
+      addr.town ||
+      addr.city_district ||
+      addr.suburb ||
+      addr.neighbourhood ||
+      addr.county ||
+      addr.city ||
+      addr.province ||
+      '';
+    const city = addr.province || addr.city || addr.state || '';
+    return { area: district.trim(), city: city.trim() };
+  } catch {
+    return { area: '', city: '' };
+  }
+}
+
+async function geocodePlaceCoords(query: string): Promise<{ lat: number; lng: number } | null> {
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return null;
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
+      trimmed
+    )}&countrycodes=tr&limit=1&accept-language=tr`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'MekanNotu/1.0',
+        Accept: 'application/json',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!response.ok) return null;
+    const rows = (await response.json()) as Array<{ lat?: string; lon?: string }>;
+    const first = rows?.[0];
+    if (!first?.lat || !first?.lon) return null;
+    const lat = Number(first.lat);
+    const lng = Number(first.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return { lat, lng };
+  } catch {
+    return null;
+  }
+}
+
+export async function handleResolveMapsLink(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const rawUrl = getQueryParam(req, 'url').trim();
+  const hintName = getQueryParam(req, 'hintName').trim().slice(0, 120);
+  const hintArea = getQueryParam(req, 'hintArea').trim().slice(0, 80);
+  const initial = isAllowedGoogleMapsUrl(rawUrl);
+
+  if (!initial) {
+    sendJson(res, 400, { error: 'Geçerli bir Google Haritalar bağlantısı giriniz.' });
+    return;
+  }
+
+  let currentUrl = initial.toString();
+  let finalHtml = '';
+
+  try {
+    for (let hop = 0; hop < 8; hop += 1) {
+      const response = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; MekanNotu/1.0)',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+
+      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && location) {
+        const nextAbsolute = new URL(location, currentUrl).toString();
+        const allowedHop = isAllowedMapsRedirectHopUrl(nextAbsolute);
+        if (!allowedHop) break;
+        const unwrapped = parseDetailsFromUrl(allowedHop.toString());
+        currentUrl = unwrapped.unwrappedUrl || allowedHop.toString();
+        continue;
+      }
+
+      if (response.ok) {
+        const text = await response.text();
+        finalHtml = text.slice(0, 180000);
+      }
+      break;
+    }
+
+    let urlInfo = parseDetailsFromUrl(currentUrl);
+    if (urlInfo.unwrappedUrl) currentUrl = urlInfo.unwrappedUrl;
+    let name = urlInfo.name;
+    let address = '';
+
+    if (finalHtml) {
+      const continueMatch = finalHtml.match(
+        /<input[^>]+name=["']continue["'][^>]+value=["']([^"']+)["']/i
+      );
+      const titleUrlMatch = finalHtml.match(/<title>(https?:\/\/[^<]+)<\/title>/i);
+      const refreshMatch = finalHtml.match(
+        /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'>\s]+)/i
+      );
+      const embeddedTargetRaw = decodeHtmlEntities(
+        (continueMatch?.[1] || titleUrlMatch?.[1] || refreshMatch?.[1] || '').trim()
+      );
+      if (embeddedTargetRaw) {
+        const allowedEmbedded = isAllowedGoogleMapsUrl(embeddedTargetRaw);
+        if (allowedEmbedded) {
+          const embeddedInfo = parseDetailsFromUrl(allowedEmbedded.toString());
+          if (!name && embeddedInfo.name) name = embeddedInfo.name;
+          if (urlInfo.lat === undefined && embeddedInfo.lat !== undefined) {
+            urlInfo = { ...urlInfo, lat: embeddedInfo.lat, lng: embeddedInfo.lng };
+          }
+          currentUrl = embeddedInfo.unwrappedUrl || allowedEmbedded.toString();
+        }
+      }
+
+      if (urlInfo.lat === undefined || urlInfo.lng === undefined) {
+        const htmlCoords = extractCoordsFromGoogleHtml(finalHtml);
+        if (htmlCoords) {
+          urlInfo = { ...urlInfo, lat: htmlCoords.lat, lng: htmlCoords.lng };
+        }
+      }
+
+      const ogTitle = extractMetaTag(finalHtml, 'og:title');
+      const ogDesc = extractMetaTag(finalHtml, 'og:description');
+      const cleanOgTitle = ogTitle.replace(/\s*[-·]\s*Google\s*(Maps|Haritalar)\s*$/i, '').trim();
+
+      if (
+        cleanOgTitle &&
+        !/^https?:\/\//i.test(cleanOgTitle) &&
+        !/^Google\s*(Maps|Haritalar)$/i.test(cleanOgTitle) &&
+        (!name || name.length < 2)
+      ) {
+        name = cleanOgTitle;
+      }
+
+      if (ogDesc && !/Find local businesses/i.test(ogDesc) && !/Yerel işletmeleri/i.test(ogDesc)) {
+        address = ogDesc.replace(/^★+\s*[\d.,]+\s*·\s*/u, '').trim();
+      }
+    }
+
+    let photoDataUrl = '';
+    if (finalHtml) {
+      const ogImage = extractMetaTag(finalHtml, 'og:image');
+      if (ogImage) {
+        photoDataUrl = await fetchAndEncodeGooglePhotoUrl(ogImage);
+      }
+    }
+
+    const effectiveName = name || hintName;
+    const effectiveAreaHint = address || hintArea;
+    const missingCoords =
+      typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number';
+
+    if (
+      (missingCoords || !photoDataUrl) &&
+      (effectiveName || (typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number'))
+    ) {
+      const googleMapsApiKey =
+        process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+      if (googleMapsApiKey && Date.now() >= googlePlacesCooldownUntil) {
+        try {
+          const query = effectiveName
+            ? [effectiveName, effectiveAreaHint].filter(Boolean).join(' ')
+            : `${urlInfo.lat},${urlInfo.lng}`;
+          const placesLookup = await searchPlacesWithGooglePlacesApi({
+            apiKey: googleMapsApiKey,
+            textQuery: query,
+            locationBias:
+              typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number'
+                ? { lat: urlInfo.lat, lng: urlInfo.lng }
+                : undefined,
+            pageSize: 1,
+          });
+          if (placesLookup.ok && placesLookup.candidates[0]) {
+            const top = placesLookup.candidates[0];
+            if (!photoDataUrl && top.photoDataUrl) {
+              photoDataUrl = top.photoDataUrl;
+            }
+            if (missingCoords && typeof top.lat === 'number' && typeof top.lng === 'number') {
+              urlInfo = { ...urlInfo, lat: top.lat, lng: top.lng };
+            }
+            if (!address && (top.locationArea || top.address)) {
+              address = top.locationArea || top.address || '';
+            }
+            if (!name && top.name) {
+              name = top.name;
+            }
+          } else if (!placesLookup.ok && placesLookup.status === 429) {
+            googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+          }
+        } catch {
+          // Places lookup is optional; ignore errors
+        }
+      }
+    }
+
+    // Free OpenStreetMap Nominatim coordinate fallback if URL/HTML/Places did not yield coords
+    if ((typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number') && effectiveName) {
+      const queries = Array.from(
+        new Set(
+          [
+            [effectiveName, effectiveAreaHint].filter(Boolean).join(', '),
+            hintArea ? `${effectiveName} ${hintArea}` : '',
+            effectiveName,
+          ].filter((q) => q.trim().length >= 3)
+        )
+      );
+      for (const q of queries) {
+        const geo = await geocodePlaceCoords(q);
+        if (geo && isValidResolvedCoordPair(geo.lat, geo.lng)) {
+          urlInfo = { ...urlInfo, lat: geo.lat, lng: geo.lng };
+          break;
+        }
+      }
+    }
+
+    if (!address && typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number') {
+      const geo = await reverseGeocodeAreaFromCoords(urlInfo.lat, urlInfo.lng);
+      if (geo.area && geo.city && geo.area.toLowerCase() !== geo.city.toLowerCase()) {
+        address = `${geo.area}, ${geo.city}`;
+      } else if (geo.area || geo.city) {
+        address = geo.area || geo.city;
+      }
+    }
+
+    sendJson(res, 200, {
+      resolvedUrl: currentUrl,
+      name,
+      address,
+      ...(photoDataUrl ? { photoDataUrl } : {}),
+      lat: urlInfo.lat,
+      lng: urlInfo.lng,
+    });
+  } catch {
+    const urlInfo = parseDetailsFromUrl(currentUrl);
+    sendJson(res, 200, {
+      resolvedUrl: currentUrl,
+      name: urlInfo.name,
+      address: '',
+      lat: urlInfo.lat,
+      lng: urlInfo.lng,
+    });
+  }
+}
+
+export async function handleResolveSocialLink(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const rawUrl = getQueryParam(req, 'url').trim();
+  const initial = isAllowedSocialUrl(rawUrl);
+
+  if (!initial) {
+    sendJson(res, 400, { error: 'Geçerli bir Instagram bağlantısı giriniz.' });
+    return;
+  }
+
+  let currentUrl = initial.toString();
+  let finalHtml = '';
+
+  const fetchWithBotUa = async (targetUrl: string, ua: string) => {
+    return fetch(targetUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': ua,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(5500),
+    });
+  };
+
+  try {
+    for (let hop = 0; hop < 5; hop += 1) {
+      const response = await fetchWithBotUa(currentUrl, 'TelegramBot (like TwitterBot)');
+      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && location) {
+        const nextAbsolute = new URL(location, currentUrl);
+        if (nextAbsolute.pathname.toLowerCase().startsWith('/accounts/login')) break;
+        const allowedNext = isAllowedSocialUrl(nextAbsolute.toString());
+        if (!allowedNext) break;
+        currentUrl = allowedNext.toString();
+        continue;
+      }
+      if (response.ok) {
+        const text = await response.text();
+        finalHtml = text.slice(0, 160000);
+      }
+      break;
+    }
+
+    let meta = parseInstagramHtmlMetadata(finalHtml, currentUrl);
+
+    const shortcode = extractShortcodeFromInstagramUrl(currentUrl);
+    if (shortcode && (!meta.description || !meta.username || !meta.locationText)) {
+      try {
+        const embedUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/embed/captioned/`;
+        const embedRes = await fetchWithBotUa(embedUrl, 'Mozilla/5.0 (compatible; MekanNotu/1.0)');
+        if (embedRes.ok) {
+          const embedHtml = (await embedRes.text()).slice(0, 160000);
+          const embedMeta = parseInstagramHtmlMetadata(embedHtml, currentUrl);
+          meta = {
+            username: meta.username || embedMeta.username,
+            displayName: meta.displayName || embedMeta.displayName,
+            description: meta.description || embedMeta.description,
+            locationText: meta.locationText || embedMeta.locationText,
+            mapsUrl: meta.mapsUrl || embedMeta.mapsUrl,
+          };
+        }
+      } catch {
+        // Ignore embed fetch errors
+      }
+    }
+
+    sendJson(res, 200, {
+      resolvedUrl: currentUrl,
+      username: meta.username,
+      displayName: meta.displayName,
+      description: meta.description,
+      locationText: meta.locationText,
+      mapsUrl: meta.mapsUrl,
+    });
+  } catch {
+    sendJson(res, 200, {
+      resolvedUrl: currentUrl,
+      username: extractInstagramUsernameFromUrl(currentUrl),
+      displayName: '',
+      description: '',
+      locationText: '',
+      mapsUrl: '',
+    });
+  }
+}
+
+export async function handleReverseGeocode(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const lat = Number(getQueryParam(req, 'lat'));
+  const lng = Number(getQueryParam(req, 'lng'));
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    sendJson(res, 400, { error: 'Geçersiz koordinat.' });
+    return;
+  }
+
+  const geo = await reverseGeocodeAreaFromCoords(lat, lng);
+  sendJson(res, 200, geo);
+}
+
+export interface AutoFillPlaceCandidate {
+  placeId?: string;
+  name: string;
+  category: string;
+  categoryLabel?: string;
+  address?: string;
+  locationArea: string;
+  cuisineTypes: string[];
+  mapsUrl: string;
+  promoUrl: string;
+  noteSnippet: string;
+  photoDataUrl?: string;
+  lat?: number;
+  lng?: number;
+}
+
+interface GooglePlaceAddressComponent {
+  longText?: string;
+  shortText?: string;
+  types?: string[];
+}
+
+interface GooglePlacesPhoto {
+  name?: string;
+  widthPx?: number;
+  heightPx?: number;
+}
+
+interface GooglePlacesTextSearchPlace {
+  id?: string;
+  displayName?: { text?: string; languageCode?: string };
+  formattedAddress?: string;
+  shortFormattedAddress?: string;
+  addressComponents?: GooglePlaceAddressComponent[];
+  location?: { latitude?: number; longitude?: number };
+  googleMapsUri?: string;
+  primaryType?: string;
+  primaryTypeDisplayName?: { text?: string; languageCode?: string };
+  types?: string[];
+  websiteUri?: string;
+  photos?: GooglePlacesPhoto[];
+}
+
+function isAllowedGooglePhotoHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'streetviewpixels-pa.googleapis.com' ||
+    /^lh[3-6]\.googleusercontent\.com$/.test(host) ||
+    /^geo\d\.ggpht\.com$/.test(host)
+  );
+}
+
+async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return '';
+    if (!isAllowedGooglePhotoHost(parsed.hostname)) return '';
+    const fullLower = parsed.toString().toLowerCase();
+    if (
+      fullLower.includes('gstatic.com') ||
+      fullLower.includes('google_logo') ||
+      fullLower.includes('maps_logo') ||
+      fullLower.includes('staticmap') ||
+      fullLower.includes('/maps/vt')
+    ) {
+      return '';
+    }
+
+    const res = await fetch(parsed.toString(), {
+      method: 'GET',
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return '';
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!contentType.startsWith('image/')) return '';
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.byteLength < 1000 || buffer.byteLength > 135000) return '';
+    return `data:${contentType};base64,${buffer.toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
+async function fetchGooglePlacePhotoDataUrl(
+  photoResourceName: string,
+  apiKey: string
+): Promise<string> {
+  const cleanName = photoResourceName.trim();
+  if (!cleanName || !/^places\/[^/]+\/photos\/[^/]+$/i.test(cleanName)) return '';
+  try {
+    const mediaMetaRes = await fetch(
+      `https://places.googleapis.com/v1/${cleanName}/media?maxWidthPx=480&skipHttpRedirect=true`,
+      {
+        method: 'GET',
+        headers: {
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!mediaMetaRes.ok) return '';
+    const mediaJson = (await mediaMetaRes.json()) as { photoUri?: string };
+    if (!mediaJson.photoUri) return '';
+    return await fetchAndEncodeGooglePhotoUrl(mediaJson.photoUri);
+  } catch {
+    return '';
+  }
+}
+
+function foldTurkishText(value: string): string {
+  return value
+    .toLocaleLowerCase('tr')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractLocationAreaFromGooglePlace(place: GooglePlacesTextSearchPlace): string {
+  const components = Array.isArray(place.addressComponents) ? place.addressComponents : [];
+  const findComponent = (targetTypes: string[]): string => {
+    for (const type of targetTypes) {
+      const match = components.find((c) => Array.isArray(c.types) && c.types.includes(type));
+      const text = (match?.longText || match?.shortText || '').trim();
+      if (text) return text;
+    }
+    return '';
+  };
+
+  const cleanNeighborhood = (raw: string): string =>
+    raw.replace(/\s+(Mahallesi|Mah\.|Mh\.)$/i, '').trim();
+
+  const neighborhood = cleanNeighborhood(
+    findComponent(['neighborhood', 'sublocality_level_2', 'sublocality_level_1', 'sublocality'])
+  );
+  const district = findComponent([
+    'administrative_area_level_2',
+    'locality',
+    'postal_town',
+  ]);
+  const province = findComponent(['administrative_area_level_1']);
+
+  if (district && province && foldTurkishText(district) !== foldTurkishText(province)) {
+    if (
+      neighborhood &&
+      foldTurkishText(neighborhood) !== foldTurkishText(district) &&
+      foldTurkishText(neighborhood) !== foldTurkishText(province) &&
+      neighborhood.length <= 24
+    ) {
+      return `${neighborhood}, ${district}`.slice(0, 80);
+    }
+    return `${district}, ${province}`.slice(0, 80);
+  }
+
+  if (neighborhood && (district || province)) {
+    const parent = district || province;
+    if (foldTurkishText(neighborhood) !== foldTurkishText(parent)) {
+      return `${neighborhood}, ${parent}`.slice(0, 80);
+    }
+  }
+
+  if (district || province) {
+    return (district || province).slice(0, 80);
+  }
+
+  const rawAddress = (place.shortFormattedAddress || place.formattedAddress || '')
+    .replace(/,\s*(Türkiye|Turkey)$/i, '')
+    .trim();
+  if (!rawAddress) return '';
+
+  const slashMatch = rawAddress.match(
+    /(?:\b\d{5}\s+)?([A-Za-zÇĞIİÖŞÜçğıöşü\s.-]+\/[A-Za-zÇĞIİÖŞÜçğıöşü\s.-]+)$/
+  );
+  if (slashMatch?.[1]) {
+    return slashMatch[1].replace('/', ', ').trim().slice(0, 80);
+  }
+
+  const parts = rawAddress
+    .split(',')
+    .map((p) => p.replace(/\b\d{5}\b/g, '').trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return parts.slice(-2).join(', ').slice(0, 80);
+  }
+  return rawAddress.slice(0, 80);
+}
+
+const SERVER_CUISINE_PATTERNS: readonly { tag: string; patterns: string[] }[] = [
+  { tag: 'Kebap', patterns: ['kebap', 'kebab', 'ocakbasi', 'beyti', 'cag kebap'] },
+  { tag: 'Köfte', patterns: ['kofte', 'inegol', 'akcaabat'] },
+  { tag: 'Et', patterns: ['steak', 'steakhouse', 'kasap', 'pirzola', 'antrikot', 'mangal', 'et lokanta', 'et restoran'] },
+  { tag: 'Tavuk', patterns: ['tavuk', 'pilic', 'kanat', 'chicken'] },
+  { tag: 'Çiğ Köfte', patterns: ['cigkofte', 'cig kofte'] },
+  { tag: 'Kokoreç', patterns: ['kokorec', 'sirdan', 'mumbar', 'uykuluk'] },
+  { tag: 'Hamburger', patterns: ['hamburger', 'burger', 'smash'] },
+  { tag: 'Balık & Deniz Ürünleri', patterns: ['balik', 'deniz urun', 'seafood', 'fish', 'kalamar', 'hamsi'] },
+  { tag: 'Döner & İskender', patterns: ['doner', 'iskender', 'shawarma'] },
+  { tag: 'Lahmacun & Pide', patterns: ['lahmacun', 'pide', 'etli ekmek'] },
+  { tag: 'Pizza', patterns: ['pizza', 'pizzeria', 'napoliten'] },
+  { tag: 'Ev Yemeği', patterns: ['ev yemek', 'sulu yemek', 'esnaf lokanta', 'fasulye', 'corba', 'iskembe', 'kelle paca'] },
+  { tag: 'Kahve & Tatlı', patterns: ['kahve', 'coffee', 'espresso', 'roastery', 'tatli', 'pastane', 'baklava', 'kunefe', 'kadayif', 'waffle', 'dondurma', 'sutlac', 'kruvasan'] },
+  { tag: 'Kahvaltı', patterns: ['kahvalti', 'breakfast', 'brunch', 'serpme', 'boyoz', 'simit'] },
+  { tag: 'Sokak Lezzetleri', patterns: ['kumru', 'tost', 'tantuni', 'midye', 'sogus', 'sandwich', 'sandvic', 'fast_food'] },
+];
+
+function inferCategoryAndCuisinesFromSignals(params: {
+  primaryType?: string;
+  types?: string[];
+  textParts: Array<string | undefined>;
+}): {
+  category: string;
+  cuisineTypes: string[];
+} {
+  const primaryType = (params.primaryType || '').toLowerCase();
+  const types = Array.isArray(params.types) ? params.types.map((t) => t.toLowerCase()) : [];
+  const textSignal = foldTurkishText(
+    [...params.textParts, primaryType, ...types].filter(Boolean).join(' ')
+  );
+
+  const hasKeyword = (kw: string) => textSignal.includes(foldTurkishText(kw));
+
+  const cuisineTypes: string[] = [];
+  for (const entry of SERVER_CUISINE_PATTERNS) {
+    if (cuisineTypes.length >= 4) break;
+    if (entry.patterns.some((p) => hasKeyword(p))) {
+      cuisineTypes.push(entry.tag);
+    }
+  }
+
+  let category = '';
+  const hasType = (candidates: string[]) =>
+    candidates.includes(primaryType) || candidates.some((t) => types.includes(t));
+
+  if (primaryType === 'hamburger_restaurant' || hasKeyword('hamburger') || hasKeyword('burger')) {
+    category = 'hamburger';
+  } else if (primaryType === 'butcher_shop' || primaryType === 'butcher' || (hasKeyword('kasap') && !hasKeyword('doner'))) {
+    category = 'kasap';
+  } else if (hasType(['deli', 'cheese_shop', 'gourmet_grocery_store']) || hasKeyword('sarkuteri')) {
+    category = 'sarkuteri';
+  } else if (
+    hasType(['dessert_shop', 'ice_cream_shop', 'ice_cream', 'pastry_shop', 'pastry', 'confectionery', 'chocolate_shop']) ||
+    ['pastane', 'baklava', 'kunefe', 'dondurma', 'tatli'].some(hasKeyword)
+  ) {
+    category = 'pastane';
+  } else if (
+    hasType(['cafe', 'coffee_shop', 'tea_house']) ||
+    ['kahve', 'coffee', 'espresso', 'roastery'].some(hasKeyword)
+  ) {
+    category = 'cafe';
+  } else if (
+    hasType(['bakery', 'bagel_shop']) ||
+    ['firin', 'ekmek', 'borek', 'boyoz'].some(hasKeyword)
+  ) {
+    category = 'bakery';
+  } else if (
+    ['esnaf', 'lokanta', 'sulu yemek', 'ev yemek', 'corbaci', 'fasulye'].some(hasKeyword)
+  ) {
+    category = 'esnaf';
+  } else if (
+    hasType(['fast_food_restaurant', 'fast_food', 'sandwich_shop', 'meal_takeaway', 'food_court']) ||
+    ['bufe', 'kokorec', 'kumru', 'tantuni', 'midye', 'sogus', 'tost'].some(hasKeyword)
+  ) {
+    category = 'bufe';
+  } else if (hasType(['bar', 'pub', 'wine_bar', 'cocktail_bar', 'night_club', 'biergarten'])) {
+    category = 'bar';
+  } else if (
+    hasType(['bistro', 'steak_house', 'bar_and_grill']) ||
+    ['meyhane', 'ocakbasi', 'bistro', 'steakhouse'].some(hasKeyword)
+  ) {
+    category = 'bistro';
+  } else if (
+    primaryType.includes('restaurant') ||
+    types.some((t) => t === 'restaurant' || t.endsWith('_restaurant')) ||
+    primaryType === 'kebab_shop' ||
+    primaryType === 'seafood_restaurant'
+  ) {
+    category = 'restaurant';
+  } else if (types.includes('food') || types.includes('establishment')) {
+    category = 'isletme';
+  }
+
+  return { category, cuisineTypes };
+}
+
+function inferCategoryAndCuisinesFromGooglePlace(place: GooglePlacesTextSearchPlace): {
+  category: string;
+  cuisineTypes: string[];
+} {
+  return inferCategoryAndCuisinesFromSignals({
+    primaryType: place.primaryType,
+    types: place.types,
+    textParts: [place.displayName?.text, place.primaryTypeDisplayName?.text],
+  });
+}
+
+function buildSearchQueryText(params: {
+  nameHint: string;
+  locationHint: string;
+  mapsUrl: string;
+}): string {
+  let queryName = params.nameHint;
+  if (!queryName && params.mapsUrl) {
+    const parsed = parseDetailsFromUrl(params.mapsUrl);
+    queryName = parsed.name;
+  }
+  const parts = [queryName, params.locationHint].map((s) => s.trim()).filter(Boolean);
+  return parts.join(' ').trim();
+}
+
+async function searchPlacesWithGooglePlacesApi(params: {
+  apiKey: string;
+  textQuery: string;
+  locationBias?: { lat: number; lng: number };
+  pageSize?: number;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  candidates: AutoFillPlaceCandidate[];
+  errorMessage?: string;
+}> {
+  const endpoint = 'https://places.googleapis.com/v1/places:searchText';
+  const fieldMask = [
+    'places.id',
+    'places.displayName',
+    'places.formattedAddress',
+    'places.shortFormattedAddress',
+    'places.addressComponents',
+    'places.location',
+    'places.googleMapsUri',
+    'places.primaryType',
+    'places.primaryTypeDisplayName',
+    'places.types',
+    'places.websiteUri',
+    'places.photos',
+  ].join(',');
+
+  const requestBody: Record<string, unknown> = {
+    textQuery: params.textQuery,
+    languageCode: 'tr',
+    regionCode: 'TR',
+    pageSize: params.pageSize ?? 6,
+  };
+  if (
+    params.locationBias &&
+    Number.isFinite(params.locationBias.lat) &&
+    Number.isFinite(params.locationBias.lng)
+  ) {
+    requestBody.locationBias = {
+      circle: {
+        center: {
+          latitude: params.locationBias.lat,
+          longitude: params.locationBias.lng,
+        },
+        radius: 600.0,
+      },
+    };
+  }
+
+  // Do not automatically retry 429/403/400 responses from Places API (New)
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': params.apiKey,
+      'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+      'X-Goog-FieldMask': fieldMask,
+    },
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (!response.ok) {
+    let message = `Google Places araması başarısız oldu (${response.status}).`;
+    try {
+      const errJson = (await response.json()) as {
+        error?: { message?: string; status?: string };
+      };
+      const rawMsg = errJson?.error?.message || '';
+      if (response.status === 429) {
+        message = 'Google Places arama kotası aşıldı. Lütfen biraz sonra tekrar deneyin.';
+      } else if (response.status === 403) {
+        message = `Google Places API erişim hatası: ${rawMsg || 'Yetki veya API kısıtlaması.'}`;
+      } else if (rawMsg) {
+        message = rawMsg;
+      }
+    } catch {
+      // keep default message
+    }
+    return { ok: false, status: response.status, candidates: [], errorMessage: message };
+  }
+
+  const data = (await response.json()) as { places?: GooglePlacesTextSearchPlace[] };
+  const rawPlaces = Array.isArray(data.places) ? data.places : [];
+
+  const candidates: AutoFillPlaceCandidate[] = [];
+  for (let i = 0; i < rawPlaces.length; i += 1) {
+    const place = rawPlaces[i];
+    const cleanName = (place.displayName?.text || '').trim().slice(0, 100);
+    if (!cleanName) continue;
+
+    const locationArea = extractLocationAreaFromGooglePlace(place);
+    const { category, cuisineTypes } = inferCategoryAndCuisinesFromGooglePlace(place);
+    const address = (place.shortFormattedAddress || place.formattedAddress || '')
+      .replace(/,\s*(Türkiye|Turkey)$/i, '')
+      .trim()
+      .slice(0, 140);
+    const mapsUri =
+      place.googleMapsUri && isAllowedGoogleMapsUrl(place.googleMapsUri)
+        ? place.googleMapsUri.trim()
+        : '';
+
+    const promoUrl = place.websiteUri ? sanitizePublicHttpUrl(place.websiteUri) : '';
+
+    const lat =
+      typeof place.location?.latitude === 'number' && Number.isFinite(place.location.latitude)
+        ? place.location.latitude
+        : undefined;
+    const lng =
+      typeof place.location?.longitude === 'number' && Number.isFinite(place.location.longitude)
+        ? place.location.longitude
+        : undefined;
+
+    let photoDataUrl: string | undefined;
+    if (i === 0 && Array.isArray(place.photos) && place.photos[0]?.name) {
+      const encoded = await fetchGooglePlacePhotoDataUrl(place.photos[0].name, params.apiKey);
+      if (encoded) {
+        photoDataUrl = encoded;
+      }
+    }
+
+    candidates.push({
+      placeId: place.id,
+      name: cleanName,
+      category,
+      categoryLabel: (place.primaryTypeDisplayName?.text || '').trim().slice(0, 50) || undefined,
+      address: address || undefined,
+      locationArea,
+      cuisineTypes,
+      mapsUrl: mapsUri,
+      promoUrl,
+      noteSnippet: '',
+      ...(photoDataUrl ? { photoDataUrl } : {}),
+      lat,
+      lng,
+    });
+  }
+
+  return { ok: true, status: 200, candidates };
+}
+
+interface NominatimSearchRow {
+  osm_type?: string;
+  osm_id?: number;
+  class?: string;
+  type?: string;
+  name?: string;
+  display_name?: string;
+  lat?: string;
+  lon?: string;
+  address?: Record<string, string | undefined>;
+  extratags?: Record<string, string | undefined>;
+  namedetails?: Record<string, string | undefined>;
+}
+
+const OSM_CATEGORY_LABELS_TR: Record<string, string> = {
+  restaurant: 'Restoran',
+  cafe: 'Kafe',
+  fast_food: 'Büfe / Hızlı Yemek',
+  bakery: 'Fırın',
+  pastry: 'Pastane',
+  confectionery: 'Tatlıcı',
+  ice_cream: 'Dondurmacı',
+  bar: 'Bar',
+  pub: 'Pub',
+  butcher: 'Kasap',
+  deli: 'Şarküteri',
+  biergarten: 'Bira Bahçesi',
+};
+
+const OSM_VENUE_CLASSES = new Set(['amenity', 'shop', 'tourism', 'leisure', 'craft']);
+
+function extractLocationAreaFromNominatim(addr?: Record<string, string | undefined>): string {
+  if (!addr) return '';
+  const cleanNeigh = (raw: string) => raw.replace(/\s+(Mahallesi|Mah\.|Mh\.)$/i, '').trim();
+  const neighborhood = cleanNeigh(addr.neighbourhood || addr.suburb || addr.quarter || '');
+  const district = (addr.town || addr.city_district || addr.county || addr.district || '').trim();
+  const province = (addr.province || addr.city || addr.state || '').trim();
+
+  if (district && province && foldTurkishText(district) !== foldTurkishText(province)) {
+    if (
+      neighborhood &&
+      foldTurkishText(neighborhood) !== foldTurkishText(district) &&
+      foldTurkishText(neighborhood) !== foldTurkishText(province) &&
+      neighborhood.length <= 24
+    ) {
+      return `${neighborhood}, ${district}`.slice(0, 80);
+    }
+    return `${district}, ${province}`.slice(0, 80);
+  }
+
+  if (neighborhood && (district || province)) {
+    const parent = district || province;
+    if (foldTurkishText(neighborhood) !== foldTurkishText(parent)) {
+      return `${neighborhood}, ${parent}`.slice(0, 80);
+    }
+  }
+
+  return (district || province || neighborhood).slice(0, 80);
+}
+
+function formatAddressFromNominatim(
+  addr: Record<string, string | undefined> | undefined,
+  displayName: string
+): string {
+  if (addr) {
+    const street = [addr.road || addr.pedestrian || addr.footway, addr.house_number]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    const neighbourhood = (addr.neighbourhood || addr.suburb || '').trim();
+    const district = (addr.town || addr.city_district || addr.county || '').trim();
+    const province = (addr.province || addr.city || '').trim();
+    const parts = [street, neighbourhood, district, province].filter(Boolean);
+    const deduped: string[] = [];
+    for (const part of parts) {
+      if (!deduped.some((existing) => foldTurkishText(existing) === foldTurkishText(part))) {
+        deduped.push(part);
+      }
+    }
+    if (deduped.length > 0) {
+      return deduped.join(', ').slice(0, 140);
+    }
+  }
+  return displayName
+    .replace(/,\s*(Türkiye|Turkey)$/i, '')
+    .trim()
+    .slice(0, 140);
+}
+
+async function searchPlacesWithNominatim(textQuery: string): Promise<{
+  ok: boolean;
+  candidates: AutoFillPlaceCandidate[];
+}> {
+  const trimmed = textQuery.trim();
+  if (trimmed.length < 2) return { ok: true, candidates: [] };
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
+      trimmed
+    )}&countrycodes=tr&addressdetails=1&extratags=1&namedetails=1&limit=8&accept-language=tr`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'MekanNotu/1.0',
+        Accept: 'application/json',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!response.ok) return { ok: false, candidates: [] };
+    const rows = (await response.json()) as NominatimSearchRow[];
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { ok: true, candidates: [] };
+    }
+
+    const venueRows = rows.filter(
+      (row) => row.class && OSM_VENUE_CLASSES.has(row.class.toLowerCase())
+    );
+    if (venueRows.length === 0) {
+      return { ok: true, candidates: [] };
+    }
+
+    const candidates: AutoFillPlaceCandidate[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const row of venueRows) {
+      const rawName = (
+        row.namedetails?.['name:tr'] ||
+        row.namedetails?.name ||
+        row.name ||
+        (row.display_name ? row.display_name.split(',')[0] : '') ||
+        ''
+      )
+        .trim()
+        .slice(0, 100);
+      if (!rawName) continue;
+
+      const lat = Number(row.lat);
+      const lng = Number(row.lon);
+      const validLat = Number.isFinite(lat) ? lat : undefined;
+      const validLng = Number.isFinite(lng) ? lng : undefined;
+      const locationArea = extractLocationAreaFromNominatim(row.address);
+
+      const dedupeKey = `${foldTurkishText(rawName)}|${foldTurkishText(locationArea)}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const osmType = (row.type || '').toLowerCase();
+      const osmCuisine = row.extratags?.cuisine || '';
+      const { category, cuisineTypes } = inferCategoryAndCuisinesFromSignals({
+        primaryType: osmType,
+        types: [row.class || '', osmType, ...osmCuisine.split(';').map((s) => s.trim())].filter(
+          Boolean
+        ),
+        textParts: [rawName, osmCuisine, row.extratags?.description],
+      });
+
+      let promoUrl = '';
+      const igTag = row.extratags?.['contact:instagram'] || row.extratags?.instagram || '';
+      if (igTag) {
+        const cleanIg = igTag.trim();
+        if (/^@?[A-Za-z0-9._]{2,60}$/.test(cleanIg)) {
+          promoUrl = `https://www.instagram.com/${cleanIg.replace(/^@/, '')}/`;
+        } else {
+          promoUrl = sanitizePublicHttpUrl(cleanIg);
+        }
+      }
+      if (!promoUrl) {
+        promoUrl = sanitizePublicHttpUrl(
+          row.extratags?.['contact:website'] || row.extratags?.website || ''
+        );
+      }
+
+      const mapsUrl =
+        validLat !== undefined && validLng !== undefined
+          ? `https://www.google.com/maps/search/?api=1&query=${validLat},${validLng}`
+          : '';
+
+      const address = formatAddressFromNominatim(row.address, row.display_name || '');
+
+      candidates.push({
+        placeId:
+          row.osm_type && row.osm_id !== undefined
+            ? `osm:${row.osm_type}:${row.osm_id}`
+            : undefined,
+        name: rawName,
+        category: category || 'isletme',
+        categoryLabel: OSM_CATEGORY_LABELS_TR[osmType] || undefined,
+        address: address || undefined,
+        locationArea,
+        cuisineTypes,
+        mapsUrl,
+        promoUrl,
+        noteSnippet: '',
+        lat: validLat,
+        lng: validLng,
+      });
+
+      if (candidates.length >= 6) break;
+    }
+
+    return { ok: true, candidates };
+  } catch {
+    return { ok: false, candidates: [] };
+  }
+}
+
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return /429|RESOURCE_EXHAUSTED|quota/i.test(raw);
+}
+
+function formatFriendlyGeminiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+    return 'Otomatik mekân arama kotası şu an dolu (429). Biraz sonra tekrar deneyebilir veya bilgileri manuel girebilirsiniz.';
+  }
+  if (/403|PERMISSION_DENIED|API_KEY_INVALID|400/i.test(raw)) {
+    return 'Sunucudaki arama anahtarı geçersiz veya yetkisiz görünüyor.';
+  }
+  return raw || 'Otomatik mekân araması başarısız oldu.';
+}
+
+const AUTOFILL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const AUTOFILL_CACHE_MAX_ENTRIES = 300;
+const autoFillServerCache = new Map<
+  string,
+  { expiresAt: number; payload: Record<string, unknown> }
+>();
+
+const GOOGLE_PLACES_COOLDOWN_MS = 2 * 60 * 1000;
+const GEMINI_GROUNDING_COOLDOWN_MS = 10 * 60 * 1000;
+const GEMINI_LITE_COOLDOWN_MS = 3 * 60 * 1000;
+let googlePlacesCooldownUntil = 0;
+let geminiGroundingCooldownUntil = 0;
+let geminiLiteCooldownUntil = 0;
+
+function buildServerAutoFillCacheKey(params: {
+  nameHint: string;
+  mapsUrl: string;
+  promoUrl: string;
+  locationHint: string;
+}): string {
+  return JSON.stringify([
+    params.nameHint.toLocaleLowerCase('tr'),
+    params.mapsUrl,
+    params.promoUrl,
+    params.locationHint.toLocaleLowerCase('tr'),
+  ]);
+}
+
+function readServerAutoFillCache(key: string): Record<string, unknown> | null {
+  const entry = autoFillServerCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    autoFillServerCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function writeServerAutoFillCache(key: string, payload: Record<string, unknown>): void {
+  if (autoFillServerCache.size >= AUTOFILL_CACHE_MAX_ENTRIES) {
+    const oldestKey = autoFillServerCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      autoFillServerCache.delete(oldestKey);
+    }
+  }
+  autoFillServerCache.set(key, {
+    expiresAt: Date.now() + AUTOFILL_CACHE_TTL_MS,
+    payload,
+  });
+}
+
+async function extractMetadataWithGeminiLite(params: {
+  geminiApiKey: string;
+  nameHint: string;
+  locationHint: string;
+  descriptionHint: string;
+  promoUrl: string;
+  knownRegions: string[];
+}): Promise<AutoFillPlaceCandidate | null> {
+  if (!params.geminiApiKey || Date.now() < geminiLiteCooldownUntil) {
+    return null;
+  }
+  if (!params.descriptionHint && !params.promoUrl) {
+    return null;
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey: params.geminiApiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const prompt = [
+      'Aşağıdaki kullanıcı tarafından sağlanan mekân metnini ve bağlantıyı analiz et.',
+      'Web araması yapmadan SADECE verilen bilgilerden çıkarılabilen alanları JSON olarak döndür.',
+      'Bilmediğin adresi, harita linkini veya diğer alanları uydurma; emin değilsen boş ("") bırak.',
+      '',
+      params.nameHint ? `- Mekân adı ipucu: ${params.nameHint}` : '',
+      params.locationHint ? `- Bölge ipucu: ${params.locationHint}` : '',
+      params.promoUrl ? `- Sosyal medya/web linki: ${params.promoUrl}` : '',
+      params.descriptionHint ? `- Açıklama/biyografi metni: ${params.descriptionHint}` : '',
+      params.knownRegions.length > 0
+        ? `- Kullanıcının sık kullandığı bölgeler: ${params.knownRegions.join(', ')}`
+        : '',
+      '',
+      'İzin verilen category değerleri: restaurant, esnaf, cafe, bakery, bistro, bufe, bar, pastane, hamburger, kasap, sarkuteri, isletme (veya "").',
+      'Öncelikli cuisineTypes etiketleri: Kebap, Köfte, Et, Tavuk, Çiğ Köfte, Kokoreç, Hamburger, Balık & Deniz Ürünleri, Döner & İskender, Lahmacun & Pide, Pizza, Ev Yemeği, Kahve & Tatlı, Kahvaltı, Sokak Lezzetleri.',
+      'Sadece şu JSON formatında yanıt ver: {"found":boolean,"name":string,"category":string,"locationArea":string,"cuisineTypes":string[],"noteSnippet":string}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
+
+    const rawText = (response.text ?? '').trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      found?: boolean;
+      name?: string;
+      category?: string;
+      locationArea?: string;
+      cuisineTypes?: unknown;
+      noteSnippet?: string;
+    };
+
+    const cleanName = typeof parsed.name === 'string' ? parsed.name.trim().slice(0, 100) : '';
+    if (!parsed.found || !cleanName) return null;
+
+    const cleanCategory =
+      typeof parsed.category === 'string' && ALLOWED_PLACE_CATEGORIES.has(parsed.category.trim())
+        ? parsed.category.trim()
+        : '';
+    const cleanLocationArea =
+      typeof parsed.locationArea === 'string' ? parsed.locationArea.trim().slice(0, 80) : '';
+    const cleanCuisines = Array.isArray(parsed.cuisineTypes)
+      ? parsed.cuisineTypes
+          .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+          .map((entry) => entry.trim().slice(0, 40))
+          .slice(0, 6)
+      : [];
+    const noteSnippet =
+      typeof parsed.noteSnippet === 'string' ? parsed.noteSnippet.trim().slice(0, 220) : '';
+
+    return {
+      name: cleanName,
+      category: cleanCategory,
+      locationArea: cleanLocationArea,
+      cuisineTypes: cleanCuisines,
+      mapsUrl: '',
+      promoUrl: params.promoUrl ? sanitizePublicHttpUrl(params.promoUrl) : '',
+      noteSnippet,
+    };
+  } catch (err) {
+    if (isQuotaOrRateLimitError(err)) {
+      geminiLiteCooldownUntil = Date.now() + GEMINI_LITE_COOLDOWN_MS;
+    }
+    return null;
+  }
+}
+
+export async function handleAutofillPlace(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const googleMapsApiKey =
+    process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const geminiApiKey = process.env.GEMINI_API_KEY?.trim() || '';
+
+  const body = await readJsonBody<{
+    name?: unknown;
+    mapsUrl?: unknown;
+    promoUrl?: unknown;
+    locationHint?: unknown;
+    descriptionHint?: unknown;
+    knownRegions?: unknown;
+  }>(req);
+
+  const nameHint = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+  const mapsUrl = typeof body.mapsUrl === 'string' ? body.mapsUrl.trim().slice(0, 600) : '';
+  const promoUrl = typeof body.promoUrl === 'string' ? body.promoUrl.trim().slice(0, 600) : '';
+  const locationHint =
+    typeof body.locationHint === 'string' ? body.locationHint.trim().slice(0, 120) : '';
+  const descriptionHint =
+    typeof body.descriptionHint === 'string' ? body.descriptionHint.trim().slice(0, 300) : '';
+  const knownRegions = Array.isArray(body.knownRegions)
+    ? body.knownRegions
+        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        .slice(0, 15)
+    : [];
+
+  if (nameHint.length < 2 && !mapsUrl && !promoUrl) {
+    sendJson(res, 400, { error: 'Arama için mekân adı, Harita linki veya Instagram linki girin.' });
+    return;
+  }
+
+  const cacheKey = buildServerAutoFillCacheKey({
+    nameHint,
+    mapsUrl,
+    promoUrl,
+    locationHint,
+  });
+  const cachedPayload = readServerAutoFillCache(cacheKey);
+  if (cachedPayload) {
+    sendJson(res, 200, cachedPayload);
+    return;
+  }
+
+  const textQuery = buildSearchQueryText({ nameHint, locationHint, mapsUrl });
+  let placesErrorMessage = '';
+  let geminiErrorMessage = '';
+
+  // 1) Primary: Google Maps Places API (New) Text Search (fast, returns multiple verified places)
+  if (googleMapsApiKey && textQuery.length >= 2 && Date.now() >= googlePlacesCooldownUntil) {
+    try {
+      const placesResult = await searchPlacesWithGooglePlacesApi({
+        apiKey: googleMapsApiKey,
+        textQuery,
+      });
+
+      if (placesResult.ok) {
+        if (placesResult.candidates.length > 0) {
+          const primary = placesResult.candidates[0];
+          const okPayload = {
+            found: true,
+            provider: 'google_places',
+            candidates: placesResult.candidates,
+            ...primary,
+          };
+          writeServerAutoFillCache(cacheKey, okPayload);
+          sendJson(res, 200, okPayload);
+          return;
+        }
+      } else {
+        if (placesResult.status === 429) {
+          googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+        }
+        placesErrorMessage = placesResult.errorMessage || '';
+      }
+    } catch {
+      placesErrorMessage = 'Google Places bağlantısı zaman aşımına uğradı.';
+    }
+  }
+
+  // 2) Secondary: Gemini with Google Search grounding (supports social/URL lookups & multi-candidate)
+  if (geminiApiKey && Date.now() >= geminiGroundingCooldownUntil) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const promptParts = [
+        'Sen Türkiye ağırlıklı bir yeme-içme ve mekân rehberi için gerçek mekân bilgisi doğrulayıcı asistanısın.',
+        'Kullanıcının girdiği ipuçlarını Google Arama ile araştır ve eşleşen gerçek, doğrulanmış mekânları (birden fazla şube veya benzer isimli farklı mekân varsa en fazla 5 adede kadar) listele.',
+        'Kesinlikle uydurma link, uydurma adres veya tahminî Instagram/Google Harita adresi üretme; emin olmadığın alanı boş ("") bırak.',
+        '',
+        'Girdi ipuçları:',
+        nameHint ? `- Mekân adı: ${nameHint}` : '',
+        mapsUrl ? `- Google Haritalar linki: ${mapsUrl}` : '',
+        promoUrl ? `- Sosyal medya / web linki: ${promoUrl}` : '',
+        locationHint ? `- Bölge ipucu: ${locationHint}` : '',
+        descriptionHint ? `- Açıklama/biyografi ipucu: ${descriptionHint}` : '',
+        knownRegions.length > 0 ? `- Kullanıcının sık kullandığı bölgeler: ${knownRegions.join(', ')}` : '',
+        '',
+        'İzin verilen category değerleri (sadece birini seç veya boş bırak):',
+        'restaurant (Restoran), esnaf (Lokanta/Esnaf), cafe (Kafe), pastane (Pastane/Tatlıcı), bufe (Büfe/Sokak Lezzeti/Kokoreç/Kumru), bar (Bar/Pub), bakery (Tatlı & Fırın), bistro (Bistro/Meyhane/Ocakbaşı), hamburger (Hamburger Rst./Burgerci), kasap (Kasap/Et Satış & Izgara), sarkuteri (Şarküteri/Kahvaltılık/Meze), isletme (Genel İşletme).',
+        '',
+        'Öncelikli cuisineTypes etiketleri (uygunsa bunlardan 1-4 tane seç, gerekirse kısa Türkçe yemek adı ekle):',
+        'Kebap, Köfte, Et, Tavuk, Çiğ Köfte, Kokoreç, Hamburger, Balık & Deniz Ürünleri, Döner & İskender, Lahmacun & Pide, Pizza, Ev Yemeği, Kahve & Tatlı, Kahvaltı, Sokak Lezzetleri.',
+        '',
+        'SADECE aşağıdaki şemada geçerli tek bir JSON nesnesi döndür, başka hiçbir metin yazma:',
+        '{',
+        '  "found": true veya false,',
+        '  "candidates": [',
+        '    {',
+        '      "name": "Mekânın gerçek resmi adı (en fazla 100 karakter)",',
+        '      "category": "restaurant|esnaf|cafe|bakery|bistro|bufe|bar|pastane|hamburger|kasap|sarkuteri|isletme veya boş string",',
+        '      "address": "Kısa açık adres veya mahalle/cadde bilgisi (en fazla 120 karakter)",',
+        '      "locationArea": "Semt/İlçe, Şehir (ör. Bostanlı, Karşıyaka veya Kadıköy, İstanbul)",',
+        '      "cuisineTypes": ["Etiket1", "Etiket2"],',
+        '      "mapsUrl": "Bulunan gerçek Google Haritalar linki veya boş string",',
+        '      "promoUrl": "Bulunan resmi Instagram veya web sitesi linki veya boş string",',
+        '      "noteSnippet": "Mekânın öne çıkan yemeği/özelliği hakkında tek kısa Türkçe cümle veya boş string"',
+        '    }',
+        '  ]',
+        '}',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptParts,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          found?: boolean;
+          candidates?: Array<{
+            name?: string;
+            category?: string;
+            address?: string;
+            locationArea?: string;
+            cuisineTypes?: unknown;
+            mapsUrl?: string;
+            promoUrl?: string;
+            noteSnippet?: string;
+          }>;
+          name?: string;
+          category?: string;
+          address?: string;
+          locationArea?: string;
+          cuisineTypes?: unknown;
+          mapsUrl?: string;
+          promoUrl?: string;
+          noteSnippet?: string;
+        };
+
+        const rawList =
+          Array.isArray(parsed.candidates) && parsed.candidates.length > 0
+            ? parsed.candidates.slice(0, 5)
+            : parsed.found && parsed.name
+              ? [parsed]
+              : [];
+
+        if (parsed.found && rawList.length > 0) {
+          const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+          let groundedMapsUrl = '';
+          let groundedInstagramUrl = '';
+          for (const chunk of groundingChunks) {
+            const uri = chunk?.web?.uri;
+            if (!uri) continue;
+            if (!groundedMapsUrl && isAllowedGoogleMapsUrl(uri)) groundedMapsUrl = uri;
+            if (!groundedInstagramUrl && /^https?:\/\/(?:www\.)?instagram\.com\/[^/?#]+/i.test(uri)) {
+              groundedInstagramUrl = uri;
+            }
+          }
+
+          const candidates: AutoFillPlaceCandidate[] = [];
+          for (let i = 0; i < rawList.length; i += 1) {
+            const item = rawList[i];
+            const cleanName = typeof item.name === 'string' ? item.name.trim().slice(0, 100) : '';
+            if (!cleanName) continue;
+
+            const cleanCategory =
+              typeof item.category === 'string' && ALLOWED_PLACE_CATEGORIES.has(item.category.trim())
+                ? item.category.trim()
+                : '';
+            const cleanAddress =
+              typeof item.address === 'string' ? item.address.trim().slice(0, 140) : '';
+            const cleanLocationArea =
+              typeof item.locationArea === 'string' ? item.locationArea.trim().slice(0, 80) : '';
+            const cleanCuisines = Array.isArray(item.cuisineTypes)
+              ? item.cuisineTypes
+                  .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+                  .map((entry) => entry.trim().slice(0, 40))
+                  .slice(0, 6)
+              : [];
+
+            const candidateMaps = typeof item.mapsUrl === 'string' ? item.mapsUrl.trim() : '';
+            const validMapsUrl = isAllowedGoogleMapsUrl(candidateMaps)
+              ? candidateMaps
+              : i === 0
+                ? groundedMapsUrl
+                : '';
+
+            let validPromoUrl =
+              typeof item.promoUrl === 'string' ? sanitizePublicHttpUrl(item.promoUrl) : '';
+            if (!validPromoUrl && i === 0 && groundedInstagramUrl) {
+              validPromoUrl = groundedInstagramUrl.slice(0, 600);
+            }
+
+            const noteSnippet =
+              typeof item.noteSnippet === 'string' ? item.noteSnippet.trim().slice(0, 220) : '';
+
+            let lat: number | undefined;
+            let lng: number | undefined;
+            if (!mapsUrl && i === 0 && cleanLocationArea) {
+              const geo = await geocodePlaceCoords(`${cleanName} ${cleanLocationArea}`);
+              if (geo) {
+                lat = geo.lat;
+                lng = geo.lng;
+              }
+            }
+
+            candidates.push({
+              name: cleanName,
+              category: cleanCategory,
+              address: cleanAddress || undefined,
+              locationArea: cleanLocationArea,
+              cuisineTypes: cleanCuisines,
+              mapsUrl: validMapsUrl,
+              promoUrl: validPromoUrl,
+              noteSnippet,
+              lat,
+              lng,
+            });
+          }
+
+          if (candidates.length > 0) {
+            if (
+              !candidates[0].photoDataUrl &&
+              googleMapsApiKey &&
+              Date.now() >= googlePlacesCooldownUntil &&
+              (candidates[0].mapsUrl || candidates[0].locationArea || (candidates[0].lat !== undefined && candidates[0].lng !== undefined))
+            ) {
+              try {
+                const photoQuery = [candidates[0].name, candidates[0].locationArea].filter(Boolean).join(' ');
+                const placesPhotoLookup = await searchPlacesWithGooglePlacesApi({
+                  apiKey: googleMapsApiKey,
+                  textQuery: photoQuery,
+                  locationBias:
+                    typeof candidates[0].lat === 'number' && typeof candidates[0].lng === 'number'
+                      ? { lat: candidates[0].lat, lng: candidates[0].lng }
+                      : undefined,
+                  pageSize: 1,
+                });
+                if (placesPhotoLookup.ok && placesPhotoLookup.candidates[0]?.photoDataUrl) {
+                  candidates[0].photoDataUrl = placesPhotoLookup.candidates[0].photoDataUrl;
+                }
+              } catch {
+                // Optional photo enrichment; ignore errors
+              }
+            }
+
+            const okPayload = {
+              found: true,
+              provider: 'gemini',
+              candidates,
+              ...candidates[0],
+            };
+            writeServerAutoFillCache(cacheKey, okPayload);
+            sendJson(res, 200, okPayload);
+            return;
+          }
+        }
+      }
+    } catch (err) {
+      if (isQuotaOrRateLimitError(err)) {
+        geminiGroundingCooldownUntil = Date.now() + GEMINI_GROUNDING_COOLDOWN_MS;
+      }
+      geminiErrorMessage = formatFriendlyGeminiError(err);
+    }
+  }
+
+  // 3) Free Fallback: OpenStreetMap Nominatim real POI search (no API key / zero Google quota)
+  let nominatimRanOk = false;
+  if (textQuery.length >= 2) {
+    const osmResult = await searchPlacesWithNominatim(textQuery);
+    nominatimRanOk = osmResult.ok;
+    if (osmResult.ok && osmResult.candidates.length > 0) {
+      const okPayload = {
+        found: true,
+        provider: 'openstreetmap',
+        candidates: osmResult.candidates,
+        ...osmResult.candidates[0],
+      };
+      writeServerAutoFillCache(cacheKey, okPayload);
+      sendJson(res, 200, okPayload);
+      return;
+    }
+  }
+
+  // 4) Lighter Fallback: gemini-3.1-flash-lite without Google Search tool (extracts metadata from social bio/URL hints)
+  if (geminiApiKey && (descriptionHint || promoUrl)) {
+    const liteCandidate = await extractMetadataWithGeminiLite({
+      geminiApiKey,
+      nameHint,
+      locationHint,
+      descriptionHint,
+      promoUrl,
+      knownRegions,
+    });
+    if (liteCandidate) {
+      if (liteCandidate.name) {
+        const osmVerify = await searchPlacesWithNominatim(
+          [liteCandidate.name, liteCandidate.locationArea].filter(Boolean).join(' ')
+        );
+        if (osmVerify.ok && osmVerify.candidates.length > 0) {
+          const matched = osmVerify.candidates[0];
+          const merged: AutoFillPlaceCandidate = {
+            ...matched,
+            category: liteCandidate.category || matched.category,
+            cuisineTypes:
+              liteCandidate.cuisineTypes.length > 0
+                ? liteCandidate.cuisineTypes
+                : matched.cuisineTypes,
+            promoUrl: liteCandidate.promoUrl || matched.promoUrl,
+            noteSnippet: liteCandidate.noteSnippet || matched.noteSnippet,
+          };
+          const okPayload = {
+            found: true,
+            provider: 'openstreetmap',
+            candidates: [merged, ...osmVerify.candidates.slice(1)],
+            ...merged,
+          };
+          writeServerAutoFillCache(cacheKey, okPayload);
+          sendJson(res, 200, okPayload);
+          return;
+        }
+      }
+
+      const okPayload = {
+        found: true,
+        provider: 'gemini_lite',
+        candidates: [liteCandidate],
+        ...liteCandidate,
+      };
+      writeServerAutoFillCache(cacheKey, okPayload);
+      sendJson(res, 200, okPayload);
+      return;
+    }
+  }
+
+  if (placesErrorMessage || geminiErrorMessage) {
+    const combined =
+      placesErrorMessage && geminiErrorMessage
+        ? `${placesErrorMessage} (${geminiErrorMessage})`
+        : geminiErrorMessage || placesErrorMessage;
+    sendJson(res, 502, { error: combined });
+    return;
+  }
+
+  if (nominatimRanOk || Date.now() < geminiGroundingCooldownUntil || Date.now() < googlePlacesCooldownUntil) {
+    const notFoundPayload = {
+      found: false,
+      provider: nominatimRanOk ? 'openstreetmap' : 'google_places',
+      candidates: [],
+    };
+    if (nominatimRanOk) {
+      writeServerAutoFillCache(cacheKey, notFoundPayload);
+    }
+    sendJson(res, 200, notFoundPayload);
+    return;
+  }
+
+  sendJson(res, 200, { found: false, provider: 'openstreetmap', candidates: [] });
+}
+
+export async function handleResolveDispatch(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const fn = getQueryParam(req, 'fn').trim().toLowerCase();
+  if (fn === 'maps') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleResolveMapsLink(req, res);
+    return;
+  }
+  if (fn === 'social') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleResolveSocialLink(req, res);
+    return;
+  }
+  if (fn === 'geocode') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleReverseGeocode(req, res);
+    return;
+  }
+  if (fn === 'autofill') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleAutofillPlace(req, res);
+    return;
+  }
+  sendJson(res, 400, { error: 'Geçersiz çözümleme işlemi.' });
+}
+

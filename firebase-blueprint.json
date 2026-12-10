@@ -1,0 +1,395 @@
+{
+  "entities": {
+    "Place": {
+      "title": "Place",
+      "description": "A visited or wishlist restaurant, business, lokanta, cafe, pastane, büfe, bar, bakery, bistro, burger restaurant, butcher, or delicatessen shared publicly with author attribution, category, product tags, location area, extra info/links, visitor counts, and aggregated star/price ratings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who created the place.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the creator (non-PII).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Visibility scope ('shared' for community catalog, 'private' for per-user wishlist).",
+          "enum": ["shared", "private"]
+        },
+        "name": {
+          "type": "string",
+          "description": "Place, restaurant, or business name.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Built-in category key or user-defined custom venue type.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "visitStatus": {
+          "type": "string",
+          "description": "Whether the place has been visited or is on a wishlist.",
+          "enum": ["visited", "wishlist"]
+        },
+        "cuisineType": {
+          "type": "string",
+          "description": "Comma-separated summary of product or cuisine specialties.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "cuisineTypes": {
+          "type": "array",
+          "description": "List of up to 6 selected product/cuisine specialties (each max 40 chars)."
+        },
+        "locationArea": {
+          "type": "string",
+          "description": "District, neighborhood, or region name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "lat": {
+          "type": "number",
+          "description": "Optional latitude coordinate (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Optional longitude coordinate (-180 to 180)."
+        },
+        "mapsUrl": {
+          "type": "string",
+          "description": "Optional Google Maps share URL.",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "promoUrl": {
+          "type": "string",
+          "description": "Optional promotional or social media link URL.",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "extraInfo": {
+          "type": "string",
+          "description": "Optional additional notes and clickable links.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "coverImage": {
+          "type": "string",
+          "description": "Optional compressed JPEG cover image data URL.",
+          "minLength": 0,
+          "maxLength": 160000
+        },
+        "latestComment": {
+          "type": "string",
+          "description": "Most recent review comment or wishlist note summary.",
+          "minLength": 0,
+          "maxLength": 1500
+        },
+        "avgRating": {
+          "type": "number",
+          "description": "Average star rating from 0 to 5."
+        },
+        "reviewCount": {
+          "type": "number",
+          "description": "Total number of reviews."
+        },
+        "ratingSum": {
+          "type": "number",
+          "description": "Sum of all review star ratings."
+        },
+        "avgPriceRating": {
+          "type": "number",
+          "description": "Optional average price rating from 0 to 5."
+        },
+        "priceRatingCount": {
+          "type": "number",
+          "description": "Optional count of reviews that included a price rating."
+        },
+        "priceRatingSum": {
+          "type": "number",
+          "description": "Optional sum of price ratings across reviews."
+        },
+        "visitorCount": {
+          "type": "number",
+          "description": "Number of distinct authenticated users who visited/reviewed this place."
+        },
+        "hiddenByCount": {
+          "type": "number",
+          "description": "Number of users who marked this card hidden; cards with > 0 are excluded from unauthenticated views."
+        },
+        "hasReceipt": {
+          "type": "boolean",
+          "description": "Whether at least one review includes a receipt, bill, or payment document."
+        },
+        "likeCount": {
+          "type": "number",
+          "description": "Total number of likes across all reviews for this place (0..100000)."
+        },
+        "favoriteCount": {
+          "type": "number",
+          "description": "Legacy favorite counter stripped on place update (0..100000)."
+        },
+        "heartCount": {
+          "type": "number",
+          "description": "Legacy heart counter stripped on place update; card likes are stored privately per user (0..100000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "visibility",
+        "name",
+        "category",
+        "mapsUrl",
+        "coverImage",
+        "latestComment",
+        "avgRating",
+        "reviewCount",
+        "ratingSum",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "A rating, comment, receipt/payment document, author attribution, like counter, and optional compressed photos for a shared place.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the review author.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the review author (non-PII).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Shared visibility marker.",
+          "enum": ["shared"]
+        },
+        "placeId": {
+          "type": "string",
+          "description": "Parent place document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rating": {
+          "type": "number",
+          "description": "Integer star rating between 1 and 5."
+        },
+        "priceRating": {
+          "type": "number",
+          "description": "Optional integer price rating between 1 and 5."
+        },
+        "comment": {
+          "type": "string",
+          "description": "User review text.",
+          "minLength": 2,
+          "maxLength": 1500
+        },
+        "photos": {
+          "type": "array",
+          "description": "Up to 2 compressed JPEG image data URLs."
+        },
+        "receiptImage": {
+          "type": "string",
+          "description": "Optional compressed JPEG data URL of a receipt, bill, or payment proof.",
+          "minLength": 0,
+          "maxLength": 160000
+        },
+        "receiptNote": {
+          "type": "string",
+          "description": "Optional note, amount, or reference link for the receipt/payment.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "likeCount": {
+          "type": "number",
+          "description": "Total number of likes received on this review from other users (0..100000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "visibility",
+        "placeId",
+        "rating",
+        "comment",
+        "photos",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReviewLike": {
+      "title": "ReviewLike",
+      "description": "Canonical per-user lock document recording a like on another user's review.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who liked the review.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "placeId": {
+          "type": "string",
+          "description": "Parent place document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewId": {
+          "type": "string",
+          "description": "Target review document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "placeId", "reviewId", "createdAt"]
+    },
+    "PlaceFavorite": {
+      "title": "PlaceFavorite",
+      "description": "Per-user lock document recording a user's favorite (visited and liked) status on a shared place.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who favorited the place.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "placeId": {
+          "type": "string",
+          "description": "Parent place document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "placeId", "createdAt"]
+    },
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "Per-user private preference document storing favorite visited place IDs ('favorites'), reviewed place IDs ('reviewed'), legacy hidden wishlist IDs ('wishlist'), or liked review keys ('likes').",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "favoritePlaceIds": {
+          "type": "array",
+          "description": "Legacy bounded list of visited place IDs favorited by the user (max 500, used in legacy 'favorites' pref doc)."
+        },
+        "likedPlaceIds": {
+          "type": "array",
+          "description": "Bounded list of visited place IDs liked/favorited personally by the user (max 500, used in 'cardLikes' pref doc)."
+        },
+        "reviewedPlaceIds": {
+          "type": "array",
+          "description": "Bounded list of shared place IDs reviewed by the user (max 500, used in 'reviewed' pref doc)."
+        },
+        "hiddenPlaceIds": {
+          "type": "array",
+          "description": "Bounded list of legacy hidden wishlist place IDs (max 500, used in 'wishlist' pref doc)."
+        },
+        "likedReviewKeys": {
+          "type": "array",
+          "description": "Bounded list of '<placeId>:<reviewId>' composite keys liked by the user (max 500, used in 'likes' pref doc)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/places/{placeId}": {
+      "schema": { "$ref": "#/entities/Place" },
+      "description": "Shared community list of places readable by all visitors and writable by verified signed-in users."
+    },
+    "/places/{placeId}/favorites/{userId}": {
+      "schema": { "$ref": "#/entities/PlaceFavorite" },
+      "description": "Per-user favorite lock documents enforcing one favorite per user per visited place."
+    },
+    "/places/{placeId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Reviews, ratings, receipts, like counts, and optional compressed photos on a shared place."
+    },
+    "/places/{placeId}/reviews/{reviewId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/ReviewLike" },
+      "description": "Per-user like lock documents enforcing one like per user per review and prohibiting self-likes."
+    },
+    "/users/{userId}/wishlist/{placeId}": {
+      "schema": { "$ref": "#/entities/Place" },
+      "description": "Private per-user wishlist accessible solely by the authenticated owner."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Private per-user preferences such as liked/favorite visited places ('cardLikes'), reviewed places ('reviewed'), and legacy preference docs."
+    },
+    "/users/{userId}/places/{placeId}": {
+      "schema": { "$ref": "#/entities/Place" },
+      "description": "Legacy per-user private places collection retained for one-click migration."
+    },
+    "/users/{userId}/places/{placeId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Legacy per-user private reviews retained for one-click migration."
+    }
+  }
+}

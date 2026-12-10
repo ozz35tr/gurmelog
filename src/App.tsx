@@ -1,0 +1,2885 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  browserPopupRedirectResolver,
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithCredential,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  BadgeTurkishLira,
+  Bookmark,
+  Check,
+  CloudUpload,
+  Compass,
+  Download,
+  ExternalLink,
+  Heart,
+  LayoutGrid,
+  Loader2,
+  LogOut,
+  Mail,
+  Map as MapIcon,
+  MapPin,
+  MoreVertical,
+  Navigation,
+  Plus,
+  Search,
+  ShieldCheck,
+  Star,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { AddPlaceModal, type SelectExistingPlaceOptions } from './components/AddPlaceModal';
+import { AuthModal, type AuthModalMode } from './components/AuthModal';
+import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { ChefHatWordmark, GourmandLogo } from './components/GourmandLogo';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PlaceCard } from './components/PlaceCard';
+import { PlaceDetailSheet } from './components/PlaceDetailSheet';
+import { PlaceMapView } from './components/PlaceMapView';
+import { PromoPlatformIcon } from './components/PromoPlatformIcon';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
+import { auth, formatFriendlyFirestoreError, googleProvider } from './lib/firebase';
+import { isInAppBrowser } from './lib/googleIdentity';
+import { applyTheme, getStoredTheme, type AppTheme } from './lib/theme';
+import {
+  clearLegacyLocalDatabase,
+  exportDatabaseBackup as exportLocalBackup,
+  listPlaces as listLocalIndexedDbPlaces,
+} from './lib/localDb';
+import {
+  haversineDistanceKm,
+  matchesDetectedArea,
+  matchesMultiWordQuery,
+  normalizeTurkishSearchText,
+  placeHasInstagramLink,
+  reverseGeocodeArea,
+} from './lib/mapsLink';
+import { sharePlaceDetails } from './lib/sharePlace';
+import {
+  readSharedPayloadFromLocation,
+  stripShareQueryParamsFromWindowUrl,
+  type SharedPlacePrefill,
+} from './lib/shareTarget';
+import {
+  clearFirestoreReadCaches,
+  exportBackup,
+  importBackup,
+  migrateLegacyHamburgerCategories,
+  removePlace,
+  subscribeFavoritePlaceIds,
+  subscribeUserIsAdmin,
+  subscribeUserOrLocalPlaces,
+  subscribeUserWishlistPlaceIds,
+  syncUserWishlistToShared,
+  toggleExistingPlaceWishlist,
+  toggleFavoritePlace,
+  type CloudActor,
+} from './lib/placeRepository';
+import {
+  countLegacyPersonalCloudPlaces,
+  findUserReviewedPlaceIds,
+  importBackupToTurso,
+  migrateLegacyPersonalCloudToShared,
+  resolveSafeAuthorName,
+  type UserReviewLookupCacheEntry,
+} from './lib/tursoService';
+import {
+  PRODUCT_TYPE_PRESETS,
+  getCategoryLabel,
+  type PlaceItem,
+  type SortDirection,
+  type SortField,
+} from './types/place';
+
+type ListFilter = 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore';
+
+const GOOGLE_REDIRECT_PENDING_KEY = 'gurme_google_redirect_pending_v1';
+
+function hasFreshGoogleRedirectPending(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || Date.now() - ts > 90000) {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setGoogleRedirectPending(pending: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (pending) {
+      window.sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, String(Date.now()));
+    } else {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatAuthErrorMessage(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Giriş penceresi kapatıldı. Devam etmek için tekrar deneyin.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return `Bu site adresi (${host}) Firebase Yetkili Alan Adları (Authorized domains) listesinde ekli değil.`;
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'Bu e-posta adresi zaten kayıtlı. Giriş Yap sekmesinden şifrenizle giriş yapabilirsiniz.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Geçerli bir e-posta adresi girin.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Şifreniz en az 6 karakter uzunluğunda olmalıdır.';
+  }
+  if (
+    code === 'auth/user-not-found' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/invalid-credential'
+  ) {
+    return 'E-posta adresi veya şifre hatalı.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'E-posta & Şifre girişi Firebase Console üzerinden henüz etkinleştirilmemiş.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'Bu kullanıcı hesabı devre dışı bırakılmış.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'Bu e-posta adresi başka bir giriş yöntemiyle (ör. Google) kayıtlı. Google ile Giriş Yap seçeneğini kullanabilirsiniz.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+  }
+  if (
+    /Requested action is invalid|missing initial state|missing-or-invalid-nonce|invalid-action-code/i.test(
+      `${code} ${msg}`
+    )
+  ) {
+    return 'Mobil tarayıcı çerez/depolama kısıtlaması nedeniyle yönlendirme tamamlanamadı. Sayfayı Safari veya Chrome üzerinden doğrudan açıp tekrar deneyin.';
+  }
+  if (isInAppBrowser()) {
+    return 'Google, uygulama içi tarayıcılardan (WhatsApp/Instagram vb.) girişe izin vermiyor. Bağlantıyı Safari veya Chrome ile açın veya E-posta & Şifre ile giriş yapın.';
+  }
+  return msg ? `Giriş yapılamadı: ${msg}` : 'Giriş yapılamadı.';
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authLoadingStage, setAuthLoadingStage] = useState<
+    'idle' | 'google-completing' | 'google-redirecting'
+  >(() => (hasFreshGoogleRedirectPending() ? 'google-completing' : 'idle'));
+  const [showCancelAuthOverlay, setShowCancelAuthOverlay] = useState(false);
+  const [authRevision, setAuthRevision] = useState(0);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
+  const [checkingVerificationBanner, setCheckingVerificationBanner] = useState(false);
+
+  const [allPlaces, setAllPlaces] = useState<PlaceItem[]>([]);
+  const [loadingPlaces, setLoadingPlaces] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [listFilter, setListFilter] = useState<ListFilter>('all');
+  const [productFilter, setProductFilter] = useState<string>('all');
+  const [regionFilter, setRegionFilter] = useState<string>('all');
+  const [instagramOnly, setInstagramOnly] = useState(false);
+
+  const [myWishlistPlaceIds, setMyWishlistPlaceIds] = useState<Set<string>>(() => new Set());
+  const [myReviewedPlaceIds, setMyReviewedPlaceIds] = useState<Set<string>>(() => new Set());
+  const [favoritePlaceIds, setFavoritePlaceIds] = useState<string[]>([]);
+  const userReviewCacheRef = useRef<Map<string, UserReviewLookupCacheEntry>>(new Map());
+
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [detectedUserArea, setDetectedUserArea] = useState<string | null>(null);
+  const [locatingUser, setLocatingUser] = useState(false);
+  const [bestInAreaActive, setBestInAreaActive] = useState(false);
+  const [locatingBestInArea, setLocatingBestInArea] = useState(false);
+
+  const [sortField, setSortField] = useState<SortField>('date');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+
+  const [detailPlace, setDetailPlace] = useState<PlaceItem | null>(null);
+  const [detailDraftOptions, setDetailDraftOptions] = useState<SelectExistingPlaceOptions | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [pendingSharePrefill, setPendingSharePrefill] = useState<SharedPlacePrefill | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return readSharedPayloadFromLocation(window.location.search);
+  });
+  const [activeSharePrefill, setActiveSharePrefill] = useState<SharedPlacePrefill | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const inFlightWishlistIdsRef = useRef<Set<string>>(new Set());
+  const inFlightFavoriteIdsRef = useRef<Set<string>>(new Set());
+  const [localLegacyCount, setLocalLegacyCount] = useState(0);
+  const [legacyCloudCount, setLegacyCloudCount] = useState(0);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [userAvatarError, setUserAvatarError] = useState(false);
+  const [activeInfoTip, setActiveInfoTip] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pendingDeletePlace, setPendingDeletePlace] = useState<{
+    placeId: string;
+    name: string;
+    isWishlist: boolean;
+  } | null>(null);
+  const [deletingPlace, setDeletingPlace] = useState(false);
+  const [deletePlaceError, setDeletePlaceError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<AppTheme>(() => getStoredTheme());
+
+  useEffect(() => {
+    applyTheme(theme, true);
+  }, [theme]);
+
+  const activeAuthUser =
+    auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const authUid = activeAuthUser?.uid ?? null;
+  const authDisplayNameRaw =
+    activeAuthUser?.displayName ||
+    activeAuthUser?.providerData?.find((p) => p?.displayName?.trim())?.displayName ||
+    '';
+  const authEmail = activeAuthUser?.email ?? null;
+  const isEmailVerified = Boolean(activeAuthUser?.emailVerified);
+  const unverifiedUser = activeAuthUser && !isEmailVerified ? activeAuthUser : null;
+
+  const loggedInDisplayName = useMemo(() => {
+    if (!authUid) return '';
+    return resolveSafeAuthorName(authDisplayNameRaw, authEmail);
+  }, [authUid, authDisplayNameRaw, authEmail, authRevision]);
+
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  const actor: CloudActor | null = useMemo(
+    () =>
+      authReady && authUid && isEmailVerified
+        ? {
+            uid: authUid,
+            authorName: loggedInDisplayName,
+            isAdmin,
+          }
+        : null,
+    [authReady, authUid, isEmailVerified, loggedInDisplayName, isAdmin]
+  );
+
+  useEffect(() => {
+    if (!authReady || !authUid || !isEmailVerified) {
+      setIsAdmin(false);
+      return;
+    }
+    return subscribeUserIsAdmin(authUid, setIsAdmin);
+  }, [authReady, authUid, isEmailVerified]);
+
+  const infoTipContent = useMemo<Record<string, { title: string; text: string }>>(
+    () => ({
+      'tab:all': {
+        title: 'Tümü',
+        text: actor
+          ? 'Gidecekleriniz, gittikleriniz, favorileriniz ve henüz gitmediğiniz keşfet mekânları dahil ortak listedeki tüm kayıtları gösterir.'
+          : 'Ortak listedeki tüm mekânları gösterir.',
+      },
+      'tab:wishlist': {
+        title: 'Gideceklerim',
+        text: 'Yalnızca kendi Gitmek İstiyorum listenize eklediğiniz mekânları listeler.',
+      },
+      'tab:visited': {
+        title: 'Gittiklerim',
+        text: 'Sizin eklediğiniz veya gidip puan/yorum bıraktığınız mekânları gösterir. Kart üzerindeki mavi tik gidildiğini, kalp ikonu ise favori durumunu belirtir.',
+      },
+      'tab:favorites': {
+        title: 'Favorilerim',
+        text: 'Gidip çok beğendiğiniz ve kart veya detay ekranından kalp ile işaretlediğiniz favori mekânlarınızı listeler.',
+      },
+      'tab:explore': {
+        title: 'Keşfet',
+        text: 'Başka kullanıcıların gidip değerlendirdiği ve favorilerine eklediği, ancak sizin henüz gitmediğiniz yeni mekânları burada keşfedebilirsiniz.',
+      },
+      'action:near': {
+        title: 'Yakınımdakiler',
+        text: 'Cihazınızın konumunu kullanarak koordinatı kayıtlı mekânları size olan uzaklığına göre yakından uzağa sıralar.',
+      },
+      'action:best': {
+        title: 'Bölgenin En İyileri',
+        text: 'Bulunduğunuz veya seçtiğiniz bölgedeki en yüksek yıldızlı mekânları üst sıralara taşır.',
+      },
+      legend: {
+        title: 'Kart Renkleri ve İkonlar',
+        text: 'Mavi kartlar ve mavi tik gittiğiniz mekânları gösterir. İçi dolu kalp favorilerinize eklediklerinizi, içi boş kalp ise gidip henüz favorilemediklerinizi belirtir. Turuncu kartlar gitmek istediklerinizi, nötr kartlar ise henüz gitmediğiniz keşfet mekânlarını gösterir.',
+      },
+    }),
+    [actor]
+  );
+
+  const toggleInfoTip = (key: string) => {
+    setActiveInfoTip((prev) => (prev === key ? null : key));
+  };
+
+  useEffect(() => {
+    if (!activeInfoTip) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveInfoTip(null);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) {
+        setActiveInfoTip(null);
+        return;
+      }
+      if (
+        target.closest('[data-info-tip-panel="true"]') ||
+        target.closest('[data-info-tip-trigger]')
+      ) {
+        return;
+      }
+      setActiveInfoTip(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [activeInfoTip]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) {
+        setMobileMenuOpen(false);
+        return;
+      }
+      if (target.closest('[data-mobile-menu="true"]')) return;
+      setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    setUserAvatarError(false);
+  }, [user?.photoURL]);
+
+  useEffect(() => {
+    const hadRedirectPending = hasFreshGoogleRedirectPending();
+    void getRedirectResult(auth, browserPopupRedirectResolver)
+      .then((res) => {
+        if (res?.user) {
+          setAuthModalOpen(false);
+          setNotice('Google hesabınızla giriş yapıldı!');
+          window.setTimeout(() => setNotice(null), 2600);
+        }
+      })
+      .catch((err) => {
+        if (err) {
+          setAuthError(formatAuthErrorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (hadRedirectPending) {
+          setGoogleRedirectPending(false);
+          setAuthLoadingStage((prev) => (prev === 'google-completing' ? 'idle' : prev));
+        }
+      });
+
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      setAuthRevision((r) => r + 1);
+      if (nextUser) {
+        setGoogleRedirectPending(false);
+        setAuthLoadingStage('idle');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (authLoadingStage === 'idle') {
+      setShowCancelAuthOverlay(false);
+      return;
+    }
+    const cancelRevealTimer = window.setTimeout(() => {
+      setShowCancelAuthOverlay(true);
+    }, 3500);
+    const hardTimeoutTimer = window.setTimeout(() => {
+      setGoogleRedirectPending(false);
+      setAuthLoadingStage('idle');
+    }, 10000);
+    return () => {
+      window.clearTimeout(cancelRevealTimer);
+      window.clearTimeout(hardTimeoutTimer);
+    };
+  }, [authLoadingStage]);
+
+  const handleCheckVerification = useCallback(async (silent = false): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) return false;
+    try {
+      await current.reload();
+      if (auth.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
+        setUser(auth.currentUser);
+        setAuthRevision((r) => r + 1);
+        setAuthModalOpen(false);
+        setAuthError(null);
+        setNotice('E-posta adresiniz doğrulandı! Ortak liste ve kişisel listeniz aktif.');
+        window.setTimeout(() => setNotice(null), 3200);
+        return true;
+      }
+      setAuthRevision((r) => r + 1);
+      return false;
+    } catch (err) {
+      if (!silent) {
+        throw new Error(formatAuthErrorMessage(err));
+      }
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!unverifiedUser) return;
+    const onCheckNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void handleCheckVerification(true);
+    };
+    window.addEventListener('focus', onCheckNow);
+    document.addEventListener('visibilitychange', onCheckNow);
+    return () => {
+      window.removeEventListener('focus', onCheckNow);
+      document.removeEventListener('visibilitychange', onCheckNow);
+    };
+  }, [unverifiedUser, handleCheckVerification]);
+
+  const lastUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!authReady) {
+      return;
+    }
+
+    const prevUid = lastUidRef.current;
+    const currentUid = actor?.uid ?? null;
+    const uidChanged = prevUid !== currentUid;
+    lastUidRef.current = currentUid;
+
+    if (uidChanged) {
+      userReviewCacheRef.current.clear();
+      setMyReviewedPlaceIds(new Set());
+      setMyWishlistPlaceIds(new Set());
+      setFavoritePlaceIds([]);
+      if (prevUid !== null) {
+        clearFirestoreReadCaches();
+      }
+    }
+
+    setLoadingPlaces(true);
+    setSyncError(null);
+
+    const unsubPlaces = subscribeUserOrLocalPlaces(
+      actor,
+      (places) => {
+        setAllPlaces(places);
+        setLoadingPlaces(false);
+      },
+      (err) => {
+        setLoadingPlaces(false);
+        setSyncError(
+          formatFriendlyFirestoreError(err, 'Veriler yüklenirken bir hata oluştu.')
+        );
+      }
+    );
+
+    if (!actor) {
+      setListFilter('all');
+      setMyWishlistPlaceIds(new Set());
+      setFavoritePlaceIds([]);
+      setActiveInfoTip((prev) =>
+        prev === 'legend' || prev?.startsWith('tab:') ? null : prev
+      );
+    }
+
+    const unsubFavorites = subscribeFavoritePlaceIds(
+      actor,
+      (ids) => {
+        setFavoritePlaceIds(ids);
+      },
+      (err) => {
+        setNotice(formatFriendlyFirestoreError(err, 'Favori listeniz yüklenemedi.'));
+      }
+    );
+
+    const unsubWishlistIds = subscribeUserWishlistPlaceIds(actor, (ids) => {
+      setMyWishlistPlaceIds(ids);
+    });
+
+    if (actor) {
+      void syncUserWishlistToShared(actor.uid, actor.authorName);
+      void migrateLegacyHamburgerCategories(actor.uid);
+
+      void listLocalIndexedDbPlaces()
+        .then((localItems) => {
+          setLocalLegacyCount(localItems.length);
+        })
+        .catch(() => {
+          setLocalLegacyCount(0);
+        });
+
+      void countLegacyPersonalCloudPlaces(actor.uid)
+        .then((count) => {
+          setLegacyCloudCount(count);
+        })
+        .catch(() => {
+          setLegacyCloudCount(0);
+        });
+    } else {
+      setLocalLegacyCount(0);
+      setLegacyCloudCount(0);
+    }
+
+    return () => {
+      unsubPlaces();
+      unsubFavorites();
+      unsubWishlistIds();
+    };
+  }, [authReady, actor]);
+
+  useEffect(() => {
+    if (!actor) {
+      setMyReviewedPlaceIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    void findUserReviewedPlaceIds(actor.uid, allPlaces, userReviewCacheRef.current, {
+      fetchMissing: true,
+    }).then((ids) => {
+      if (!cancelled) {
+        setMyReviewedPlaceIds(ids);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [actor, allPlaces]);
+
+  const wishlistPlaceIdSet = myWishlistPlaceIds;
+  const favoritePlaceIdSet = useMemo(() => new Set(favoritePlaceIds), [favoritePlaceIds]);
+
+  const liveDetailPlace = useMemo(() => {
+    if (!detailPlace) return null;
+    const detailIsWish = detailPlace.visitStatus === 'wishlist' && detailPlace.reviewCount === 0;
+    return (
+      allPlaces.find(
+        (p) =>
+          p.id === detailPlace.id &&
+          (p.visitStatus === 'wishlist' && p.reviewCount === 0) === detailIsWish
+      ) ||
+      allPlaces.find((p) => p.id === detailPlace.id) ||
+      null
+    );
+  }, [allPlaces, detailPlace]);
+
+  const deepLinkHandledRef = useRef(false);
+
+  useEffect(() => {
+    if (deepLinkHandledRef.current || loadingPlaces || allPlaces.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedPlaceId = params.get('place');
+    if (!sharedPlaceId) {
+      deepLinkHandledRef.current = true;
+      return;
+    }
+    const matched = allPlaces.find((p) => p.id === sharedPlaceId);
+    if (matched) {
+      deepLinkHandledRef.current = true;
+      setDetailPlace(matched);
+    }
+  }, [allPlaces, loadingPlaces]);
+
+  useEffect(() => {
+    if (!authReady || !pendingSharePrefill) return;
+    stripShareQueryParamsFromWindowUrl();
+    setActiveSharePrefill(pendingSharePrefill);
+    setPendingSharePrefill(null);
+    setDetailPlace(null);
+    setShowAddModal(true);
+  }, [authReady, pendingSharePrefill]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const incoming = readSharedPayloadFromLocation(window.location.search);
+      if (incoming) {
+        setPendingSharePrefill(incoming);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const hasOverlayOpen =
+      showAddModal ||
+      authModalOpen ||
+      Boolean(liveDetailPlace) ||
+      Boolean(pendingDeletePlace);
+    if (!hasOverlayOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showAddModal, authModalOpen, liveDetailPlace, pendingDeletePlace]);
+
+  const handleCloseDetailPlace = () => {
+    setDetailPlace(null);
+    setDetailDraftOptions(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('place=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('place');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  };
+
+  const handleConfirmDeletePlace = async () => {
+    if (!pendingDeletePlace || deletingPlace) return;
+    setDeletingPlace(true);
+    setDeletePlaceError(null);
+    try {
+      await removePlace(actor, pendingDeletePlace.placeId, pendingDeletePlace.isWishlist);
+      const deletedName = pendingDeletePlace.name;
+      setPendingDeletePlace(null);
+      setNotice(`${deletedName} listeden silindi.`);
+      window.setTimeout(() => setNotice(null), 2600);
+    } catch (err) {
+      setDeletePlaceError(formatFriendlyFirestoreError(err, 'Mekan silinemedi.'));
+    } finally {
+      setDeletingPlace(false);
+    }
+  };
+
+  const handleSharePlace = async (sourcePlace: PlaceItem) => {
+    const result = await sharePlaceDetails(sourcePlace);
+    if (result === 'copied') {
+      setNotice(`${sourcePlace.name} bilgileri panoya kopyalandı.`);
+      window.setTimeout(() => setNotice(null), 2600);
+    } else if (result === 'unsupported') {
+      setNotice('Bu tarayıcıda paylaşım desteklenmiyor.');
+      window.setTimeout(() => setNotice(null), 3000);
+    }
+  };
+
+  const openAuthModal = (mode: AuthModalMode = 'login') => {
+    setAuthError(null);
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  };
+
+  const handleTogglePlaceWishlist = async (sourcePlace: PlaceItem) => {
+    if (!actor) {
+      setNotice(
+        unverifiedUser
+          ? 'Gitmek İstiyorum listenize eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Gitmek İstiyorum listenize eklemek için giriş yapın.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+      openAuthModal('login');
+      return;
+    }
+    if (inFlightWishlistIdsRef.current.has(sourcePlace.id)) return;
+    inFlightWishlistIdsRef.current.add(sourcePlace.id);
+
+    const currentlyInWishlist = wishlistPlaceIdSet.has(sourcePlace.id);
+    const nextInWishlist = !currentlyInWishlist;
+    const prevWishlistSnapshot = new Set(wishlistPlaceIdSet);
+
+    setMyWishlistPlaceIds((prev) => {
+      const next = new Set(prev);
+      if (nextInWishlist) next.add(sourcePlace.id);
+      else next.delete(sourcePlace.id);
+      return next;
+    });
+    setNotice(
+      nextInWishlist
+        ? `${sourcePlace.name} Gitmek İstiyorum listenize eklendi.`
+        : `${sourcePlace.name} Gitmek İstiyorum listenizden çıkarıldı.`
+    );
+    window.setTimeout(() => setNotice(null), 2600);
+
+    try {
+      await toggleExistingPlaceWishlist(actor, sourcePlace, nextInWishlist);
+    } catch (err) {
+      setMyWishlistPlaceIds(prevWishlistSnapshot);
+      setNotice(
+        formatFriendlyFirestoreError(err, 'Gitmek İstiyorum listesi güncellenemedi.')
+      );
+      window.setTimeout(() => setNotice(null), 4000);
+    } finally {
+      inFlightWishlistIdsRef.current.delete(sourcePlace.id);
+    }
+  };
+
+  const handleToggleFavoritePlace = async (targetPlace: PlaceItem) => {
+    if (!actor) {
+      setNotice(
+        unverifiedUser
+          ? 'Favorilerinize eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Favorilerinize eklemek için giriş yapın.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+      openAuthModal('login');
+      return;
+    }
+    if (inFlightFavoriteIdsRef.current.has(targetPlace.id)) return;
+    inFlightFavoriteIdsRef.current.add(targetPlace.id);
+
+    const currentlyFavorited = favoritePlaceIdSet.has(targetPlace.id);
+    const targetFavorited = !currentlyFavorited;
+    const prevFavIds = favoritePlaceIds;
+
+    setFavoritePlaceIds((prev) =>
+      targetFavorited
+        ? Array.from(new Set([...prev, targetPlace.id]))
+        : prev.filter((id) => id !== targetPlace.id)
+    );
+    setNotice(
+      targetFavorited
+        ? `${targetPlace.name} Favorilerim listenize eklendi!`
+        : `${targetPlace.name} Favorilerim listenizden çıkarıldı.`
+    );
+    window.setTimeout(() => setNotice(null), 2400);
+
+    try {
+      const result = await toggleFavoritePlace(actor, targetPlace, targetFavorited);
+      setFavoritePlaceIds(result.favoriteIds);
+    } catch (err) {
+      setFavoritePlaceIds(prevFavIds);
+      setNotice(formatFriendlyFirestoreError(err, 'Favori durumu güncellenemedi.'));
+      window.setTimeout(() => setNotice(null), 3500);
+    } finally {
+      inFlightFavoriteIdsRef.current.delete(targetPlace.id);
+    }
+  };
+
+  const resolveAndStoreUserArea = async (lat: number, lng: number): Promise<string> => {
+    const area = await reverseGeocodeArea(lat, lng);
+    if (area) {
+      setDetectedUserArea(area);
+      return area;
+    }
+    return '';
+  };
+
+  const handleToggleNearMe = () => {
+    if (userCoords && !bestInAreaActive) {
+      setUserCoords(null);
+      setDetectedUserArea(null);
+      if (sortField === 'distance') {
+        setSortField('date');
+        setSortDir('desc');
+      }
+      return;
+    }
+
+    if (userCoords && bestInAreaActive) {
+      setBestInAreaActive(false);
+      setSortField('distance');
+      setSortDir('asc');
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setNotice('Tarayıcınız konum servisini desteklemiyor; arama kutusuna semt/ilçe yazabilirsiniz.');
+      window.setTimeout(() => setNotice(null), 3500);
+      return;
+    }
+
+    setLocatingUser(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        setUserCoords({ lat: latitude, lng: longitude });
+        setBestInAreaActive(false);
+        setSortField('distance');
+        setSortDir('asc');
+        setLocatingUser(false);
+        void resolveAndStoreUserArea(latitude, longitude);
+        setNotice('Konumunuz alındı; koordinatlı mekanlar yakınlığa göre sıralandı.');
+        window.setTimeout(() => setNotice(null), 3000);
+      },
+      () => {
+        setLocatingUser(false);
+        setNotice('Konum izni alınamadı. Arama kutusuna veya Bölge filtresine semt/ilçe yazabilirsiniz.');
+        window.setTimeout(() => setNotice(null), 3500);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  };
+
+  const handleToggleBestInArea = () => {
+    if (bestInAreaActive) {
+      setBestInAreaActive(false);
+      if (sortField === 'rating') {
+        setSortField(userCoords ? 'distance' : 'date');
+        setSortDir(userCoords ? 'asc' : 'desc');
+      }
+      return;
+    }
+
+    const activateWithCoords = async (lat: number, lng: number) => {
+      setBestInAreaActive(true);
+      setSortField('rating');
+      setSortDir('desc');
+      if (listFilter === 'wishlist') {
+        setListFilter('all');
+      }
+      const resolvedArea = detectedUserArea || (await resolveAndStoreUserArea(lat, lng));
+      setNotice(
+        resolvedArea
+          ? `${resolvedArea} bölgesindeki en yüksek yıldızlı mekanlar gösteriliyor.`
+          : 'Konumunuzdaki en yüksek yıldızlı mekanlar gösteriliyor.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+    };
+
+    if (userCoords) {
+      void activateWithCoords(userCoords.lat, userCoords.lng);
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setBestInAreaActive(true);
+      setSortField('rating');
+      setSortDir('desc');
+      if (listFilter === 'wishlist') setListFilter('all');
+      setNotice('Konum servisi kullanılamıyor; mevcut görünümdeki en yüksek puanlı yerler sıralandı.');
+      window.setTimeout(() => setNotice(null), 3500);
+      return;
+    }
+
+    setLocatingBestInArea(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        setUserCoords({ lat: latitude, lng: longitude });
+        setLocatingBestInArea(false);
+        void activateWithCoords(latitude, longitude);
+      },
+      () => {
+        setLocatingBestInArea(false);
+        setBestInAreaActive(true);
+        setSortField('rating');
+        setSortDir('desc');
+        if (listFilter === 'wishlist') setListFilter('all');
+        setNotice(
+          'Konum izni alınamadı; Bölge seçerek veya listedeki en yüksek yıldızlı yerlerden devam edebilirsiniz.'
+        );
+        window.setTimeout(() => setNotice(null), 3500);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  };
+
+  const handleGoogleCredentialSignIn = async (idToken: string): Promise<void> => {
+    setSigningIn(true);
+    setAuthLoadingStage('google-completing');
+    setAuthError(null);
+    try {
+      const credential = GoogleAuthProvider.credential(idToken);
+      await signInWithCredential(auth, credential);
+      setAuthModalOpen(false);
+      setNotice('Google hesabınızla giriş yapıldı!');
+      window.setTimeout(() => setNotice(null), 2600);
+    } catch (err) {
+      const friendly = formatAuthErrorMessage(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
+    } finally {
+      setSigningIn(false);
+      setAuthLoadingStage('idle');
+    }
+  };
+
+  const handleGoogleSignIn = async (): Promise<boolean> => {
+    if (isInAppBrowser()) {
+      setAuthError(
+        'Google, uygulama içi tarayıcılardan (WhatsApp/Instagram vb.) girişe izin vermiyor. Sağ alttan/üstten Safari veya Chrome ile açın ya da E-posta & Şifre yöntemini kullanın.'
+      );
+      return false;
+    }
+
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+      setAuthModalOpen(false);
+      return true;
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          setGoogleRedirectPending(true);
+          setAuthLoadingStage('google-redirecting');
+          await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+          return true;
+        } catch (redirectErr) {
+          setGoogleRedirectPending(false);
+          setAuthLoadingStage('idle');
+          setAuthError(formatAuthErrorMessage(redirectErr));
+          return false;
+        }
+      } else {
+        setAuthError(formatAuthErrorMessage(err));
+        return false;
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleEmailLogin = async (email: string, password: string): Promise<void> => {
+    setAuthError(null);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      if (cred.user.emailVerified) {
+        setAuthModalOpen(false);
+        setNotice('Giriş yapıldı! Hoş geldiniz.');
+        window.setTimeout(() => setNotice(null), 2600);
+      } else {
+        setAuthRevision((r) => r + 1);
+      }
+    } catch (err) {
+      throw new Error(formatAuthErrorMessage(err));
+    }
+  };
+
+  const handleEmailRegister = async (
+    displayName: string,
+    email: string,
+    password: string
+  ): Promise<void> => {
+    setAuthError(null);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      const cleanName = displayName.trim().slice(0, 60);
+      if (cleanName) {
+        try {
+          await updateProfile(cred.user, { displayName: cleanName });
+        } catch {
+          // Display name update is non-blocking
+        }
+      }
+      await sendEmailVerification(cred.user);
+      try {
+        await cred.user.reload();
+      } catch {
+        // Non-blocking
+      }
+      setUser(auth.currentUser ?? cred.user);
+      setAuthRevision((r) => r + 1);
+    } catch (err) {
+      throw new Error(formatAuthErrorMessage(err));
+    }
+  };
+
+  const handlePasswordReset = async (email: string): Promise<void> => {
+    setAuthError(null);
+    try {
+      await sendPasswordResetEmail(auth, email);
+    } catch (err) {
+      throw new Error(formatAuthErrorMessage(err));
+    }
+  };
+
+  const handleResendVerification = async (): Promise<void> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error('Oturum bulunamadı. Lütfen tekrar giriş yapın.');
+    }
+    try {
+      await sendEmailVerification(current);
+    } catch (err) {
+      throw new Error(formatAuthErrorMessage(err));
+    }
+  };
+
+  const handleSignOut = async () => {
+    clearFirestoreReadCaches();
+    await signOut(auth);
+    setDetailPlace(null);
+    setAuthError(null);
+    setAuthRevision((r) => r + 1);
+  };
+
+  const handleMigrateToShared = async () => {
+    if (!actor) return;
+    setMigratingLegacy(true);
+    try {
+      let totalMoved = 0;
+
+      if (localLegacyCount > 0) {
+        const localPayload = await exportLocalBackup();
+        const importedLocal = await importBackupToTurso(JSON.stringify(localPayload));
+        await clearLegacyLocalDatabase();
+        setLocalLegacyCount(0);
+        totalMoved += importedLocal;
+      }
+
+      if (legacyCloudCount > 0) {
+        const migratedCloud = await migrateLegacyPersonalCloudToShared(
+          actor.uid,
+          actor.authorName
+        );
+        setLegacyCloudCount(0);
+        totalMoved += migratedCloud;
+      }
+
+      setNotice(`${totalMoved} kayıt ortak listeye aktarıldı.`);
+      window.setTimeout(() => setNotice(null), 3500);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Eski kayıtlar aktarılamadı.');
+    } finally {
+      setMigratingLegacy(false);
+    }
+  };
+
+  const handleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(
+        field === 'rating' ||
+          field === 'price' ||
+          field === 'date' ||
+          field === 'mostFavorited'
+          ? 'desc'
+          : 'asc'
+      );
+    }
+  };
+
+  const totalCatalogCount = allPlaces.length;
+
+  const personalWishlistCount = useMemo(() => {
+    if (!actor) return 0;
+    return allPlaces.filter((p) => myWishlistPlaceIds.has(p.id)).length;
+  }, [allPlaces, actor, myWishlistPlaceIds]);
+
+  const mineVisitedCount = useMemo(() => {
+    if (!actor) return 0;
+    return allPlaces.filter((p) => {
+      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+      if (isWish) return false;
+      return p.ownerId === actor.uid || myReviewedPlaceIds.has(p.id);
+    }).length;
+  }, [allPlaces, actor, myReviewedPlaceIds]);
+
+  const myFavoritesCount = useMemo(() => {
+    if (!actor) return 0;
+    return allPlaces.filter((p) => {
+      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+      if (isWish) return false;
+      return favoritePlaceIdSet.has(p.id);
+    }).length;
+  }, [allPlaces, actor, favoritePlaceIdSet]);
+
+  const exploreCount = useMemo(() => {
+    if (!actor) return totalCatalogCount;
+    return allPlaces.filter((p) => {
+      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+      if (isWish) return false;
+      return p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
+    }).length;
+  }, [allPlaces, actor, myReviewedPlaceIds, totalCatalogCount]);
+
+  const statusScopedPlaces = useMemo(() => {
+    return allPlaces.filter((p) => {
+      const isCatalogWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+
+      if (!actor) {
+        return true;
+      }
+
+      switch (listFilter) {
+        case 'all':
+          return true;
+        case 'wishlist':
+          return myWishlistPlaceIds.has(p.id);
+        case 'visited':
+          return !isCatalogWish && (p.ownerId === actor.uid || myReviewedPlaceIds.has(p.id));
+        case 'favorites':
+          return !isCatalogWish && favoritePlaceIdSet.has(p.id);
+        case 'explore':
+          return !isCatalogWish && p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
+        default:
+          return true;
+      }
+    });
+  }, [
+    allPlaces,
+    listFilter,
+    actor,
+    myReviewedPlaceIds,
+    myWishlistPlaceIds,
+    favoritePlaceIdSet,
+  ]);
+
+  const knownRegions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of allPlaces) {
+      const area = (p.locationArea || '').trim();
+      if (!area) continue;
+      const key = normalizeTurkishSearchText(area);
+      if (!map.has(key)) map.set(key, area);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [allPlaces]);
+
+  const productFilterOptions = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+
+    for (const preset of PRODUCT_TYPE_PRESETS) {
+      counts.set(normalizeTurkishSearchText(preset), { label: preset, count: 0 });
+    }
+
+    for (const p of statusScopedPlaces) {
+      if (regionFilter !== 'all') {
+        const areaKey = normalizeTurkishSearchText(p.locationArea || '');
+        if (!areaKey.includes(regionFilter)) continue;
+      }
+      for (const tag of p.cuisineTypes) {
+        const clean = tag.trim();
+        if (!clean) continue;
+        const key = normalizeTurkishSearchText(clean);
+        const existing = counts.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          counts.set(key, { label: clean, count: 1 });
+        }
+      }
+    }
+
+    return Array.from(counts.entries())
+      .map(([key, info]) => ({ key, ...info }))
+      .sort((a, b) => {
+        if (b.count > 0 && a.count === 0) return 1;
+        if (a.count > 0 && b.count === 0) return -1;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, 'tr');
+      });
+  }, [statusScopedPlaces, regionFilter]);
+
+  const regionFilterOptions = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+
+    for (const p of statusScopedPlaces) {
+      if (productFilter !== 'all') {
+        const hasProduct = p.cuisineTypes.some(
+          (t) => normalizeTurkishSearchText(t) === productFilter
+        );
+        if (!hasProduct) continue;
+      }
+      const area = (p.locationArea || '').trim();
+      if (!area) continue;
+      const key = normalizeTurkishSearchText(area);
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { label: area, count: 1 });
+      }
+    }
+
+    return Array.from(counts.entries())
+      .map(([key, info]) => ({ key, ...info }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'tr'));
+  }, [statusScopedPlaces, productFilter]);
+
+  // Bidirectional intelligence: detect active product or region from explicit filter OR search query
+  const inferredSearchProduct = useMemo(() => {
+    if (productFilter !== 'all') {
+      return productFilterOptions.find((o) => o.key === productFilter) || null;
+    }
+    const qNorm = normalizeTurkishSearchText(searchText);
+    if (!qNorm || qNorm.length < 3) return null;
+    const matched = productFilterOptions.find(
+      (o) => o.key === qNorm || (o.key.includes(qNorm) && qNorm.length >= 4)
+    );
+    return matched || null;
+  }, [productFilter, productFilterOptions, searchText]);
+
+  const inferredSearchRegion = useMemo(() => {
+    if (regionFilter !== 'all') {
+      return regionFilterOptions.find((o) => o.key === regionFilter) || null;
+    }
+    const qNorm = normalizeTurkishSearchText(searchText);
+    if (!qNorm || qNorm.length < 3) return null;
+    const matched = regionFilterOptions.find(
+      (o) => o.key === qNorm || o.key.includes(qNorm)
+    );
+    return matched || null;
+  }, [regionFilter, regionFilterOptions, searchText]);
+
+  const regionsForActiveProduct = useMemo(() => {
+    if (!inferredSearchProduct) return [];
+    const targetKey = inferredSearchProduct.key;
+    const map = new Map<string, { key: string; label: string; count: number }>();
+
+    for (const p of statusScopedPlaces) {
+      const matchesProd = p.cuisineTypes.some(
+        (t) => normalizeTurkishSearchText(t) === targetKey
+      );
+      if (!matchesProd) continue;
+      const area = (p.locationArea || '').trim();
+      if (!area) continue;
+      const key = normalizeTurkishSearchText(area);
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { key, label: area, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, 'tr')
+    );
+  }, [inferredSearchProduct, statusScopedPlaces]);
+
+  const productsInActiveRegion = useMemo(() => {
+    if (!inferredSearchRegion) return [];
+    const targetRegionKey = inferredSearchRegion.key;
+    const map = new Map<string, { key: string; label: string; count: number }>();
+
+    for (const p of statusScopedPlaces) {
+      const areaKey = normalizeTurkishSearchText(p.locationArea || '');
+      if (!areaKey.includes(targetRegionKey)) continue;
+      for (const tag of p.cuisineTypes) {
+        const clean = tag.trim();
+        if (!clean) continue;
+        const key = normalizeTurkishSearchText(clean);
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { key, label: clean, count: 1 });
+        }
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, 'tr')
+    );
+  }, [inferredSearchRegion, statusScopedPlaces]);
+
+  const effectiveDetectedArea = useMemo(() => {
+    if (detectedUserArea && detectedUserArea.trim()) return detectedUserArea.trim();
+    if (!userCoords) return null;
+
+    let nearestArea = '';
+    let nearestDist = Infinity;
+    for (const p of allPlaces) {
+      if (p.lat === null || p.lng === null || !p.locationArea.trim()) continue;
+      const dist = haversineDistanceKm(userCoords.lat, userCoords.lng, p.lat, p.lng);
+      if (dist <= 12 && dist < nearestDist) {
+        nearestDist = dist;
+        nearestArea = p.locationArea.split(',')[0]?.trim() || p.locationArea.trim();
+      }
+    }
+    return nearestArea || null;
+  }, [detectedUserArea, userCoords, allPlaces]);
+
+  const instagramCount = useMemo(
+    () => statusScopedPlaces.filter((p) => placeHasInstagramLink(p)).length,
+    [statusScopedPlaces]
+  );
+
+  const bestInAreaResult = useMemo(() => {
+    const filtered = statusScopedPlaces.filter((p) => {
+      if (instagramOnly && !placeHasInstagramLink(p)) {
+        return false;
+      }
+      if (productFilter !== 'all') {
+        const hasProduct = p.cuisineTypes.some(
+          (t) => normalizeTurkishSearchText(t) === productFilter
+        );
+        if (!hasProduct) return false;
+      }
+      if (regionFilter !== 'all') {
+        const areaKey = normalizeTurkishSearchText(p.locationArea || '');
+        if (!areaKey.includes(regionFilter)) return false;
+      }
+      return matchesMultiWordQuery(
+        [
+          p.name,
+          p.locationArea,
+          p.cuisineType,
+          ...p.cuisineTypes,
+          p.latestComment,
+          p.authorName,
+          getCategoryLabel(p.category),
+          p.mapsUrl,
+          p.promoUrl,
+          ...(p.promoLinks || []).map((l) => l.url),
+        ],
+        searchText
+      );
+    });
+
+    const withDistance = filtered.map((place) => ({
+      place,
+      distanceKm:
+        userCoords && place.lat !== null && place.lng !== null
+          ? haversineDistanceKm(userCoords.lat, userCoords.lng, place.lat, place.lng)
+          : null,
+    }));
+
+    let workingList = withDistance;
+    let usedAreaScope = false;
+    let usedGlobalFallback = false;
+
+    if (bestInAreaActive && regionFilter === 'all' && userCoords) {
+      const inRegion = withDistance.filter(
+        (item) =>
+          (item.distanceKm !== null && item.distanceKm <= 12) ||
+          matchesDetectedArea(item.place.locationArea, effectiveDetectedArea)
+      );
+      if (inRegion.length > 0) {
+        workingList = inRegion;
+        usedAreaScope = true;
+      } else {
+        usedGlobalFallback = true;
+      }
+    }
+
+    const factor = sortDir === 'asc' ? 1 : -1;
+    const sorted = [...workingList].sort((aWrap, bWrap) => {
+      const a = aWrap.place;
+      const b = bWrap.place;
+      switch (sortField) {
+        case 'distance': {
+          if (aWrap.distanceKm !== null && bWrap.distanceKm !== null) {
+            return (aWrap.distanceKm - bWrap.distanceKm) * factor;
+          }
+          if (aWrap.distanceKm !== null) return -1;
+          if (bWrap.distanceKm !== null) return 1;
+          return a.name.localeCompare(b.name, 'tr');
+        }
+        case 'name':
+          return a.name.localeCompare(b.name, 'tr') * factor;
+        case 'product': {
+          const prodA = a.cuisineType || getCategoryLabel(a.category);
+          const prodB = b.cuisineType || getCategoryLabel(b.category);
+          return (prodA.localeCompare(prodB, 'tr') || a.name.localeCompare(b.name, 'tr')) * factor;
+        }
+        case 'rating': {
+          const ratingDiff = a.avgRating - b.avgRating;
+          if (ratingDiff !== 0) return ratingDiff * factor;
+          const reviewDiff = a.reviewCount - b.reviewCount;
+          if (reviewDiff !== 0) return reviewDiff * factor;
+          if (aWrap.distanceKm !== null && bWrap.distanceKm !== null) {
+            return aWrap.distanceKm - bWrap.distanceKm;
+          }
+          return a.name.localeCompare(b.name, 'tr');
+        }
+        case 'price': {
+          const priceA = a.avgPriceRating ?? 0;
+          const priceB = b.avgPriceRating ?? 0;
+          if (priceA > 0 && priceB <= 0) return -1;
+          if (priceB > 0 && priceA <= 0) return 1;
+          if (priceA !== priceB) return (priceA - priceB) * factor;
+          if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
+          return a.name.localeCompare(b.name, 'tr');
+        }
+        case 'mostFavorited': {
+          const favA = a.favoriteCount ?? 0;
+          const favB = b.favoriteCount ?? 0;
+          if (favA !== favB) return (favA - favB) * factor;
+          if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
+          return a.name.localeCompare(b.name, 'tr');
+        }
+        case 'location': {
+          const locA = a.locationArea || a.mapsUrl || '';
+          const locB = b.locationArea || b.mapsUrl || '';
+          return locA.localeCompare(locB, 'tr') * factor;
+        }
+        case 'comment':
+          return (a.latestComment || '').localeCompare(b.latestComment || '', 'tr') * factor;
+        case 'date':
+        default: {
+          const createdDiff = (a.createdAt || a.updatedAt) - (b.createdAt || b.updatedAt);
+          if (createdDiff !== 0) return createdDiff * factor;
+          return (a.updatedAt - b.updatedAt) * factor;
+        }
+      }
+    });
+
+    return {
+      items: sorted,
+      usedAreaScope,
+      usedGlobalFallback,
+    };
+  }, [
+    statusScopedPlaces,
+    instagramOnly,
+    productFilter,
+    regionFilter,
+    searchText,
+    sortField,
+    sortDir,
+    userCoords,
+    bestInAreaActive,
+    effectiveDetectedArea,
+  ]);
+
+  const sortedAndFilteredPlaces = bestInAreaResult.items;
+
+  const handleExport = async () => {
+    const payload = await exportBackup(actor);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gurme-log-yedek-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setNotice('Yedek dosyası indirildi.');
+    window.setTimeout(() => setNotice(null), 2500);
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const count = await importBackup(actor, text);
+      setNotice(`${count} mekan listenize eklendi.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Yedek okunamadı.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      window.setTimeout(() => setNotice(null), 3000);
+    }
+  };
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-[var(--app-bg)] text-slate-900 dark:text-zinc-100">
+      {/* Compact Safe-Area Header */}
+      <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-md border-b border-[var(--app-border)] pt-safe">
+        <div className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                clearFirestoreReadCaches();
+                window.location.reload();
+              }}
+              title="Sayfayı yenile"
+              aria-label="Gurme Log - Sayfayı yenile"
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
+            >
+              <GourmandLogo className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+              <span className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap inline-flex items-baseline">
+                Gurme&nbsp;
+                <span className="text-amber-600 dark:text-amber-400 inline-flex items-baseline">
+                  L
+                  <span className="relative inline-block leading-none">
+                    <ChefHatWordmark className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-[-0.54em] w-[1.3em] h-[0.9em]" />
+                    o
+                  </span>
+                  g
+                </span>
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 justify-end">
+            <ThemeSwitcher theme={theme} onChange={setTheme} />
+            <PWAInstallButton compact />
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => void handleImport(e)}
+            />
+            <button
+              type="button"
+              onClick={() => void handleExport()}
+              title="Yedek İndir"
+              aria-label="Yedek İndir"
+              className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
+            >
+              <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <span className="hidden lg:inline">Yedekle</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Yedek Yükle"
+              aria-label="Yedek Yükle"
+              className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
+            >
+              <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <span className="hidden lg:inline">Yükle</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="hidden md:inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Yeni Ekle</span>
+            </button>
+
+            {activeAuthUser ? (
+              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                <div
+                  title={
+                    activeAuthUser.email
+                      ? `${loggedInDisplayName} (${activeAuthUser.email})`
+                      : loggedInDisplayName
+                  }
+                  className="inline-flex items-center gap-1.5 min-w-0 pl-1 pr-1.5 py-1 rounded-xl bg-[var(--app-surface-subtle)] border border-[var(--app-border)]"
+                >
+                  {activeAuthUser.photoURL && !userAvatarError ? (
+                    <img
+                      src={activeAuthUser.photoURL}
+                      alt={loggedInDisplayName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setUserAvatarError(true)}
+                      className="w-6 h-6 rounded-full object-cover shrink-0 border border-white dark:border-zinc-700"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="w-6 h-6 rounded-full bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0"
+                    >
+                      {loggedInDisplayName.charAt(0).toLocaleUpperCase('tr-TR')}
+                    </span>
+                  )}
+                  <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate max-w-[68px] sm:max-w-[160px]">
+                    {loggedInDisplayName}
+                  </span>
+                  {actor?.isAdmin && (
+                    <span
+                      title="Yönetici (Admin) Yetkisi Aktif"
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-semibold shrink-0"
+                    >
+                      <ShieldCheck className="w-3 h-3 shrink-0" />
+                      <span>Admin</span>
+                    </span>
+                  )}
+                  {unverifiedUser && (
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('login')}
+                      className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 text-[10px] font-semibold hover:bg-amber-200 dark:hover:bg-amber-500/35 shrink-0 cursor-pointer"
+                    >
+                      Doğrula
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  title="Çıkış Yap"
+                  aria-label="Çıkış Yap"
+                  className="min-h-[40px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 shrink-0 transition-colors"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuthModal('login')}
+                disabled={signingIn}
+                title="Google veya E-posta & Şifre ile giriş yapın"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {signingIn ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 dark:text-emerald-400" />
+                ) : (
+                  <Users className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                )}
+                <span>Giriş Yap</span>
+              </button>
+            )}
+
+            {/* Mobile overflow menu for backup import/export */}
+            <div className="relative md:hidden" data-mobile-menu="true">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                aria-label="Diğer işlemler"
+                aria-expanded={mobileMenuOpen}
+                className="min-h-[40px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] shrink-0 transition-colors"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {mobileMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-12 w-44 rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-xl p-1.5 z-50 space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void handleExport();
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
+                  >
+                    <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span>Yedek İndir</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
+                  >
+                    <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span>Yedek Yükle</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-5 space-y-4 pb-24 md:pb-12">
+        {notice && (
+          <div
+            role="status"
+            className="fixed bottom-20 md:bottom-6 right-4 left-4 md:left-auto md:max-w-sm z-[60] rounded-xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] text-white dark:text-zinc-100 shadow-lg border border-slate-700 dark:border-[var(--app-border-strong)] px-4 py-2.5 text-xs font-medium"
+          >
+            {notice}
+          </div>
+        )}
+
+        {(syncError || (authError && !authModalOpen)) && (
+          <div
+            role="alert"
+            className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200 break-words"
+          >
+            {syncError || authError}
+          </div>
+        )}
+
+        {unverifiedUser && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Mail className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                <span className="font-semibold">{unverifiedUser.email}</span> için e-posta
+                doğrulaması bekleniyor. Ortak listeye mekân veya yorum ekleyebilmek için
+                e-postanızdaki doğrulama bağlantısına tıklayın.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={checkingVerificationBanner}
+                onClick={async () => {
+                  setCheckingVerificationBanner(true);
+                  try {
+                    const ok = await handleCheckVerification(false);
+                    if (!ok) {
+                      setNotice(
+                        'Henüz doğrulanmamış görünüyor. E-postanızdaki bağlantıya tıklayıp tekrar deneyin.'
+                      );
+                      window.setTimeout(() => setNotice(null), 3200);
+                    }
+                  } catch (err) {
+                    setNotice(
+                      err instanceof Error ? err.message : 'Doğrulama durumu kontrol edilemedi.'
+                    );
+                    window.setTimeout(() => setNotice(null), 3200);
+                  } finally {
+                    setCheckingVerificationBanner(false);
+                  }
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+              >
+                {checkingVerificationBanner && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Doğruladım, Kontrol Et</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openAuthModal('login')}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-400/40 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
+              >
+                Seçenekler
+              </button>
+            </div>
+          </div>
+        )}
+
+        {localLegacyCount + legacyCloudCount > 0 && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-amber-950 dark:text-amber-100">
+              Daha önce kişisel olarak kaydedilmiş{' '}
+              <span className="font-mono font-semibold">{localLegacyCount + legacyCloudCount}</span>{' '}
+              mekan bulundu. Herkesle ortak listeye taşıyabilirsiniz.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleMigrateToShared()}
+                disabled={migratingLegacy}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-50"
+              >
+                {migratingLegacy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-3.5 h-3.5" />
+                )}
+                <span>Ortak Listeye Aktar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalLegacyCount(0);
+                  setLegacyCloudCount(0);
+                }}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20"
+              >
+                Gizle
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Ana Sekmeler: Tümü | Gideceklerim | Gittiklerim | Favorilerim | Keşfet */}
+        <div className="space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            {actor ? (
+              <div
+                role="tablist"
+                aria-label="Mekan listesi görünümü"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap pb-0.5"
+              >
+                {(
+                  [
+                    { key: 'all', label: 'Tümü', count: totalCatalogCount, icon: null },
+                    {
+                      key: 'wishlist',
+                      label: 'Gideceklerim',
+                      count: personalWishlistCount,
+                      icon: 'bookmark',
+                    },
+                    {
+                      key: 'visited',
+                      label: 'Gittiklerim',
+                      count: mineVisitedCount,
+                      icon: 'check',
+                    },
+                    {
+                      key: 'favorites',
+                      label: 'Favorilerim',
+                      count: myFavoritesCount,
+                      icon: 'heart',
+                    },
+                    {
+                      key: 'explore',
+                      label: 'Keşfet',
+                      count: exploreCount,
+                      icon: 'compass',
+                    },
+                  ] as const
+                ).map(({ key, label, count, icon }) => {
+                  const active = listFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setListFilter(key)}
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs whitespace-nowrap shrink-0 tabular-nums transition-all cursor-pointer ${
+                        active
+                          ? key === 'favorites'
+                            ? 'bg-rose-500/12 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/50 font-semibold text-rose-900 dark:text-rose-100 shadow-2xs'
+                            : key === 'wishlist'
+                              ? 'bg-orange-500/12 dark:bg-orange-500/20 border-orange-300 dark:border-orange-400/45 font-semibold text-orange-950 dark:text-orange-100 shadow-2xs'
+                              : key === 'visited'
+                                ? 'bg-sky-500/12 dark:bg-sky-500/20 border-sky-300 dark:border-sky-400/45 font-semibold text-sky-950 dark:text-sky-100 shadow-2xs'
+                                : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40 font-semibold text-emerald-900 dark:text-emerald-200 shadow-2xs'
+                          : 'bg-[var(--app-surface)] border-[var(--app-border)] font-medium text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)]'
+                      }`}
+                    >
+                      {icon === 'bookmark' && (
+                        <Bookmark className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
+                      )}
+                      {icon === 'check' && (
+                        <Check className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300 stroke-[2.5] shrink-0" />
+                      )}
+                      {icon === 'heart' && (
+                        <Heart
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            active || myFavoritesCount > 0
+                              ? 'fill-rose-500 text-rose-500'
+                              : 'text-rose-500'
+                          }`}
+                        />
+                      )}
+                      {icon === 'compass' && (
+                        <Compass className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      )}
+                      <span>{label}</span>
+                      <span
+                        className={`inline-flex items-center justify-center min-w-[18px] px-1 rounded text-[10px] tabular-nums ${
+                          active
+                            ? key === 'favorites'
+                              ? 'bg-rose-200/80 dark:bg-rose-500/30 text-rose-950 dark:text-rose-50 font-semibold'
+                              : key === 'wishlist'
+                                ? 'bg-orange-200/80 dark:bg-orange-500/30 text-orange-950 dark:text-orange-50 font-semibold'
+                                : key === 'visited'
+                                  ? 'bg-sky-200/80 dark:bg-sky-500/30 text-sky-950 dark:text-sky-50 font-semibold'
+                                  : 'bg-emerald-100/90 dark:bg-emerald-500/25 text-emerald-950 dark:text-emerald-100 font-semibold'
+                            : 'bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center justify-between sm:justify-start gap-2">
+                  <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-semibold text-slate-900 dark:text-zinc-100 tabular-nums shrink-0">
+                    Mekânlar ({totalCatalogCount})
+                  </span>
+                  {!unverifiedUser && (
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 sm:hidden">
+                      Giriş yöntemi seçin
+                    </span>
+                  )}
+                </div>
+                {!unverifiedUser && (
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    <span className="hidden sm:inline text-xs text-slate-500 dark:text-zinc-400 leading-snug shrink-0">
+                      Giriş seçin:
+                    </span>
+                    <GoogleSignInButton
+                      theme={theme}
+                      variant="compact"
+                      disabled={signingIn}
+                      loading={signingIn}
+                      onCredentialSignIn={handleGoogleCredentialSignIn}
+                      onFallbackSignIn={() => void handleGoogleSignIn()}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('login')}
+                      disabled={signingIn}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full border border-emerald-200 dark:border-emerald-400/35 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-xs font-semibold whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>E-posta &amp; Şifre</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between sm:justify-end gap-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums shrink-0">
+              <p className="truncate">
+                <span className="font-mono font-semibold text-slate-900 dark:text-zinc-100">
+                  {sortedAndFilteredPlaces.length}
+                </span>{' '}
+                mekan · {actor ? 'Ortak liste' : 'Ortak deneyim'}
+              </p>
+
+              <div
+                role="group"
+                aria-label="Görünüm seçimi"
+                className="inline-flex items-center p-0.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] shrink-0"
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'list'}
+                  onClick={() => setViewMode('list')}
+                  className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 shadow-2xs'
+                      : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                  <span>Liste</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'map'}
+                  onClick={() => setViewMode('map')}
+                  className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    viewMode === 'map'
+                      ? 'bg-emerald-700 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <MapIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>Harita</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-info-tip-trigger={actor ? `tab:${listFilter}` : 'tab:all'}
+                onClick={() => toggleInfoTip(actor ? `tab:${listFilter}` : 'tab:all')}
+                aria-label="Liste görünümü hakkında bilgi"
+                aria-expanded={activeInfoTip === (actor ? `tab:${listFilter}` : 'tab:all')}
+                title="Bu liste neyi gösterir?"
+                className={`min-h-[30px] px-2 inline-flex items-center gap-1 rounded-lg text-[11px] font-medium transition-colors shrink-0 ${
+                  activeInfoTip === (actor ? `tab:${listFilter}` : 'tab:all')
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'text-slate-500 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-[var(--app-surface-subtle)]'
+                }`}
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Bilgi</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Çoklu Kelime Akıllı Arama + Ürün & Bölge Seçimi + Konumum & Bölgenin En İyileri */}
+          <div className="grid grid-cols-2 lg:grid-cols-12 gap-2.5">
+            <div className="relative group col-span-2 lg:col-span-12">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-1.5 rounded-[22px] bg-gradient-to-r from-orange-200/70 via-amber-100/65 to-emerald-200/65 dark:from-orange-400/20 dark:via-amber-300/14 dark:to-emerald-400/18 theme-gray:from-orange-400/22 theme-gray:via-amber-300/16 theme-gray:to-emerald-400/20 blur-md opacity-85 group-focus-within:opacity-100 transition-opacity duration-200"
+              />
+              <div className="relative z-10">
+                <Search className="w-5 h-5 text-orange-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  enterKeyHint="search"
+                  aria-label="Canın ne çekiyor?, Nerdesin?, Hangi Mekan?"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Canın ne çekiyor?, Nerdesin?, Hangi Mekan?"
+                  className="w-full min-h-[50px] sm:min-h-[54px] pl-11 pr-11 py-2.5 rounded-2xl border-2 border-orange-500 dark:border-orange-500 theme-gray:border-orange-500 bg-[var(--app-surface)] text-base font-medium text-slate-900 dark:text-zinc-100 placeholder:text-slate-500 dark:placeholder:text-zinc-400 shadow-[0_6px_22px_-6px_rgba(249,115,22,0.34),0_4px_14px_-6px_rgba(16,185,129,0.22)] focus:outline-none focus:border-orange-500 focus:ring-4 focus:ring-orange-500/20 transition-shadow"
+                />
+                {searchText && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchText('')}
+                    aria-label="Aramayı temizle"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-orange-500 hover:bg-orange-500/10 absolute right-2 top-1/2 -translate-y-1/2 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="col-span-1 lg:col-span-3 min-w-0">
+              <label htmlFor="product-select-filter" className="sr-only">
+                Lezzetlere göre filtrele
+              </label>
+              <select
+                id="product-select-filter"
+                value={productFilter}
+                onChange={(e) => setProductFilter(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-base sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              >
+                <option value="all">Lezzetler</option>
+                {productFilterOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                    {opt.count > 0 ? ` (${opt.count})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="col-span-1 lg:col-span-3 min-w-0">
+              <label htmlFor="region-select-filter" className="sr-only">
+                Bölgeye göre filtrele
+              </label>
+              <select
+                id="region-select-filter"
+                value={regionFilter}
+                onChange={(e) => setRegionFilter(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-base sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              >
+                <option value="all">Tüm Bölgeler</option>
+                {regionFilterOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="col-span-1 lg:col-span-3 min-w-0 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleToggleNearMe}
+                disabled={locatingUser || locatingBestInArea}
+                className={`flex-1 min-w-0 min-h-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  userCoords && !bestInAreaActive
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                }`}
+              >
+                {locatingUser ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Navigation className="w-4 h-4 shrink-0" />
+                )}
+                <span className="truncate">
+                  {userCoords && !bestInAreaActive ? 'Yakınımda Aktif' : 'Yakınımdakiler'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-info-tip-trigger="action:near"
+                onClick={() => toggleInfoTip('action:near')}
+                aria-label="Yakınımdakiler hakkında bilgi"
+                aria-expanded={activeInfoTip === 'action:near'}
+                title="Yakınımdakiler nasıl çalışır?"
+                className={`min-h-[36px] min-w-[28px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                  activeInfoTip === 'action:near'
+                    ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
+                    : 'text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-[var(--app-surface-subtle)]'
+                }`}
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="col-span-1 lg:col-span-3 min-w-0 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleToggleBestInArea}
+                disabled={locatingUser || locatingBestInArea}
+                title="Bulunduğunuz bölgedeki en yüksek yıldızlı mekanları sırala"
+                className={`flex-1 min-w-0 min-h-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  bestInAreaActive
+                    ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                    : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                }`}
+              >
+                {locatingBestInArea ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Star
+                    className={`w-4 h-4 shrink-0 ${
+                      bestInAreaActive
+                        ? 'fill-amber-400 text-amber-400 dark:fill-amber-500 dark:text-amber-500'
+                        : 'fill-amber-500 text-amber-500'
+                    }`}
+                  />
+                )}
+                <span className="truncate">Bölgenin En İyileri</span>
+              </button>
+              <button
+                type="button"
+                data-info-tip-trigger="action:best"
+                onClick={() => toggleInfoTip('action:best')}
+                aria-label="Bölgenin En İyileri hakkında bilgi"
+                aria-expanded={activeInfoTip === 'action:best'}
+                title="Bölgenin En İyileri nasıl çalışır?"
+                className={`min-h-[36px] min-w-[28px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                  activeInfoTip === 'action:best'
+                    ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
+                    : 'text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-[var(--app-surface-subtle)]'
+                }`}
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {bestInAreaActive && (
+            <div className="rounded-xl bg-amber-50/80 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
+                <span>
+                  {bestInAreaResult.usedAreaScope ? (
+                    <>
+                      <span className="font-semibold">
+                        {effectiveDetectedArea || 'Bulunduğunuz bölge'}
+                      </span>{' '}
+                      içindeki en yüksek yıldızlı mekanlar sıralanıyor
+                    </>
+                  ) : bestInAreaResult.usedGlobalFallback ? (
+                    <>
+                      Konumunuzdaki bölgede (
+                      <span className="font-semibold">{effectiveDetectedArea || '12 km çevre'}</span>)
+                      henüz kayıt yok; tüm bölgelerdeki en yüksek puanlılar gösteriliyor
+                    </>
+                  ) : (
+                    <>
+                      {regionFilter !== 'all'
+                        ? 'Seçili bölgedeki en yüksek yıldızlı mekanlar gösteriliyor'
+                        : 'En yüksek yıldızlı mekanlar gösteriliyor'}
+                    </>
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBestInAreaActive(false);
+                  setSortField(userCoords ? 'distance' : 'date');
+                  setSortDir(userCoords ? 'asc' : 'desc');
+                }}
+                className="font-semibold text-amber-900 dark:text-amber-200 hover:underline shrink-0"
+              >
+                Filtreyi Kapat
+              </button>
+            </div>
+          )}
+
+          {/* Hızlı Ürün Çeşidi Seçim Çubuğu */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-0.5">
+            <button
+              type="button"
+              onClick={() => setProductFilter('all')}
+              className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                productFilter === 'all'
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 border-[var(--app-border)] hover:text-slate-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              Tümü
+            </button>
+            {productFilterOptions.map((opt) => {
+              const active = productFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setProductFilter(active ? 'all' : opt.key)}
+                  className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                    active
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 border-[var(--app-border)] hover:text-slate-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {opt.label}
+                  {opt.count > 0 ? ` (${opt.count})` : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Çift Yönlü Ürün ↔ Bölge Özeti */}
+          {(inferredSearchProduct || inferredSearchRegion) && (
+            <div className="rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] px-3.5 py-2.5 space-y-2">
+              {inferredSearchProduct && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1 mr-1">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    {inferredSearchProduct.label} bulunan bölgeler:
+                  </span>
+                  {regionsForActiveProduct.length === 0 ? (
+                    <span className="text-slate-500 dark:text-zinc-400">Henüz bölge bilgisi eklenmemiş</span>
+                  ) : (
+                    regionsForActiveProduct.map((reg) => {
+                      const active = regionFilter === reg.key;
+                      return (
+                        <button
+                          key={reg.key}
+                          type="button"
+                          onClick={() => setRegionFilter(active ? 'all' : reg.key)}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors tabular-nums ${
+                            active
+                              ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                              : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
+                          }`}
+                        >
+                          {reg.label} · {reg.count}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {inferredSearchRegion && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-zinc-200 mr-1">
+                    {inferredSearchRegion.label} bölgesindeki ürünler:
+                  </span>
+                  {productsInActiveRegion.length === 0 ? (
+                    <span className="text-slate-500 dark:text-zinc-400">Bu bölgede henüz ürün etiketi yok</span>
+                  ) : (
+                    productsInActiveRegion.map((prod) => {
+                      const active = productFilter === prod.key;
+                      return (
+                        <button
+                          key={prod.key}
+                          type="button"
+                          onClick={() => setProductFilter(active ? 'all' : prod.key)}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors tabular-nums ${
+                            active
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
+                          }`}
+                        >
+                          {prod.label} · {prod.count}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {loadingPlaces ? (
+          <div className="py-16 flex flex-col items-center justify-center text-slate-400 dark:text-zinc-500 gap-2">
+            <Loader2 className="w-6 h-6 animate-spin text-emerald-700 dark:text-emerald-400" />
+            <p className="text-xs text-slate-500 dark:text-zinc-400">Liste yükleniyor...</p>
+          </div>
+        ) : sortedAndFilteredPlaces.length === 0 ? (
+          <div className="rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] p-6 sm:p-8 text-center space-y-3.5 max-w-xl mx-auto mt-6">
+            <h1 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-zinc-100">
+              {allPlaces.length === 0
+                ? 'Gittiğiniz ve Gideceğiniz Mekanları Ekleyin'
+                : listFilter === 'visited' &&
+                    mineVisitedCount === 0 &&
+                    !searchText &&
+                    productFilter === 'all' &&
+                    regionFilter === 'all' &&
+                    !instagramOnly
+                  ? 'Henüz Değerlendirdiğiniz Bir Mekan Yok'
+                  : listFilter === 'favorites' &&
+                      myFavoritesCount === 0 &&
+                      !searchText &&
+                      productFilter === 'all' &&
+                      regionFilter === 'all' &&
+                      !instagramOnly
+                    ? 'Henüz Favori Mekanınız Yok'
+                    : listFilter === 'explore' &&
+                        exploreCount === 0 &&
+                        !searchText &&
+                        productFilter === 'all' &&
+                        regionFilter === 'all' &&
+                        !instagramOnly
+                      ? 'Keşfedilecek Yeni Bir Mekan Yok'
+                      : 'Seçili Filtreye Uygun Mekan Yok'}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
+              {allPlaces.length === 0
+                ? 'İster gittiğiniz restoran ve lokantaları puanlayın, ister Google Haritalar’dan seçtiğiniz mekanları Gitmek İstiyorum listenize ekleyin.'
+                : listFilter === 'visited' &&
+                    mineVisitedCount === 0 &&
+                    !searchText &&
+                    productFilter === 'all' &&
+                    regionFilter === 'all' &&
+                    !instagramOnly
+                  ? 'Yeni bir lezzet noktası ekleyebilir veya topluluktaki mevcut mekanlara yorum ve puan bırakarak kendi listenizi oluşturabilirsiniz.'
+                  : listFilter === 'favorites' &&
+                      myFavoritesCount === 0 &&
+                      !searchText &&
+                      productFilter === 'all' &&
+                      regionFilter === 'all' &&
+                      !instagramOnly
+                    ? 'Gittiğiniz mekan kartlarının sağ üstündeki kalp ikonuna dokunarak gidip beğendiklerinizi Favorilerim listesine ekleyebilirsiniz.'
+                    : listFilter === 'explore' &&
+                        exploreCount === 0 &&
+                        !searchText &&
+                        productFilter === 'all' &&
+                        regionFilter === 'all' &&
+                        !instagramOnly
+                      ? 'Topluluktaki mevcut lezzet noktalarının tamamını değerlendirmişsiniz veya henüz başka bir kullanıcının eklediği mekan yok.'
+                      : 'Farklı bir ürün çeşidi, bölge veya liste sekmesi seçebilir ya da yeni bir mekan ekleyebilirsiniz.'}
+            </p>
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{listFilter === 'wishlist' ? 'Gitmek İstediğim Yer Ekle' : 'Yeni Mekan Ekle'}</span>
+              </button>
+              {(productFilter !== 'all' ||
+                regionFilter !== 'all' ||
+                searchText ||
+                listFilter !== 'all' ||
+                bestInAreaActive ||
+                instagramOnly) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductFilter('all');
+                    setRegionFilter('all');
+                    setSearchText('');
+                    setListFilter('all');
+                    setBestInAreaActive(false);
+                    setInstagramOnly(false);
+                  }}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-semibold hover:bg-[var(--app-surface-subtle)] transition-colors"
+                >
+                  Filtreleri Temizle
+                </button>
+              )}
+              <a
+                href="https://www.google.com/maps"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-semibold hover:bg-[var(--app-surface-soft)] transition-colors"
+              >
+                <span>Google Haritalar&apos;dan Seç</span>
+                <ExternalLink className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              </a>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            {/* Unified Sort Bar + Card Color & Icon Legend */}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-0.5 lg:pb-0">
+                <button
+                  type="button"
+                  aria-pressed={instagramOnly}
+                  onClick={() => setInstagramOnly((prev) => !prev)}
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                    instagramOnly
+                      ? 'bg-pink-600 text-white border-pink-600 shadow-2xs'
+                      : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)]'
+                  }`}
+                >
+                  <PromoPlatformIcon
+                    url="https://www.instagram.com/"
+                    className={`w-3.5 h-3.5 shrink-0 ${instagramOnly ? '!text-white' : ''}`}
+                  />
+                  <span>Instagram</span>
+                  {instagramCount > 0 ? <span>({instagramCount})</span> : null}
+                </button>
+                {viewMode === 'list' && (
+                  <>
+                    <div className="h-5 w-px bg-[var(--app-border)] shrink-0 mx-0.5" aria-hidden="true" />
+                    {(
+                      [
+                        ...(userCoords ? ([['distance', 'Mesafe']] as const) : []),
+                        ['date', 'Tarih'],
+                        ['rating', 'Lokanta Puanı'],
+                        ['price', 'Fiyat Puanı'],
+                        ['mostFavorited', 'En Çok Favorilenenler'],
+                        ['name', 'Mekan Adı'],
+                        ['product', 'Ürün Çeşidi'],
+                        ['location', 'Bölge'],
+                      ] as const
+                    ).map(([field, label]) => {
+                      const active = sortField === field;
+                      return (
+                        <button
+                          key={field}
+                          type="button"
+                          onClick={() => handleSort(field)}
+                          className={`min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                            active
+                              ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                              : 'bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 border-[var(--app-border)] hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)]'
+                          }`}
+                        >
+                          {field === 'rating' && (
+                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
+                          )}
+                          {field === 'price' && (
+                            <BadgeTurkishLira
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                active ? 'text-emerald-300 dark:text-emerald-700' : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            />
+                          )}
+                          {field === 'mostFavorited' && (
+                            <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
+                          )}
+                          <span>{label}</span>
+                          {active ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-60" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+
+              {actor && (
+                <div className="flex items-center gap-x-3 gap-y-1 overflow-x-auto no-scrollbar text-[11px] font-medium text-slate-600 dark:text-zinc-300 shrink-0">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <span className="w-3 h-3 rounded-xs bg-sky-500/20 border border-sky-400/70 dark:bg-sky-400/25 dark:border-sky-300/60 inline-block" aria-hidden="true" />
+                    <span>Gidilenler</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                    <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" aria-hidden="true" />
+                    <span>Favorim</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <span className="w-3 h-3 rounded-xs bg-orange-500/20 border border-orange-400/70 dark:bg-orange-400/25 dark:border-orange-300/60 inline-block" aria-hidden="true" />
+                    <span>Gidecekler</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <span className="w-3 h-3 rounded-xs bg-stone-200 border border-stone-300 dark:bg-zinc-800 dark:border-zinc-600 theme-gray:bg-white/10 theme-gray:border-white/25 inline-block" aria-hidden="true" />
+                    <span>Keşfet</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-info-tip-trigger="legend"
+                    onClick={() => toggleInfoTip('legend')}
+                    aria-label="Kart renkleri ve ikonları hakkında bilgi"
+                    aria-expanded={activeInfoTip === 'legend'}
+                    title="Kart renkleri ve ikonlar ne anlama gelir?"
+                    className={`min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                      activeInfoTip === 'legend'
+                        ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
+                        : 'text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {viewMode === 'map' ? (
+              <PlaceMapView
+                entries={sortedAndFilteredPlaces}
+                theme={theme}
+                actor={actor}
+                activeFilter={listFilter}
+                myReviewedPlaceIds={myReviewedPlaceIds}
+                myWishlistPlaceIds={myWishlistPlaceIds}
+                favoritePlaceIdSet={favoritePlaceIdSet}
+                userCoords={userCoords}
+                locatingUser={locatingUser}
+                onRequestUserLocation={handleToggleNearMe}
+                onOpenDetail={(targetPlace, options) => {
+                  setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
+                  setDetailPlace(targetPlace);
+                }}
+                onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
+                onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
+                onAddPlace={() => setShowAddModal(true)}
+              />
+            ) : (
+              /* Responsive Photo-Forward Pastel Place Cards */
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+                {sortedAndFilteredPlaces.map(({ place, distanceKm }) => {
+                  const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+                  const isMyReviewed = actor
+                    ? (place.ownerId === actor.uid && place.visitStatus === 'visited') ||
+                      myReviewedPlaceIds.has(place.id)
+                    : false;
+                  const isMarkedWishlist = actor ? myWishlistPlaceIds.has(place.id) : false;
+                  const isFavorited = Boolean(actor && !isWishlist && favoritePlaceIdSet.has(place.id));
+
+                  return (
+                    <PlaceCard
+                      key={`${place.id}-${isWishlist ? 'w' : 'v'}`}
+                      place={place}
+                      distanceKm={distanceKm}
+                      actor={actor}
+                      activeFilter={listFilter}
+                      isMyReviewed={isMyReviewed}
+                      isMarkedWishlist={isMarkedWishlist}
+                      isFavorited={isFavorited}
+                      onOpenDetail={(targetPlace, options) => {
+                        setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
+                        setDetailPlace(targetPlace);
+                      }}
+                      onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
+                      onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
+                      onShare={(targetPlace) => void handleSharePlace(targetPlace)}
+                      onDelete={(placeId, targetIsWishlist) => {
+                        setDeletePlaceError(null);
+                        setPendingDeletePlace({
+                          placeId,
+                          name: place.name,
+                          isWishlist: targetIsWishlist,
+                        });
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {showAddModal && (
+        <AddPlaceModal
+          actor={actor}
+          unverifiedEmail={unverifiedUser?.email ?? null}
+          defaultVisitStatus={
+            actor && listFilter === 'wishlist' ? 'wishlist' : 'visited'
+          }
+          defaultFavorite={Boolean(actor && listFilter === 'favorites')}
+          initialPrefill={activeSharePrefill}
+          knownRegions={knownRegions}
+          existingPlaces={allPlaces}
+          myWishlistPlaceIds={myWishlistPlaceIds}
+          myReviewedPlaceIds={myReviewedPlaceIds}
+          onSelectExistingPlace={(existing, options) => {
+            setShowAddModal(false);
+            setActiveSharePrefill(null);
+            setDetailDraftOptions(options || null);
+            setDetailPlace(existing);
+          }}
+          onAddExistingToWishlist={async (existing) => {
+            await handleTogglePlaceWishlist(existing);
+            if (actor) {
+              setShowAddModal(false);
+              setActiveSharePrefill(null);
+            }
+          }}
+          onRequestSignIn={() => openAuthModal('login')}
+          onClose={() => {
+            setShowAddModal(false);
+            setActiveSharePrefill(null);
+          }}
+          onCreated={(_createdId, createdStatus, addedFavorite) => {
+            setShowAddModal(false);
+            setActiveSharePrefill(null);
+            if (actor) {
+              if (createdStatus === 'wishlist') {
+                setListFilter('wishlist');
+              } else if (addedFavorite && listFilter === 'favorites') {
+                setListFilter('favorites');
+              } else if (
+                listFilter === 'wishlist' ||
+                listFilter === 'explore' ||
+                (listFilter === 'favorites' && !addedFavorite)
+              ) {
+                setListFilter('visited');
+              }
+            }
+          }}
+        />
+      )}
+
+      {liveDetailPlace && (
+        <PlaceDetailSheet
+          key={liveDetailPlace.id}
+          actor={actor}
+          unverifiedEmail={unverifiedUser?.email ?? null}
+          place={liveDetailPlace}
+          allPlaces={allPlaces}
+          isInUserWishlist={actor ? myWishlistPlaceIds.has(liveDetailPlace.id) : false}
+          isFavorited={
+            actor
+              ? !(liveDetailPlace.visitStatus === 'wishlist' && liveDetailPlace.reviewCount === 0) &&
+                favoritePlaceIdSet.has(liveDetailPlace.id)
+              : false
+          }
+          initialShowReviewForm={Boolean(detailDraftOptions?.openReviewForm)}
+          initialReviewRating={detailDraftOptions?.rating ?? 5}
+          initialReviewPriceRating={detailDraftOptions?.priceRating ?? 3}
+          initialReviewComment={detailDraftOptions?.comment ?? ''}
+          onToggleUserWishlist={actor ? handleTogglePlaceWishlist : undefined}
+          onToggleFavorite={actor ? handleToggleFavoritePlace : undefined}
+          onRevertedToWishlist={(revertedPlace) => {
+            setNotice(`${revertedPlace.name} Gitmek İstiyorum olarak güncellendi.`);
+            window.setTimeout(() => setNotice(null), 2800);
+          }}
+          onMerged={(targetPlace) => {
+            if (targetPlace) {
+              setDetailPlace(targetPlace);
+              setNotice(`Kayıt "${targetPlace.name}" ile birleştirildi.`);
+            } else {
+              handleCloseDetailPlace();
+              setNotice('Çift mekân kaydı birleştirildi.');
+            }
+            window.setTimeout(() => setNotice(null), 3200);
+          }}
+          onRequestSignIn={() => openAuthModal('login')}
+          onClose={handleCloseDetailPlace}
+          onDeleted={handleCloseDetailPlace}
+        />
+      )}
+
+      <AuthModal
+        open={authModalOpen}
+        theme={theme}
+        initialMode={authModalMode}
+        unverifiedUser={unverifiedUser}
+        signingInWithGoogle={signingIn}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleCredentialSignIn={handleGoogleCredentialSignIn}
+        onEmailLogin={handleEmailLogin}
+        onEmailRegister={handleEmailRegister}
+        onPasswordReset={handlePasswordReset}
+        onResendVerification={handleResendVerification}
+        onCheckVerification={() => handleCheckVerification(false)}
+        onSignOut={handleSignOut}
+        externalError={authError}
+        onClearExternalError={() => setAuthError(null)}
+        onClose={() => setAuthModalOpen(false)}
+      />
+
+      {authLoadingStage !== 'idle' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-0 z-[80] bg-[var(--app-bg)]/90 backdrop-blur-md flex items-center justify-center p-6"
+        >
+          <div className="w-full max-w-xs rounded-3xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-2xl p-6 text-center space-y-4">
+            <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
+              <div className="absolute inset-0 rounded-full border-2 border-emerald-500/25 border-t-emerald-600 animate-spin" />
+              <GourmandLogo className="w-10 h-10" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                {authLoadingStage === 'google-redirecting'
+                  ? 'Google hesabına bağlanılıyor...'
+                  : 'Google hesabınız doğrulanıyor...'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                Ortak lezzet listeniz hazırlanıyor, lütfen bekleyin.
+              </p>
+            </div>
+            {showCancelAuthOverlay && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGoogleRedirectPending(false);
+                  setAuthLoadingStage('idle');
+                  setSigningIn(false);
+                }}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-[var(--app-border)] text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
+              >
+                Sayfaya Dön
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Non-shifting Floating Info Tip Overlay */}
+      {activeInfoTip && infoTipContent[activeInfoTip] && (
+        <div
+          role="status"
+          data-info-tip-panel="true"
+          className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:max-w-md z-[60] rounded-2xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] border border-slate-700 dark:border-[var(--app-border-strong)] text-white dark:text-zinc-100 px-4 py-3 text-xs flex items-start justify-between gap-3 shadow-2xl"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <span className="font-semibold text-white">
+                {infoTipContent[activeInfoTip].title}:
+              </span>{' '}
+              <span className="text-slate-200 dark:text-zinc-300">
+                {infoTipContent[activeInfoTip].text}
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveInfoTip(null)}
+            aria-label="Bilgi kutusunu kapat"
+            className="min-h-[32px] min-w-[32px] -mr-1.5 -mt-1 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 dark:hover:bg-white/10 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <ConfirmDeleteModal
+        open={Boolean(pendingDeletePlace)}
+        title={pendingDeletePlace ? `${pendingDeletePlace.name} silinsin mi?` : 'Mekân silinsin mi?'}
+        description={
+          actor?.isAdmin
+            ? 'Bu mekân kaydı ve ilgili tüm değerlendirmeler kalıcı olarak silinecektir. Bu işlem geri alınamaz.'
+            : 'Bu mekân kaydı ve size ait değerlendirmeler kalıcı olarak silinecektir. Bu işlem geri alınamaz.'
+        }
+        confirmLabel="Mekânı Sil"
+        deleting={deletingPlace}
+        error={deletePlaceError}
+        onCancel={() => {
+          if (!deletingPlace) {
+            setPendingDeletePlace(null);
+            setDeletePlaceError(null);
+          }
+        }}
+        onConfirm={handleConfirmDeletePlace}
+      />
+
+      {/* Native Mobile App Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobil hızlı işlemler"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--app-surface-translucent)] backdrop-blur-md border-t border-[var(--app-border)] pb-[env(safe-area-inset-bottom)]"
+      >
+        {actor ? (
+          <div className="h-[60px] px-2 grid grid-cols-4 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setListFilter('all');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                listFilter === 'all'
+                  ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
+              }`}
+            >
+              <Compass className="w-4 h-4 shrink-0" />
+              <span>Tümü</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setListFilter('wishlist');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                listFilter === 'wishlist'
+                  ? 'text-orange-700 dark:text-orange-300 bg-orange-500/12'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
+              }`}
+            >
+              <Bookmark className="w-4 h-4 shrink-0" />
+              <span>Gidilecek</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="min-h-[44px] mx-0.5 inline-flex items-center justify-center gap-1 px-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold shadow-sm hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Ekle</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setListFilter('favorites');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                listFilter === 'favorites'
+                  ? 'text-rose-600 dark:text-rose-300 bg-rose-500/12'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
+              }`}
+            >
+              <Heart
+                className={`w-4 h-4 shrink-0 ${
+                  listFilter === 'favorites' ? 'fill-rose-500 text-rose-500' : ''
+                }`}
+              />
+              <span>Favoriler</span>
+              {myFavoritesCount > 0 && (
+                <span className="absolute top-1 right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                  {myFavoritesCount}
+                </span>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="h-[60px] px-3 flex items-center justify-around gap-2">
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10"
+            >
+              <Compass className="w-4 h-4 shrink-0" />
+              <span>Keşfet</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="min-h-[44px] flex-[1.4] inline-flex items-center justify-center gap-1.5 px-4 rounded-xl bg-emerald-700 text-white text-sm font-semibold shadow-sm hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Yeni Ekle</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openAuthModal('login')}
+              disabled={signingIn}
+              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-50 transition-colors"
+            >
+              {signingIn ? (
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              )}
+              <span>{unverifiedUser ? 'Doğrula' : 'Giriş Yap'}</span>
+            </button>
+          </div>
+        )}
+      </nav>
+
+      <OfflineIndicator />
+    </div>
+  );
+}

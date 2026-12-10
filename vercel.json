@@ -1,0 +1,48 @@
+{
+  "headers": [
+    {
+      "source": "/(sw\\.js|manifest\\.webmanifest)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/(favicon\\.ico|apple-touch-icon.*\\.png|pwa-.*\\.png|gurme-.*\\.png)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/autofill-place",
+      "destination": "/api/resolve?fn=autofill"
+    },
+    {
+      "source": "/api/resolve-maps-link",
+      "destination": "/api/resolve?fn=maps"
+    },
+    {
+      "source": "/api/resolve-social-link",
+      "destination": "/api/resolve?fn=social"
+    },
+    {
+      "source": "/api/reverse-geocode",
+      "destination": "/api/resolve?fn=geocode"
+    },
+    {
+      "source": "/__/auth/(.*)",
+      "destination": "https://my-project-1520322965491.firebaseapp.com/__/auth/$1"
+    },
+    {
+      "source": "/((?!api/|__/|.*\\.(?:png|jpg|jpeg|svg|ico|webp|webmanifest|js|css|json|txt|woff|woff2)$).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

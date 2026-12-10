@@ -1,0 +1,486 @@
+import type { PlaceItem, ReviewItem } from '../types/place';
+import {
+  addLocalReviewToPlace,
+  createLocalPlaceWithInitialReview,
+  deleteLocalPlace,
+  deleteLocalReviewFromPlace,
+  exportDatabaseBackup,
+  importBackupToLocal,
+  markLocalVisitedAsWishlist,
+  subscribeLocalPlaceReviews,
+  subscribeLocalPlaces,
+  updateLocalPlaceCoverImage,
+  updateLocalPlaceDetails,
+  updateLocalPlaceMapsUrl,
+  updateLocalPlacePromoUrl,
+  updateLocalPlaceTagsAndLocation,
+  updateLocalReviewInPlace,
+} from './localDb';
+import {
+  addExistingPlaceToWishlist,
+  addReviewToPlace,
+  clearFirestoreReadCaches,
+  createPlaceWithInitialReview,
+  deletePlace,
+  deleteReviewFromPlace,
+  exportTursoBackup,
+  importBackupToTurso,
+  markVisitedPlaceAsWishlist,
+  migrateLegacyHamburgerCategories,
+  removeFromUserWishlist,
+  subscribePlaceReviews,
+  subscribePlaces,
+  subscribeIsAdmin,
+  subscribeUserFavoritePlaceIds,
+  subscribeUserWishlistPlaces,
+  syncUserWishlistToShared,
+  togglePlaceFavorite as toggleTursoPlaceFavorite,
+  mergePlacesAsAdmin,
+  updatePlaceCoverImage,
+  updatePlaceDetails as updateTursoPlaceDetails,
+  updatePlaceFullAsAdmin,
+  updatePlaceMapsUrl,
+  updatePlacePromoUrl,
+  updatePlaceTagsAndLocation,
+  updateReviewInPlace,
+  type AddReviewInput,
+  type AdminUpdatePlaceInput,
+  type CreatePlaceInput,
+  type TogglePlaceFavoriteResult,
+  type UpdatePromoUrlOptions,
+  type UpdatePlaceDetailsInput,
+  type UpdatePlaceTagsAndLocationInput,
+  type UpdateReviewInput,
+} from './tursoService';
+
+export {
+  clearFirestoreReadCaches,
+  migrateLegacyHamburgerCategories,
+  syncUserWishlistToShared,
+  type AdminUpdatePlaceInput,
+};
+
+export interface CloudActor {
+  uid: string;
+  authorName: string;
+  isAdmin?: boolean;
+}
+
+export function subscribeUserIsAdmin(
+  userId: string | null | undefined,
+  onData: (isAdmin: boolean) => void
+): () => void {
+  if (!userId) {
+    onData(false);
+    return () => {};
+  }
+  return subscribeIsAdmin(userId, onData);
+}
+
+export function isLocalDeviceRecord(ownerId?: string | null): boolean {
+  return ownerId === 'local-device';
+}
+
+function mergePlaces(cloudPlaces: PlaceItem[], localPlaces: PlaceItem[]): PlaceItem[] {
+  const map = new Map<string, PlaceItem>();
+  for (const item of Array.isArray(localPlaces) ? localPlaces : []) map.set(item.id, item);
+  for (const item of Array.isArray(cloudPlaces) ? cloudPlaces : []) map.set(item.id, item);
+  return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function mergeReviews(cloudReviews: ReviewItem[], localReviews: ReviewItem[]): ReviewItem[] {
+  const map = new Map<string, ReviewItem>();
+  for (const item of Array.isArray(localReviews) ? localReviews : []) map.set(item.id, item);
+  for (const item of Array.isArray(cloudReviews) ? cloudReviews : []) map.set(item.id, item);
+  return Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function subscribeUserWishlistPlaceIds(
+  actor: CloudActor | null | undefined,
+  onData: (placeIds: Set<string>) => void
+): () => void {
+  if (!actor) {
+    onData(new Set());
+    return () => {};
+  }
+  return subscribeUserWishlistPlaces(
+    actor.uid,
+    (items) => onData(new Set((Array.isArray(items) ? items : []).map((p) => p.id))),
+    () => onData(new Set())
+  );
+}
+
+export function subscribeUserOrLocalPlaces(
+  actor: CloudActor | null | undefined,
+  onData: (places: PlaceItem[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  if (actor) {
+    let sharedPlaces: PlaceItem[] = [];
+    let wishlistPlaces: PlaceItem[] = [];
+    let sharedReady = false;
+    let wishlistReady = false;
+
+    const emit = () => {
+      if (sharedReady || wishlistReady) {
+        const map = new Map<string, PlaceItem>();
+        for (const item of Array.isArray(sharedPlaces) ? sharedPlaces : []) map.set(item.id, item);
+        for (const item of Array.isArray(wishlistPlaces) ? wishlistPlaces : []) {
+          if (!map.has(item.id)) map.set(item.id, item);
+        }
+        onData(Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt));
+      }
+    };
+
+    const unsubShared = subscribePlaces(
+      (items) => {
+        sharedPlaces = Array.isArray(items) ? items : [];
+        sharedReady = true;
+        emit();
+      },
+      (err) => {
+        sharedReady = true;
+        if (wishlistReady) emit();
+        else onError(err);
+      }
+    );
+
+    const unsubWishlist = subscribeUserWishlistPlaces(
+      actor.uid,
+      (items) => {
+        wishlistPlaces = Array.isArray(items) ? items : [];
+        wishlistReady = true;
+        emit();
+      },
+      (err) => {
+        wishlistReady = true;
+        if (sharedReady) emit();
+        onError(err);
+      }
+    );
+
+    return () => {
+      unsubShared();
+      unsubWishlist();
+    };
+  }
+
+  let cloudPlaces: PlaceItem[] = [];
+  let localPlaces: PlaceItem[] = [];
+  let cloudReady = false;
+  let localReady = false;
+
+  const emit = () => {
+    if (cloudReady || localReady) {
+      onData(mergePlaces(cloudPlaces, localPlaces));
+    }
+  };
+
+  const unsubCloud = subscribePlaces(
+    (items) => {
+      cloudPlaces = Array.isArray(items) ? items : [];
+      cloudReady = true;
+      emit();
+    },
+    (err) => {
+      cloudReady = true;
+      if (localReady && localPlaces.length > 0) emit();
+      else onError(err);
+    }
+  );
+
+  const unsubLocal = subscribeLocalPlaces(
+    (items) => {
+      localPlaces = Array.isArray(items) ? items : [];
+      localReady = true;
+      emit();
+    },
+    () => {
+      localReady = true;
+      emit();
+    }
+  );
+
+  return () => {
+    unsubCloud();
+    unsubLocal();
+  };
+}
+
+export function subscribeUserOrLocalPlaceReviews(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  onData: (reviews: ReviewItem[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  if (actor) {
+    return subscribePlaceReviews(placeId, onData, onError);
+  }
+
+  let cloudReviews: ReviewItem[] = [];
+  let localReviews: ReviewItem[] = [];
+  let cloudReady = false;
+  let localReady = false;
+
+  const emit = () => {
+    if (cloudReady || localReady) {
+      onData(mergeReviews(cloudReviews, localReviews));
+    }
+  };
+
+  const unsubCloud = subscribePlaceReviews(
+    placeId,
+    (items) => {
+      cloudReviews = Array.isArray(items) ? items : [];
+      cloudReady = true;
+      emit();
+    },
+    (err) => {
+      cloudReady = true;
+      if (localReady && localReviews.length > 0) emit();
+      else onError(err);
+    }
+  );
+
+  const unsubLocal = subscribeLocalPlaceReviews(
+    placeId,
+    (items) => {
+      localReviews = Array.isArray(items) ? items : [];
+      localReady = true;
+      emit();
+    },
+    () => {
+      localReady = true;
+      emit();
+    }
+  );
+
+  return () => {
+    unsubCloud();
+    unsubLocal();
+  };
+}
+
+export function subscribeFavoritePlaceIds(
+  actor: CloudActor | null | undefined,
+  onData: (ids: string[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (actor) {
+    return subscribeUserFavoritePlaceIds(actor.uid, onData, onError);
+  }
+  onData([]);
+  return () => {};
+}
+
+export async function toggleFavoritePlace(
+  actor: CloudActor | null | undefined,
+  place: PlaceItem,
+  desiredFavorite?: boolean
+): Promise<TogglePlaceFavoriteResult> {
+  if (!actor) {
+    throw new Error('Favorilere eklemek için giriş yapın.');
+  }
+  return toggleTursoPlaceFavorite(actor.uid, place, desiredFavorite);
+}
+
+export async function createPlace(
+  actor: CloudActor | null | undefined,
+  input: CreatePlaceInput
+): Promise<string> {
+  if (actor) {
+    return createPlaceWithInitialReview(actor.uid, actor.authorName, input);
+  }
+  return createLocalPlaceWithInitialReview({
+    ...input,
+    visitStatus: 'visited',
+  });
+}
+
+export async function updateMapsUrl(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  mapsUrl: string,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    return updatePlaceMapsUrl(placeId, mapsUrl, actor.uid, isWishlist);
+  }
+  return updateLocalPlaceMapsUrl(placeId, mapsUrl);
+}
+
+export async function updatePromoUrl(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  promoUrl: string,
+  optionsOrWishlist?: boolean | UpdatePromoUrlOptions
+): Promise<void> {
+  if (actor) {
+    return updatePlacePromoUrl(placeId, promoUrl, actor.uid, optionsOrWishlist);
+  }
+  const opts =
+    typeof optionsOrWishlist === 'boolean' ? undefined : optionsOrWishlist;
+  return updateLocalPlacePromoUrl(placeId, promoUrl, opts);
+}
+
+export async function updatePlaceMetadata(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  input: UpdatePlaceTagsAndLocationInput,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    return updatePlaceTagsAndLocation(placeId, input, actor.uid, isWishlist);
+  }
+  return updateLocalPlaceTagsAndLocation(placeId, input);
+}
+
+export async function updatePlaceDetails(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  input: UpdatePlaceDetailsInput,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    return updateTursoPlaceDetails(placeId, input, actor.uid, isWishlist);
+  }
+  return updateLocalPlaceDetails(placeId, input);
+}
+
+export async function adminUpdatePlace(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  input: AdminUpdatePlaceInput,
+  isWishlist?: boolean
+): Promise<PlaceItem | null> {
+  if (!actor || !actor.isAdmin) {
+    throw new Error('Bu işlem için yönetici yetkisi gerekiyor.');
+  }
+  return updatePlaceFullAsAdmin(placeId, input, isWishlist);
+}
+
+export async function adminMergePlaces(
+  actor: CloudActor | null | undefined,
+  sourcePlaceId: string,
+  targetPlaceId: string
+): Promise<PlaceItem | null> {
+  if (!actor || !actor.isAdmin) {
+    throw new Error('Bu işlem için yönetici yetkisi gerekiyor.');
+  }
+  return mergePlacesAsAdmin(sourcePlaceId, targetPlaceId);
+}
+
+export async function updateCoverImage(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  coverImage: string,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    return updatePlaceCoverImage(placeId, coverImage, actor.uid, isWishlist);
+  }
+  return updateLocalPlaceCoverImage(placeId, coverImage);
+}
+
+export async function addReview(
+  actor: CloudActor | null | undefined,
+  input: AddReviewInput
+): Promise<void> {
+  if (actor) {
+    return addReviewToPlace(actor.uid, actor.authorName, input);
+  }
+  return addLocalReviewToPlace(input);
+}
+
+export async function updateReview(
+  actor: CloudActor | null | undefined,
+  input: UpdateReviewInput
+): Promise<void> {
+  if (actor) {
+    return updateReviewInPlace(input);
+  }
+  return updateLocalReviewInPlace(input);
+}
+
+export async function deleteReview(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  reviewId: string
+): Promise<void> {
+  if (actor) {
+    return deleteReviewFromPlace(placeId, reviewId);
+  }
+  return deleteLocalReviewFromPlace(placeId, reviewId);
+}
+
+export async function toggleExistingPlaceWishlist(
+  actor: CloudActor,
+  sourcePlace: PlaceItem,
+  add: boolean
+): Promise<void> {
+  if (add) {
+    return addExistingPlaceToWishlist(actor.uid, actor.authorName, sourcePlace);
+  }
+  return removeFromUserWishlist(actor.uid, sourcePlace.id);
+}
+
+export async function markPlaceAsWishlist(
+  actor: CloudActor | null | undefined,
+  sourcePlace: PlaceItem
+): Promise<void> {
+  if (actor) {
+    return markVisitedPlaceAsWishlist(actor.uid, actor.authorName, sourcePlace);
+  }
+  return markLocalVisitedAsWishlist(sourcePlace.id);
+}
+
+export async function removePlace(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    return deletePlace(actor.uid, placeId, isWishlist);
+  }
+  return deleteLocalPlace(placeId);
+}
+
+export async function exportBackup(actor: CloudActor | null | undefined) {
+  if (actor) {
+    return exportTursoBackup();
+  }
+  const [cloud, local] = await Promise.all([
+    exportTursoBackup().catch(() => ({
+      version: 6,
+      exportedAt: new Date().toISOString(),
+      places: [] as PlaceItem[],
+      reviews: [] as ReviewItem[],
+    })),
+    exportDatabaseBackup(),
+  ]);
+
+  const placeMap = new Map<string, unknown>();
+  for (const p of Array.isArray(local.places) ? local.places : []) placeMap.set(p.id, p);
+  for (const p of Array.isArray(cloud.places) ? cloud.places : []) placeMap.set(p.id, p);
+
+  const reviewMap = new Map<string, unknown>();
+  for (const r of Array.isArray(local.reviews) ? local.reviews : []) reviewMap.set(r.id, r);
+  for (const r of Array.isArray(cloud.reviews) ? cloud.reviews : []) reviewMap.set(r.id, r);
+
+  return {
+    version: 6,
+    exportedAt: new Date().toISOString(),
+    places: Array.from(placeMap.values()),
+    reviews: Array.from(reviewMap.values()),
+  };
+}
+
+export async function importBackup(
+  actor: CloudActor | null | undefined,
+  jsonText: string
+): Promise<number> {
+  if (actor) {
+    return importBackupToTurso(jsonText);
+  }
+  return importBackupToLocal(jsonText);
+}

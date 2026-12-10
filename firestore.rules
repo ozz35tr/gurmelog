@@ -1,0 +1,741 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLikedReviewKey(key) {
+      return key is string &&
+        key.size() >= 3 &&
+        key.size() <= 257 &&
+        key.matches('^[a-zA-Z0-9_\\-]+:[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedSignedIn() && request.auth.uid == userId;
+    }
+
+    function readLikeCount(data) {
+      return ('likeCount' in data && data.likeCount is number) ? data.likeCount : 0;
+    }
+
+    function isValidCuisineTag(tag) {
+      return tag is string && tag.size() >= 1 && tag.size() <= 40;
+    }
+
+    function isValidCuisineTypesList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 6 &&
+        (listVal.size() < 1 || isValidCuisineTag(listVal[0])) &&
+        (listVal.size() < 2 || isValidCuisineTag(listVal[1])) &&
+        (listVal.size() < 3 || isValidCuisineTag(listVal[2])) &&
+        (listVal.size() < 4 || isValidCuisineTag(listVal[3])) &&
+        (listVal.size() < 5 || isValidCuisineTag(listVal[4])) &&
+        (listVal.size() < 6 || isValidCuisineTag(listVal[5]));
+    }
+
+    function isValidPlaceFields(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'authorName',
+          'visibility',
+          'name',
+          'category',
+          'mapsUrl',
+          'coverImage',
+          'latestComment',
+          'avgRating',
+          'reviewCount',
+          'ratingSum',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'authorName',
+          'visibility',
+          'name',
+          'category',
+          'visitStatus',
+          'cuisineType',
+          'cuisineTypes',
+          'locationArea',
+          'lat',
+          'lng',
+          'mapsUrl',
+          'promoUrl',
+          'extraInfo',
+          'coverImage',
+          'latestComment',
+          'avgRating',
+          'reviewCount',
+          'ratingSum',
+          'avgPriceRating',
+          'priceRatingCount',
+          'priceRatingSum',
+          'visitorCount',
+          'hiddenByCount',
+          'hasReceipt',
+          'likeCount',
+          'favoriteCount',
+          'heartCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.authorName is string &&
+        data.authorName.size() >= 1 &&
+        data.authorName.size() <= 60 &&
+        data.name is string &&
+        data.name.size() >= 2 &&
+        data.name.size() <= 100 &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 40 &&
+        (!('cuisineType' in data) || (data.cuisineType is string && data.cuisineType.size() <= 160)) &&
+        (!('cuisineTypes' in data) || isValidCuisineTypesList(data.cuisineTypes)) &&
+        (!('locationArea' in data) || (data.locationArea is string && data.locationArea.size() <= 80)) &&
+        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        data.mapsUrl is string &&
+        data.mapsUrl.size() <= 600 &&
+        (!('promoUrl' in data) || (data.promoUrl is string && data.promoUrl.size() <= 600)) &&
+        (!('extraInfo' in data) || (data.extraInfo is string && data.extraInfo.size() <= 1000)) &&
+        data.coverImage is string &&
+        data.coverImage.size() <= 160000 &&
+        data.latestComment is string &&
+        data.latestComment.size() <= 1500 &&
+        data.avgRating is number &&
+        data.avgRating >= 0 &&
+        data.avgRating <= 5 &&
+        data.reviewCount is number &&
+        data.reviewCount >= 0 &&
+        data.reviewCount <= 10000 &&
+        data.ratingSum is number &&
+        data.ratingSum >= 0 &&
+        data.ratingSum <= 50000 &&
+        (!('avgPriceRating' in data) || (data.avgPriceRating is number && data.avgPriceRating >= 0 && data.avgPriceRating <= 5)) &&
+        (!('priceRatingCount' in data) || (data.priceRatingCount is number && data.priceRatingCount >= 0 && data.priceRatingCount <= 10000)) &&
+        (!('priceRatingSum' in data) || (data.priceRatingSum is number && data.priceRatingSum >= 0 && data.priceRatingSum <= 50000)) &&
+        (!('visitorCount' in data) || (data.visitorCount is number && data.visitorCount >= 0 && data.visitorCount <= 10000)) &&
+        (!('hiddenByCount' in data) || (data.hiddenByCount is number && data.hiddenByCount >= 0 && data.hiddenByCount <= 10000)) &&
+        (!('hasReceipt' in data) || data.hasReceipt is bool) &&
+        (!('likeCount' in data) || (data.likeCount is number && data.likeCount >= 0 && data.likeCount <= 100000)) &&
+        (!('favoriteCount' in data) || (data.favoriteCount is number && data.favoriteCount >= 0 && data.favoriteCount <= 100000)) &&
+        (!('heartCount' in data) || (data.heartCount is number && data.heartCount >= 0 && data.heartCount <= 100000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedPlace(data) {
+      return isValidPlaceFields(data) &&
+        data.visibility == 'shared' &&
+        (!('visitStatus' in data) || data.visitStatus in ['visited', 'wishlist']);
+    }
+
+    function isValidUserWishlistPlace(data, userId) {
+      return isValidPlaceFields(data) &&
+        data.ownerId == userId &&
+        data.visibility == 'private' &&
+        data.visitStatus == 'wishlist';
+    }
+
+    function isValidSharedReview(data, placeId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'authorName',
+          'visibility',
+          'placeId',
+          'rating',
+          'comment',
+          'photos',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'authorName',
+          'visibility',
+          'placeId',
+          'rating',
+          'priceRating',
+          'comment',
+          'photos',
+          'receiptImage',
+          'receiptNote',
+          'likeCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.authorName is string &&
+        data.authorName.size() >= 1 &&
+        data.authorName.size() <= 60 &&
+        data.visibility == 'shared' &&
+        data.placeId is string &&
+        isValidId(data.placeId) &&
+        data.placeId == placeId &&
+        data.rating is number &&
+        data.rating >= 1 &&
+        data.rating <= 5 &&
+        (!('priceRating' in data) || (data.priceRating is number && data.priceRating >= 1 && data.priceRating <= 5)) &&
+        data.comment is string &&
+        data.comment.size() >= 2 &&
+        data.comment.size() <= 1500 &&
+        data.photos is list &&
+        data.photos.size() <= 2 &&
+        (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 160000)) &&
+        (data.photos.size() < 2 || (data.photos[1] is string && data.photos[1].size() <= 160000)) &&
+        (!('receiptImage' in data) || (data.receiptImage is string && data.receiptImage.size() <= 160000)) &&
+        (!('receiptNote' in data) || (data.receiptNote is string && data.receiptNote.size() <= 300)) &&
+        (!('likeCount' in data) || (data.likeCount is number && data.likeCount >= 0 && data.likeCount <= 100000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReviewLike(data, placeId, reviewId, userId) {
+      return data.keys().hasAll(['ownerId', 'placeId', 'reviewId', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'placeId', 'reviewId', 'createdAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.placeId is string &&
+        isValidId(data.placeId) &&
+        data.placeId == placeId &&
+        data.reviewId is string &&
+        isValidId(data.reviewId) &&
+        data.reviewId == reviewId &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCardLikesPreference(data, userId) {
+      return data.keys().hasAll(['ownerId', 'likedPlaceIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'likedPlaceIds', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.likedPlaceIds is list &&
+        data.likedPlaceIds.size() <= 500 &&
+        (data.likedPlaceIds.size() == 0 || isValidId(data.likedPlaceIds[0])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFavoritesPreference(data, userId) {
+      return data.keys().hasAll(['ownerId', 'favoritePlaceIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'favoritePlaceIds', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.favoritePlaceIds is list &&
+        data.favoritePlaceIds.size() <= 500 &&
+        (data.favoritePlaceIds.size() == 0 || isValidId(data.favoritePlaceIds[0])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReviewedPreference(data, userId) {
+      return data.keys().hasAll(['ownerId', 'reviewedPlaceIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'reviewedPlaceIds', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.reviewedPlaceIds is list &&
+        data.reviewedPlaceIds.size() <= 500 &&
+        (data.reviewedPlaceIds.size() == 0 || isValidId(data.reviewedPlaceIds[0])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWishlistPreference(data, userId) {
+      return data.keys().hasAll(['ownerId', 'hiddenPlaceIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'hiddenPlaceIds', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.hiddenPlaceIds is list &&
+        data.hiddenPlaceIds.size() <= 500 &&
+        (data.hiddenPlaceIds.size() == 0 || isValidId(data.hiddenPlaceIds[0])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLikesPreference(data, userId) {
+      return data.keys().hasAll(['ownerId', 'likedReviewKeys', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'likedReviewKeys', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.likedReviewKeys is list &&
+        data.likedReviewKeys.size() <= 500 &&
+        (data.likedReviewKeys.size() == 0 || isValidLikedReviewKey(data.likedReviewKeys[0])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreference(data, userId, prefId) {
+      return (prefId == 'cardLikes' && isValidCardLikesPreference(data, userId)) ||
+        (prefId == 'favorites' && isValidFavoritesPreference(data, userId)) ||
+        (prefId == 'reviewed' && isValidReviewedPreference(data, userId)) ||
+        (prefId == 'wishlist' && isValidWishlistPreference(data, userId)) ||
+        (prefId == 'likes' && isValidLikesPreference(data, userId));
+    }
+
+    // Shared Collaborative Visited and Wishlist Places & Reviews (Readable publicly without sign-in; writes require verified auth)
+    match /places/{placeId} {
+      allow get: if isValidId(placeId) &&
+        (resource == null || existing().visibility == 'shared');
+
+      allow list: if resource.data.visibility == 'shared';
+
+      allow create: if isValidId(placeId) &&
+        isVerifiedSignedIn() &&
+        isValidSharedPlace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(placeId) &&
+        isVerifiedSignedIn() &&
+        isValidSharedPlace(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        (
+          ('authorName' in existing() && existing().authorName is string && existing().authorName.size() >= 1 && existing().authorName.size() <= 60)
+            ? incoming().authorName == existing().authorName
+            : true
+        ) &&
+        (
+          ('createdAt' in existing() && existing().createdAt is timestamp)
+            ? incoming().createdAt == existing().createdAt
+            : incoming().createdAt == request.time
+        ) &&
+        (
+          !('favoriteCount' in incoming()) ||
+          ('favoriteCount' in existing() && incoming().favoriteCount == existing().favoriteCount)
+        ) &&
+        (
+          !('heartCount' in incoming()) ||
+          ('heartCount' in existing() && incoming().heartCount == existing().heartCount)
+        ) &&
+        (
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName',
+              'name',
+              'category',
+              'mapsUrl',
+              'promoUrl',
+              'extraInfo',
+              'cuisineType',
+              'cuisineTypes',
+              'locationArea',
+              'lat',
+              'lng',
+              'latestComment',
+              'coverImage',
+              'visitStatus',
+              'amenities',
+              'avgRating',
+              'reviewCount',
+              'ratingSum',
+              'avgPriceRating',
+              'priceRatingCount',
+              'priceRatingSum',
+              'visitorCount',
+              'hiddenByCount',
+              'hasReceipt',
+              'likeCount',
+              'favoriteCount',
+              'heartCount',
+              'serviceRatingsAvg',
+              'serviceRatingsCounts',
+              'serviceRatingsSums',
+              'createdAt',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'category',
+              'promoUrl',
+              'extraInfo',
+              'cuisineType',
+              'cuisineTypes',
+              'locationArea',
+              'lat',
+              'lng',
+              'amenities',
+              'serviceRatingsAvg',
+              'serviceRatingsCounts',
+              'serviceRatingsSums',
+              'hiddenByCount',
+              'favoriteCount',
+              'heartCount',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'avgRating',
+              'reviewCount',
+              'ratingSum',
+              'avgPriceRating',
+              'priceRatingCount',
+              'priceRatingSum',
+              'visitorCount',
+              'hasReceipt',
+              'likeCount',
+              'favoriteCount',
+              'heartCount',
+              'amenities',
+              'serviceRatingsAvg',
+              'serviceRatingsCounts',
+              'serviceRatingsSums',
+              'latestComment',
+              'coverImage',
+              'visitStatus',
+              'updatedAt'
+            ]) &&
+            (!('visitStatus' in incoming()) || incoming().visitStatus in ['visited', 'wishlist'])
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'likeCount',
+              'favoriteCount',
+              'heartCount',
+              'amenities',
+              'serviceRatingsAvg',
+              'serviceRatingsCounts',
+              'serviceRatingsSums'
+            ]) &&
+            incoming().likeCount is number &&
+            (
+              incoming().likeCount == readLikeCount(existing()) + 1 ||
+              (readLikeCount(existing()) >= 1 && incoming().likeCount == readLikeCount(existing()) - 1)
+            ) &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/preferences/likes).data.updatedAt == request.time
+          )
+        );
+
+      allow delete: if isValidId(placeId) &&
+        isVerifiedSignedIn() &&
+        existing().ownerId == request.auth.uid;
+
+      // Legacy Per-User Favorite Lock (writes disabled; delete permitted for cleanup)
+      match /favorites/{userId} {
+        allow get: if isValidId(placeId) &&
+          isValidId(userId) &&
+          isVerifiedOwner(userId);
+
+        allow list: if false;
+        allow create: if false;
+        allow update: if false;
+
+        allow delete: if isValidId(placeId) &&
+          isValidId(userId) &&
+          isVerifiedOwner(userId);
+      }
+
+      match /reviews/{reviewId} {
+        allow get: if isValidId(placeId) &&
+          isValidId(reviewId) &&
+          existing().visibility == 'shared';
+
+        allow list: if resource.data.visibility == 'shared';
+
+        allow create: if isValidId(placeId) &&
+          isValidId(reviewId) &&
+          isVerifiedSignedIn() &&
+          isValidSharedReview(incoming(), placeId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              exists(/databases/$(database)/documents/places/$(placeId)) &&
+              get(/databases/$(database)/documents/places/$(placeId)).data.visibility == 'shared'
+            ) ||
+            getAfter(/databases/$(database)/documents/places/$(placeId)).data.visibility == 'shared'
+          );
+
+        allow update: if isValidId(placeId) &&
+          isValidId(reviewId) &&
+          isVerifiedSignedIn() &&
+          isValidSharedReview(incoming(), placeId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().authorName == existing().authorName &&
+          incoming().placeId == existing().placeId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (
+              existing().ownerId == request.auth.uid &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'rating',
+                'priceRating',
+                'comment',
+                'photos',
+                'receiptImage',
+                'receiptNote',
+                'amenities',
+                'serviceRatings',
+                'updatedAt'
+              ]) &&
+              getAfter(/databases/$(database)/documents/places/$(placeId)).data.visibility == 'shared'
+            ) ||
+            (
+              existing().ownerId != request.auth.uid &&
+              existing().visibility == 'shared' &&
+              incoming().updatedAt == existing().updatedAt &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'likeCount',
+                'amenities',
+                'serviceRatings'
+              ]) &&
+              incoming().likeCount is number &&
+              (
+                (
+                  !exists(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)/likes/$(request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)/likes/$(request.auth.uid)) &&
+                  incoming().likeCount == readLikeCount(existing()) + 1 &&
+                  getAfter(/databases/$(database)/documents/places/$(placeId)).data.likeCount ==
+                    readLikeCount(get(/databases/$(database)/documents/places/$(placeId)).data) + 1
+                ) ||
+                (
+                  exists(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)/likes/$(request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)/likes/$(request.auth.uid)) &&
+                  readLikeCount(existing()) >= 1 &&
+                  incoming().likeCount == readLikeCount(existing()) - 1 &&
+                  getAfter(/databases/$(database)/documents/places/$(placeId)).data.likeCount ==
+                    readLikeCount(get(/databases/$(database)/documents/places/$(placeId)).data) - 1
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(placeId) &&
+          isValidId(reviewId) &&
+          isVerifiedSignedIn() &&
+          existing().ownerId == request.auth.uid;
+
+        // Per-User Review Like Lock (1 like per user per review; no self-likes)
+        match /likes/{userId} {
+          allow get: if isValidId(placeId) &&
+            isValidId(reviewId) &&
+            isValidId(userId) &&
+            isVerifiedOwner(userId) &&
+            (resource == null || existing().ownerId == request.auth.uid);
+
+          allow list: if false;
+
+          allow create: if isValidId(placeId) &&
+            isValidId(reviewId) &&
+            isValidId(userId) &&
+            isVerifiedOwner(userId) &&
+            isValidReviewLike(incoming(), placeId, reviewId, userId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)) &&
+            get(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data.visibility == 'shared' &&
+            get(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data.ownerId != request.auth.uid &&
+            getAfter(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data.likeCount ==
+              readLikeCount(get(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data) + 1;
+
+          allow update: if false;
+
+          allow delete: if isValidId(placeId) &&
+            isValidId(reviewId) &&
+            isValidId(userId) &&
+            isVerifiedOwner(userId) &&
+            existing().ownerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)) &&
+            readLikeCount(get(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data) >= 1 &&
+            getAfter(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data.likeCount ==
+              readLikeCount(get(/databases/$(database)/documents/places/$(placeId)/reviews/$(reviewId)).data) - 1;
+        }
+      }
+    }
+
+    // Per-User Private Wishlist (Gidilecekler - strictly isolated to the signed-in owner)
+    match /users/{userId}/wishlist/{placeId} {
+      allow get: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        resource.data.ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserWishlistPlace(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserWishlistPlace(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().authorName == existing().authorName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'category',
+          'mapsUrl',
+          'promoUrl',
+          'extraInfo',
+          'cuisineType',
+          'cuisineTypes',
+          'locationArea',
+          'lat',
+          'lng',
+          'latestComment',
+          'coverImage',
+          'amenities',
+          'serviceRatingsAvg',
+          'serviceRatingsCounts',
+          'serviceRatingsSums',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        (resource == null || existing().ownerId == request.auth.uid);
+    }
+
+    // Per-User Private Preferences (Personal cardLikes & reviewed visited places indexes, legacy favorites/wishlist/likes)
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isValidId(userId) &&
+        isValidId(prefId) &&
+        (prefId == 'cardLikes' || prefId == 'favorites' || prefId == 'reviewed' || prefId == 'wishlist' || prefId == 'likes') &&
+        isVerifiedOwner(userId);
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        resource.data.ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId) &&
+        isValidId(prefId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserPreference(incoming(), userId, prefId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isValidId(prefId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserPreference(incoming(), userId, prefId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (prefId == 'cardLikes' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likedPlaceIds', 'updatedAt']) ||
+            !('ownerId' in existing()) ||
+            existing().ownerId != userId ||
+            !existing().keys().hasAll(['ownerId', 'likedPlaceIds', 'updatedAt']) ||
+            !existing().keys().hasOnly(['ownerId', 'likedPlaceIds', 'updatedAt'])
+          )) ||
+          (prefId == 'favorites' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['favoritePlaceIds', 'updatedAt']) ||
+            !('ownerId' in existing()) ||
+            existing().ownerId != userId ||
+            !existing().keys().hasAll(['ownerId', 'favoritePlaceIds', 'updatedAt']) ||
+            !existing().keys().hasOnly(['ownerId', 'favoritePlaceIds', 'updatedAt'])
+          )) ||
+          (prefId == 'reviewed' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reviewedPlaceIds', 'updatedAt']) ||
+            !('ownerId' in existing()) ||
+            existing().ownerId != userId ||
+            !existing().keys().hasAll(['ownerId', 'reviewedPlaceIds', 'updatedAt']) ||
+            !existing().keys().hasOnly(['ownerId', 'reviewedPlaceIds', 'updatedAt'])
+          )) ||
+          (prefId == 'wishlist' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['hiddenPlaceIds', 'updatedAt']) ||
+            !('ownerId' in existing()) ||
+            existing().ownerId != userId ||
+            !existing().keys().hasAll(['ownerId', 'hiddenPlaceIds', 'updatedAt']) ||
+            !existing().keys().hasOnly(['ownerId', 'hiddenPlaceIds', 'updatedAt'])
+          )) ||
+          (prefId == 'likes' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likedReviewKeys', 'updatedAt']) ||
+            !('ownerId' in existing()) ||
+            existing().ownerId != userId ||
+            !existing().keys().hasAll(['ownerId', 'likedReviewKeys', 'updatedAt']) ||
+            !existing().keys().hasOnly(['ownerId', 'likedReviewKeys', 'updatedAt'])
+          ))
+        );
+
+      allow delete: if isValidId(userId) &&
+        isValidId(prefId) &&
+        isVerifiedOwner(userId);
+    }
+
+    // Legacy Per-User Private Places (retained for one-click migration to shared list)
+    match /users/{userId}/places/{placeId} {
+      allow get: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        existing().ownerId == request.auth.uid;
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        resource.data.ownerId == request.auth.uid;
+
+      allow create: if false;
+      allow update: if false;
+
+      allow delete: if isValidId(userId) &&
+        isValidId(placeId) &&
+        isVerifiedOwner(userId) &&
+        existing().ownerId == request.auth.uid;
+
+      match /reviews/{reviewId} {
+        allow get: if isValidId(userId) &&
+          isValidId(placeId) &&
+          isValidId(reviewId) &&
+          isVerifiedOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isValidId(userId) &&
+          isVerifiedOwner(userId) &&
+          resource.data.ownerId == request.auth.uid;
+
+        allow create: if false;
+        allow update: if false;
+
+        allow delete: if isValidId(userId) &&
+          isValidId(placeId) &&
+          isValidId(reviewId) &&
+          isVerifiedOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

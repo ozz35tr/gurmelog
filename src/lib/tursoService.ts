@@ -1,0 +1,1619 @@
+import {
+  BUILT_IN_CATEGORY_KEYS,
+  CATEGORY_LABELS,
+  STORAGE_LIMITS,
+  type BuiltInPlaceCategory,
+  type PlaceCategory,
+  type PlaceItem,
+  type PromoLinkItem,
+  type ReviewItem,
+  type VisitStatus,
+} from '../types/place';
+import { auth } from './firebase';
+import {
+  clearCacheSnapshots,
+  deleteCacheSnapshot,
+  readCacheSnapshot,
+  writeCacheSnapshot,
+} from './firestoreCacheDb';
+
+const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
+const REVIEWS_TTL_MS = 15 * 60 * 1000;
+
+const CACHE_KEY_BOOTSTRAP = 'gourmand_turso_bootstrap_v1';
+const CACHE_KEY_REVIEWS_PREFIX = 'gourmand_turso_reviews_v1_';
+
+export interface CreatePlaceInput {
+  name: string;
+  category: PlaceCategory;
+  visitStatus: VisitStatus;
+  cuisineType: string;
+  cuisineTypes?: string[];
+  locationArea: string;
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl: string;
+  promoUrl?: string;
+  extraInfo?: string;
+  initialRating?: 1 | 2 | 3 | 4 | 5;
+  initialPriceRating?: 1 | 2 | 3 | 4 | 5;
+  initialComment: string;
+  photos: string[];
+  receiptImage?: string;
+  receiptNote?: string;
+  initialSocialUrl?: string;
+  initialSocialUrls?: string[];
+  isFavorite?: boolean;
+}
+
+export interface UpdatePlaceTagsAndLocationInput {
+  cuisineType?: string;
+  cuisineTypes?: string[];
+  locationArea?: string;
+  category?: PlaceCategory;
+  lat?: number | null;
+  lng?: number | null;
+  preserveUpdatedAt?: boolean;
+}
+
+export interface UpdatePlaceDetailsInput {
+  extraInfo?: string;
+  promoUrl?: string;
+  name?: string;
+  category?: PlaceCategory;
+}
+
+export interface AdminUpdatePlaceInput {
+  name?: string;
+  category?: PlaceCategory;
+  locationArea?: string;
+  cuisineType?: string;
+  cuisineTypes?: string[];
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl?: string;
+  promoUrl?: string;
+  extraInfo?: string;
+}
+
+export interface UpdatePromoUrlOptions {
+  linkId?: string;
+  action?: 'add' | 'update' | 'delete';
+  isWishlist?: boolean;
+}
+
+export interface AddReviewInput {
+  placeId: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  priceRating?: 1 | 2 | 3 | 4 | 5;
+  comment: string;
+  photos: string[];
+  receiptImage?: string;
+  receiptNote?: string;
+  socialUrl?: string;
+  socialUrls?: string[];
+}
+
+export interface UpdateReviewInput {
+  placeId: string;
+  reviewId: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  priceRating?: 1 | 2 | 3 | 4 | 5;
+  comment: string;
+  photos: string[];
+  receiptImage?: string;
+  receiptNote?: string;
+  socialUrl?: string;
+  socialUrls?: string[];
+}
+
+export interface TogglePlaceFavoriteResult {
+  favorited: boolean;
+  favoriteCount: number;
+  favoriteIds: string[];
+}
+
+export interface ToggleReviewLikeResult {
+  liked: boolean;
+  likeCount: number;
+  placeLikeCount: number;
+  likedKeys: string[];
+}
+
+export interface BackupPayload {
+  version: number;
+  exportedAt: string;
+  places: PlaceItem[];
+  reviews: ReviewItem[];
+}
+
+export interface UserReviewLookupCacheEntry {
+  signature: string;
+  reviewed: boolean;
+}
+
+interface BootstrapResponse {
+  places: PlaceItem[];
+  myWishlistPlaces: PlaceItem[];
+  myFavoritePlaceIds: string[];
+  myReviewedPlaceIds: string[];
+  myLikedReviewKeys: string[];
+  isAdmin?: boolean;
+}
+
+export function resolveSafeAuthorName(
+  displayName?: string | null,
+  email?: string | null
+): string {
+  const candidate =
+    displayName?.trim() ||
+    (email ? email.split('@')[0]?.trim() : '') ||
+    'Kullanıcı';
+  const clean = candidate.slice(0, STORAGE_LIMITS.AUTHOR_NAME_MAX).trim();
+  return clean.length >= 1 ? clean : 'Kullanıcı';
+}
+
+export function normalizeCategory(raw: unknown): PlaceCategory {
+  if (typeof raw !== 'string') return 'restaurant';
+  const clean = raw.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+  if (!clean) return 'restaurant';
+
+  const lower = clean.toLocaleLowerCase('tr');
+  if (
+    lower === 'hamburger' ||
+    lower === 'hamburger restoranı' ||
+    lower === 'hamburger restorani' ||
+    lower === 'hamburger rest.' ||
+    lower === 'hamburger rest' ||
+    lower === 'hamburger rst.' ||
+    lower === 'hamburger rst'
+  ) {
+    return 'hamburger';
+  }
+  if (lower === 'kasap') return 'kasap';
+  if (lower === 'şarküteri' || lower === 'sarkuteri') return 'sarkuteri';
+  if (lower === 'işletme' || lower === 'isletme') return 'isletme';
+
+  for (const key of BUILT_IN_CATEGORY_KEYS) {
+    if (key.toLocaleLowerCase('tr') === lower) return key;
+    const label = CATEGORY_LABELS[key as BuiltInPlaceCategory];
+    if (label.toLocaleLowerCase('tr') === lower) return key;
+  }
+
+  return clean;
+}
+
+export function normalizeCuisineTags(
+  cuisineTypes?: unknown,
+  cuisineTypeFallback?: unknown
+): { cuisineTypes: string[]; cuisineType: string } {
+  const rawList: string[] = [];
+
+  if (Array.isArray(cuisineTypes)) {
+    for (const item of cuisineTypes) {
+      if (typeof item === 'string' && item.trim()) rawList.push(item.trim());
+    }
+  }
+
+  if (rawList.length === 0 && typeof cuisineTypeFallback === 'string' && cuisineTypeFallback.trim()) {
+    for (const part of cuisineTypeFallback.split(',')) {
+      if (part.trim()) rawList.push(part.trim());
+    }
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of rawList) {
+    const clean = tag.slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX).trim();
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase('tr');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(clean);
+    if (deduped.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
+  }
+
+  return {
+    cuisineTypes: deduped,
+    cuisineType: deduped.join(', ').slice(0, STORAGE_LIMITS.CUISINE_SUMMARY_MAX),
+  };
+}
+
+export function computeReviewAggregates(
+  reviews: ReviewItem[],
+  fallbackCover = ''
+): {
+  avgRating: number;
+  reviewCount: number;
+  ratingSum: number;
+  avgPriceRating: number;
+  priceRatingCount: number;
+  priceRatingSum: number;
+  visitorCount: number;
+  hasReceipt: boolean;
+  likeCount: number;
+  latestComment: string;
+  coverImage: string;
+} {
+  const sorted = [...reviews].sort((a, b) => b.createdAt - a.createdAt);
+  const reviewCount = sorted.length;
+  const ratingSum = sorted.reduce((acc, r) => acc + r.rating, 0);
+  const avgRating = reviewCount > 0 ? Math.round((ratingSum / reviewCount) * 100) / 100 : 0;
+
+  const priceReviews = sorted.filter((r) => typeof r.priceRating === 'number');
+  const priceRatingCount = priceReviews.length;
+  const priceRatingSum = priceReviews.reduce((acc, r) => acc + (r.priceRating || 0), 0);
+  const avgPriceRating =
+    priceRatingCount > 0 ? Math.round((priceRatingSum / priceRatingCount) * 100) / 100 : 0;
+
+  const visitorIds = new Set(sorted.map((r) => r.ownerId).filter(Boolean));
+  const visitorCount = visitorIds.size;
+  const hasReceipt = sorted.some((r) => Boolean(r.receiptImage || r.receiptNote));
+  const likeCount = sorted.reduce(
+    (acc, r) =>
+      acc + (typeof r.likeCount === 'number' && Number.isFinite(r.likeCount) ? Math.max(0, r.likeCount) : 0),
+    0
+  );
+
+  const latestComment = sorted[0]?.comment ?? '';
+  const coverImage = sorted.find((r) => r.photos.length > 0)?.photos[0] ?? fallbackCover;
+
+  return {
+    avgRating,
+    reviewCount,
+    ratingSum,
+    avgPriceRating,
+    priceRatingCount,
+    priceRatingSum,
+    visitorCount,
+    hasReceipt,
+    likeCount,
+    latestComment,
+    coverImage,
+  };
+}
+
+async function getAuthHeaders(includeJson = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const currentUser = auth.currentUser;
+  if (currentUser) {
+    try {
+      const token = await currentUser.getIdToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } catch {
+      // Proceed without token if unavailable
+    }
+  }
+  return headers;
+}
+
+export async function apiRequest<T>(
+  url: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    requireAuth?: boolean;
+  } = {}
+): Promise<T> {
+  const method = options.method || 'GET';
+  const hasBody = options.body !== undefined;
+  const headers = await getAuthHeaders(hasBody);
+
+  if (options.requireAuth && !headers.Authorization) {
+    throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
+  }
+
+  const response = await fetch(url, {
+    method,
+    headers,
+    ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+  });
+
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (response.ok) {
+        throw new Error('Sunucudan geçersiz yanıt alındı.');
+      }
+      parsed = {};
+    }
+  }
+
+  if (!response.ok) {
+    const errMsg =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : `Sunucu hatası (${response.status}).`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+type ConditionalGetResult<T> =
+  | { notModified: true; etag?: string }
+  | { notModified: false; data: T; etag?: string };
+
+async function apiConditionalGet<T>(
+  url: string,
+  options: { etag?: string; requireAuth?: boolean; skipAuth?: boolean } = {}
+): Promise<ConditionalGetResult<T>> {
+  const headers = options.skipAuth ? {} : await getAuthHeaders(false);
+  if (options.requireAuth && !headers.Authorization) {
+    throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
+  }
+  if (options.etag) {
+    headers['If-None-Match'] = options.etag;
+  }
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers,
+  });
+
+  const nextEtag = response.headers.get('etag') || options.etag || undefined;
+  if (response.status === 304) {
+    return { notModified: true, etag: nextEtag };
+  }
+
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (response.ok) {
+        throw new Error('Sunucudan geçersiz yanıt alındı.');
+      }
+      parsed = {};
+    }
+  }
+
+  if (!response.ok) {
+    const errMsg =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : `Sunucu hatası (${response.status}).`;
+    throw new Error(errMsg);
+  }
+
+  return {
+    notModified: false,
+    data: parsed as T,
+    etag: response.headers.get('etag') || undefined,
+  };
+}
+
+function normalizeBootstrapResponse(raw: unknown): BootstrapResponse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.places)) return null;
+  return {
+    places: obj.places as PlaceItem[],
+    myWishlistPlaces: Array.isArray(obj.myWishlistPlaces) ? (obj.myWishlistPlaces as PlaceItem[]) : [],
+    myFavoritePlaceIds: Array.isArray(obj.myFavoritePlaceIds)
+      ? obj.myFavoritePlaceIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    myReviewedPlaceIds: Array.isArray(obj.myReviewedPlaceIds)
+      ? obj.myReviewedPlaceIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    myLikedReviewKeys: Array.isArray(obj.myLikedReviewKeys)
+      ? obj.myLikedReviewKeys.filter((x): x is string => typeof x === 'string')
+      : [],
+    isAdmin: obj.isAdmin === true,
+  };
+}
+
+interface BootstrapState {
+  uid: string | null;
+  data: BootstrapResponse | null;
+  fetchedAt: number;
+  etag?: string;
+  publicPlacesEtag?: string;
+  userStateEtag?: string;
+}
+
+const bootstrapState: BootstrapState = {
+  uid: null,
+  data: null,
+  fetchedAt: 0,
+  etag: undefined,
+  publicPlacesEtag: undefined,
+  userStateEtag: undefined,
+};
+
+let bootstrapInFlight: Promise<BootstrapResponse> | null = null;
+let bootstrapInFlightUid: string | null = null;
+
+const placesListeners = new Set<(places: PlaceItem[]) => void>();
+const placesErrorListeners = new Set<(err: Error) => void>();
+const wishlistListeners = new Map<string, Set<(places: PlaceItem[]) => void>>();
+const favoriteListeners = new Map<string, Set<(ids: string[]) => void>>();
+const likedReviewKeysListeners = new Map<string, Set<(keys: string[]) => void>>();
+const adminListeners = new Map<string, Set<(isAdmin: boolean) => void>>();
+
+const reviewsState = new Map<string, { items: ReviewItem[]; fetchedAt: number; etag?: string }>();
+const reviewsInFlight = new Map<string, Promise<ReviewItem[]>>();
+const reviewListeners = new Map<string, Set<(reviews: ReviewItem[]) => void>>();
+
+function notifyAllBootstrapSubscribers(): void {
+  const data = bootstrapState.data;
+  if (!data) return;
+
+  for (const listener of placesListeners) {
+    listener(data.places);
+  }
+
+  const uid = bootstrapState.uid;
+  if (uid) {
+    const wishSet = wishlistListeners.get(uid);
+    if (wishSet) {
+      for (const listener of wishSet) listener(data.myWishlistPlaces);
+    }
+    const favSet = favoriteListeners.get(uid);
+    if (favSet) {
+      for (const listener of favSet) listener(data.myFavoritePlaceIds);
+    }
+    const likeSet = likedReviewKeysListeners.get(uid);
+    if (likeSet) {
+      for (const listener of likeSet) listener(data.myLikedReviewKeys);
+    }
+    const adminSet = adminListeners.get(uid);
+    if (adminSet) {
+      for (const listener of adminSet) listener(Boolean(data.isAdmin));
+    }
+  }
+}
+
+function notifyPlaceReviews(placeId: string): void {
+  const entry = reviewsState.get(placeId);
+  const listeners = reviewListeners.get(placeId);
+  if (!entry || !listeners) return;
+  for (const cb of listeners) {
+    cb(entry.items);
+  }
+}
+
+interface UserBootstrapResponse {
+  myWishlistPlaces?: PlaceItem[];
+  myFavoritePlaceIds?: string[];
+  myReviewedPlaceIds?: string[];
+  myLikedReviewKeys?: string[];
+  isAdmin?: boolean;
+}
+
+function parsePackedEtags(packed?: string): { publicEtag?: string; userEtag?: string } {
+  if (!packed) return {};
+  if (packed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(packed) as { p?: unknown; u?: unknown };
+      return {
+        publicEtag: typeof parsed.p === 'string' ? parsed.p : undefined,
+        userEtag: typeof parsed.u === 'string' ? parsed.u : undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function packEtags(publicEtag?: string, userEtag?: string): string | undefined {
+  if (!publicEtag && !userEtag) return undefined;
+  return JSON.stringify({
+    ...(publicEtag ? { p: publicEtag } : {}),
+    ...(userEtag ? { u: userEtag } : {}),
+  });
+}
+
+function persistBootstrapToCache(
+  uid: string | null,
+  data: BootstrapResponse,
+  publicPlacesEtag?: string,
+  userStateEtag?: string
+): void {
+  const now = Date.now();
+  const packedEtag = packEtags(publicPlacesEtag, userStateEtag);
+  bootstrapState.uid = uid;
+  bootstrapState.data = data;
+  bootstrapState.fetchedAt = now;
+  bootstrapState.etag = packedEtag;
+  bootstrapState.publicPlacesEtag = publicPlacesEtag;
+  bootstrapState.userStateEtag = userStateEtag;
+  const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${uid || 'guest'}`;
+  void writeCacheSnapshot(cacheKey, data, now, packedEtag);
+}
+
+export async function refreshTursoBootstrap(force = false): Promise<BootstrapResponse> {
+  const currentUid = auth.currentUser?.uid ?? null;
+  const now = Date.now();
+
+  if (
+    !force &&
+    bootstrapState.data &&
+    bootstrapState.uid === currentUid &&
+    now - bootstrapState.fetchedAt < BOOTSTRAP_TTL_MS
+  ) {
+    return bootstrapState.data;
+  }
+
+  if (bootstrapInFlight && bootstrapInFlightUid === currentUid) {
+    return bootstrapInFlight;
+  }
+
+  const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${currentUid || 'guest'}`;
+  if (!bootstrapState.data || bootstrapState.uid !== currentUid) {
+    bootstrapState.etag = undefined;
+    bootstrapState.publicPlacesEtag = undefined;
+    bootstrapState.userStateEtag = undefined;
+    const cached = await readCacheSnapshot<BootstrapResponse>(cacheKey);
+    const normalizedCached = normalizeBootstrapResponse(cached?.data);
+    if (cached && normalizedCached) {
+      const unpacked = parsePackedEtags(cached.etag);
+      bootstrapState.uid = currentUid;
+      bootstrapState.data = normalizedCached;
+      bootstrapState.fetchedAt = cached.fetchedAt;
+      bootstrapState.etag = cached.etag;
+      bootstrapState.publicPlacesEtag = unpacked.publicEtag;
+      bootstrapState.userStateEtag = unpacked.userEtag;
+      notifyAllBootstrapSubscribers();
+      if (!force && now - cached.fetchedAt < BOOTSTRAP_TTL_MS) {
+        return normalizedCached;
+      }
+    }
+  }
+
+  const publicUrl = force ? `/api/places?public=1&t=${now}` : '/api/places?public=1';
+  const userUrl = currentUid
+    ? `/api/bootstrap?scope=user&s=${encodeURIComponent(currentUid.slice(0, 8))}${force ? `&t=${now}` : ''}`
+    : null;
+  const publicEtagToSend = !force && bootstrapState.data ? bootstrapState.publicPlacesEtag : undefined;
+  const userEtagToSend =
+    !force && bootstrapState.uid === currentUid && bootstrapState.data
+      ? bootstrapState.userStateEtag
+      : undefined;
+
+  bootstrapInFlightUid = currentUid;
+  bootstrapInFlight = (async () => {
+    try {
+      const [publicRes, userRes] = await Promise.all([
+        apiConditionalGet<{ places: PlaceItem[] }>(publicUrl, {
+          etag: publicEtagToSend,
+          skipAuth: true,
+        }),
+        userUrl
+          ? apiConditionalGet<UserBootstrapResponse>(userUrl, {
+              etag: userEtagToSend,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      let nextPlaces: PlaceItem[] | undefined;
+      let nextPublicEtag = publicRes.etag;
+      if (publicRes.notModified) {
+        if (bootstrapState.data?.places) {
+          nextPlaces = bootstrapState.data.places;
+          nextPublicEtag = publicRes.etag || bootstrapState.publicPlacesEtag;
+        } else {
+          const rawPublic = await apiConditionalGet<{ places: PlaceItem[] }>(publicUrl, {
+            skipAuth: true,
+          });
+          if (!rawPublic.notModified) {
+            nextPlaces = rawPublic.data.places;
+            nextPublicEtag = rawPublic.etag;
+          }
+        }
+      } else {
+        nextPlaces = publicRes.data.places;
+      }
+
+      let nextUserState: UserBootstrapResponse = {
+        myWishlistPlaces: [],
+        myFavoritePlaceIds: [],
+        myReviewedPlaceIds: [],
+        myLikedReviewKeys: [],
+        isAdmin: false,
+      };
+      let nextUserEtag: string | undefined;
+
+      if (userRes && userUrl) {
+        if (userRes.notModified) {
+          if (bootstrapState.data && bootstrapState.uid === currentUid) {
+            nextUserState = {
+              myWishlistPlaces: bootstrapState.data.myWishlistPlaces,
+              myFavoritePlaceIds: bootstrapState.data.myFavoritePlaceIds,
+              myReviewedPlaceIds: bootstrapState.data.myReviewedPlaceIds,
+              myLikedReviewKeys: bootstrapState.data.myLikedReviewKeys,
+              isAdmin: bootstrapState.data.isAdmin,
+            };
+            nextUserEtag = userRes.etag || bootstrapState.userStateEtag;
+          } else {
+            const rawUser = await apiRequest<UserBootstrapResponse>(userUrl, { method: 'GET' });
+            nextUserState = rawUser;
+          }
+        } else {
+          nextUserState = userRes.data;
+          nextUserEtag = userRes.etag;
+        }
+      }
+
+      const fresh = normalizeBootstrapResponse({
+        places: nextPlaces,
+        ...nextUserState,
+      });
+      if (!fresh) {
+        throw new Error('Mekân verileri geçersiz formatta döndü.');
+      }
+      persistBootstrapToCache(currentUid, fresh, nextPublicEtag, nextUserEtag);
+      notifyAllBootstrapSubscribers();
+      return fresh;
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (!bootstrapState.data) {
+        for (const cb of placesErrorListeners) cb(error);
+      }
+      throw error;
+    } finally {
+      bootstrapInFlight = null;
+      bootstrapInFlightUid = null;
+    }
+  })();
+
+  return bootstrapInFlight;
+}
+
+if (typeof window !== 'undefined') {
+  let lastFocusCheck = 0;
+  const refreshIfStale = () => {
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastFocusCheck < 30000) return;
+    lastFocusCheck = now;
+    if (now - bootstrapState.fetchedAt > BOOTSTRAP_TTL_MS) {
+      void refreshTursoBootstrap(false).catch(() => {});
+    }
+  };
+  window.addEventListener('focus', refreshIfStale);
+  document.addEventListener('visibilitychange', refreshIfStale);
+}
+
+export function clearFirestoreReadCaches(): void {
+  bootstrapState.data = null;
+  bootstrapState.fetchedAt = 0;
+  bootstrapState.uid = null;
+  bootstrapState.etag = undefined;
+  bootstrapState.publicPlacesEtag = undefined;
+  bootstrapState.userStateEtag = undefined;
+  reviewsState.clear();
+  void clearCacheSnapshots();
+}
+
+export function subscribePlaces(
+  onData: (places: PlaceItem[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  placesListeners.add(onData);
+  placesErrorListeners.add(onError);
+
+  if (bootstrapState.data) {
+    onData(bootstrapState.data.places);
+  }
+  void refreshTursoBootstrap(false).catch((err) => {
+    if (!bootstrapState.data) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    placesListeners.delete(onData);
+    placesErrorListeners.delete(onError);
+  };
+}
+
+export function subscribeUserWishlistPlaces(
+  userId: string,
+  onData: (places: PlaceItem[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  let set = wishlistListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    wishlistListeners.set(userId, set);
+  }
+  set.add(onData);
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    onData(bootstrapState.data.myWishlistPlaces);
+  }
+  void refreshTursoBootstrap(false).catch((err) => {
+    if (!bootstrapState.data) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    wishlistListeners.get(userId)?.delete(onData);
+  };
+}
+
+export function subscribeUserFavoritePlaceIds(
+  userId: string,
+  onData: (ids: string[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  let set = favoriteListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    favoriteListeners.set(userId, set);
+  }
+  set.add(onData);
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    onData(bootstrapState.data.myFavoritePlaceIds);
+  }
+  void refreshTursoBootstrap(false).catch((err) => {
+    if (!bootstrapState.data && onError) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    favoriteListeners.get(userId)?.delete(onData);
+  };
+}
+
+export function subscribeUserLikedReviewKeys(
+  userId: string,
+  onData: (keys: string[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  let set = likedReviewKeysListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    likedReviewKeysListeners.set(userId, set);
+  }
+  set.add(onData);
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    onData(bootstrapState.data.myLikedReviewKeys);
+  }
+  void refreshTursoBootstrap(false).catch((err) => {
+    if (!bootstrapState.data && onError) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    likedReviewKeysListeners.get(userId)?.delete(onData);
+  };
+}
+
+export function subscribeIsAdmin(
+  userId: string,
+  onData: (isAdmin: boolean) => void
+): () => void {
+  let set = adminListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    adminListeners.set(userId, set);
+  }
+  set.add(onData);
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    onData(Boolean(bootstrapState.data.isAdmin));
+  }
+  void refreshTursoBootstrap(false).catch(() => {});
+
+  return () => {
+    adminListeners.get(userId)?.delete(onData);
+  };
+}
+
+export async function findUserReviewedPlaceIds(
+  userId: string,
+  _places: PlaceItem[],
+  _cache: Map<string, UserReviewLookupCacheEntry>,
+  _options?: { fetchMissing?: boolean }
+): Promise<Set<string>> {
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    return new Set(bootstrapState.data.myReviewedPlaceIds);
+  }
+  try {
+    const data = await refreshTursoBootstrap(false);
+    return new Set(data.myReviewedPlaceIds);
+  } catch {
+    return new Set();
+  }
+}
+
+async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewItem[]> {
+  const now = Date.now();
+  const mem = reviewsState.get(placeId);
+  if (!force && mem && now - mem.fetchedAt < REVIEWS_TTL_MS) {
+    return mem.items;
+  }
+
+  const cacheKey = `${CACHE_KEY_REVIEWS_PREFIX}${placeId}`;
+  let cachedEtag = mem?.etag;
+  if (!mem) {
+    const cached = await readCacheSnapshot<ReviewItem[]>(cacheKey);
+    if (cached && Array.isArray(cached.data)) {
+      cachedEtag = cached.etag;
+      reviewsState.set(placeId, {
+        items: cached.data,
+        fetchedAt: cached.fetchedAt,
+        etag: cached.etag,
+      });
+      notifyPlaceReviews(placeId);
+      if (!force && now - cached.fetchedAt < REVIEWS_TTL_MS) {
+        return cached.data;
+      }
+    }
+  }
+
+  const pending = reviewsInFlight.get(placeId);
+  if (pending) return pending;
+
+  const reviewsUrl = force
+    ? `/api/reviews?placeId=${encodeURIComponent(placeId)}&t=${now}`
+    : `/api/reviews?placeId=${encodeURIComponent(placeId)}`;
+  const req = (async () => {
+    try {
+      const res = await apiConditionalGet<{ reviews: ReviewItem[] }>(reviewsUrl, {
+        etag: force ? undefined : cachedEtag,
+        skipAuth: true,
+      });
+      const currentMem = reviewsState.get(placeId);
+      if (res.notModified && currentMem) {
+        const ts = Date.now();
+        const nextEtag = res.etag || currentMem.etag;
+        reviewsState.set(placeId, { items: currentMem.items, fetchedAt: ts, etag: nextEtag });
+        void writeCacheSnapshot(cacheKey, currentMem.items, ts, nextEtag);
+        return currentMem.items;
+      }
+
+      let raw: { reviews: ReviewItem[] };
+      let freshEtag: string | undefined;
+      if (res.notModified) {
+        const fallbackRes = await apiConditionalGet<{ reviews: ReviewItem[] }>(reviewsUrl, {
+          skipAuth: true,
+        });
+        raw = fallbackRes.notModified ? { reviews: [] } : fallbackRes.data;
+        freshEtag = fallbackRes.etag;
+      } else {
+        raw = res.data;
+        freshEtag = res.etag;
+      }
+      const items = Array.isArray(raw.reviews) ? raw.reviews : [];
+      const ts = Date.now();
+      reviewsState.set(placeId, { items, fetchedAt: ts, etag: freshEtag });
+      void writeCacheSnapshot(cacheKey, items, ts, freshEtag);
+      notifyPlaceReviews(placeId);
+      return items;
+    } finally {
+      reviewsInFlight.delete(placeId);
+    }
+  })();
+
+  reviewsInFlight.set(placeId, req);
+  return req;
+}
+
+export function subscribePlaceReviews(
+  placeId: string,
+  onData: (reviews: ReviewItem[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  let set = reviewListeners.get(placeId);
+  if (!set) {
+    set = new Set();
+    reviewListeners.set(placeId, set);
+  }
+  set.add(onData);
+
+  const mem = reviewsState.get(placeId);
+  if (mem) onData(mem.items);
+
+  void fetchReviewsOnce(placeId, false).catch((err) => {
+    if (!reviewsState.get(placeId)) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    reviewListeners.get(placeId)?.delete(onData);
+  };
+}
+
+export async function createPlaceWithInitialReview(
+  userId: string,
+  _authorName: string,
+  input: CreatePlaceInput
+): Promise<string> {
+  const res = await apiRequest<{ placeId: string; place: PlaceItem }>('/api/places', {
+    method: 'POST',
+    body: input,
+    requireAuth: true,
+  });
+
+  if (bootstrapState.data) {
+    const nextPlaces = [
+      res.place,
+      ...bootstrapState.data.places.filter((p) => p.id !== res.placeId),
+    ];
+    const nextWish =
+      res.place.visitStatus === 'wishlist'
+        ? [res.place, ...bootstrapState.data.myWishlistPlaces.filter((p) => p.id !== res.placeId)]
+        : bootstrapState.data.myWishlistPlaces;
+    const nextReviewed =
+      res.place.visitStatus === 'visited' && !bootstrapState.data.myReviewedPlaceIds.includes(res.placeId)
+        ? [...bootstrapState.data.myReviewedPlaceIds, res.placeId]
+        : bootstrapState.data.myReviewedPlaceIds;
+    const nextFavs =
+      input.isFavorite && res.place.visitStatus === 'visited'
+        ? Array.from(new Set([...bootstrapState.data.myFavoritePlaceIds, res.placeId]))
+        : bootstrapState.data.myFavoritePlaceIds;
+
+    persistBootstrapToCache(userId, {
+      ...bootstrapState.data,
+      places: nextPlaces,
+      myWishlistPlaces: nextWish,
+      myReviewedPlaceIds: nextReviewed,
+      myFavoritePlaceIds: nextFavs,
+    });
+    notifyAllBootstrapSubscribers();
+  } else {
+    await refreshTursoBootstrap(true);
+  }
+
+  return res.placeId;
+}
+
+function patchPlaceLocally(
+  placeId: string,
+  patch: Partial<PlaceItem>,
+  options?: { preserveUpdatedAt?: boolean }
+): void {
+  if (!bootstrapState.data) return;
+  const now = Date.now();
+  const apply = (list: PlaceItem[]) =>
+    list.map((p) =>
+      p.id === placeId
+        ? { ...p, ...patch, ...(options?.preserveUpdatedAt ? {} : { updatedAt: now }) }
+        : p
+    );
+
+  persistBootstrapToCache(bootstrapState.uid, {
+    ...bootstrapState.data,
+    places: apply(bootstrapState.data.places),
+    myWishlistPlaces: apply(bootstrapState.data.myWishlistPlaces),
+  });
+  notifyAllBootstrapSubscribers();
+}
+
+export async function updatePlaceMapsUrl(
+  placeId: string,
+  mapsUrl: string,
+  userId?: string,
+  isWishlist?: boolean
+): Promise<void> {
+  const cleanUrl = mapsUrl.trim();
+  await apiRequest('/api/places', {
+    method: 'PATCH',
+    body: { mode: 'mapsUrl', placeId, mapsUrl: cleanUrl, isWishlist: Boolean(isWishlist) },
+    requireAuth: true,
+  });
+  patchPlaceLocally(placeId, {
+    mapsUrl: cleanUrl,
+    mapsUrlOwnerId: cleanUrl ? userId || bootstrapState.uid || '' : '',
+  });
+}
+
+export async function updatePlacePromoUrl(
+  placeId: string,
+  promoUrl: string,
+  userId?: string,
+  optionsOrWishlist?: boolean | UpdatePromoUrlOptions
+): Promise<void> {
+  const cleanUrl = promoUrl.trim();
+  const opts: UpdatePromoUrlOptions =
+    typeof optionsOrWishlist === 'boolean'
+      ? { isWishlist: optionsOrWishlist }
+      : optionsOrWishlist || {};
+
+  const res = await apiRequest<{
+    ok?: boolean;
+    promoUrl?: string;
+    promoUrlOwnerId?: string;
+    promoLinks?: PromoLinkItem[];
+    hasInstagramLink?: boolean;
+  }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'promoUrl',
+      placeId,
+      promoUrl: cleanUrl,
+      ...(opts.linkId ? { linkId: opts.linkId } : {}),
+      ...(opts.action ? { action: opts.action } : {}),
+      isWishlist: Boolean(opts.isWishlist),
+    },
+    requireAuth: true,
+  });
+
+  if (Array.isArray(res.promoLinks)) {
+    patchPlaceLocally(placeId, {
+      promoUrl: res.promoUrl ?? res.promoLinks[0]?.url ?? '',
+      promoUrlOwnerId: res.promoUrlOwnerId ?? res.promoLinks[0]?.ownerId ?? '',
+      promoLinks: res.promoLinks,
+      ...(typeof res.hasInstagramLink === 'boolean'
+        ? { hasInstagramLink: res.hasInstagramLink }
+        : {}),
+    });
+  } else {
+    patchPlaceLocally(placeId, {
+      promoUrl: cleanUrl,
+      promoUrlOwnerId: cleanUrl ? userId || bootstrapState.uid || '' : '',
+      ...(typeof res.hasInstagramLink === 'boolean'
+        ? { hasInstagramLink: res.hasInstagramLink }
+        : {}),
+    });
+  }
+}
+
+export async function updatePlaceTagsAndLocation(
+  placeId: string,
+  input: UpdatePlaceTagsAndLocationInput,
+  _userId?: string,
+  isWishlist?: boolean
+): Promise<void> {
+  await apiRequest('/api/places', {
+    method: 'PATCH',
+    body: { mode: 'metadata', placeId, ...input, isWishlist: Boolean(isWishlist) },
+    requireAuth: true,
+  });
+  const hasCuisine = input.cuisineTypes !== undefined || input.cuisineType !== undefined;
+  const { cuisineTypes, cuisineType } = hasCuisine
+    ? normalizeCuisineTags(input.cuisineTypes, input.cuisineType)
+    : { cuisineTypes: [], cuisineType: '' };
+  patchPlaceLocally(
+    placeId,
+    {
+      ...(hasCuisine ? { cuisineTypes, cuisineType } : {}),
+      ...(input.locationArea !== undefined ? { locationArea: input.locationArea.trim() } : {}),
+      ...(input.category !== undefined ? { category: normalizeCategory(input.category) } : {}),
+      ...(input.lat !== undefined ? { lat: input.lat } : {}),
+      ...(input.lng !== undefined ? { lng: input.lng } : {}),
+    },
+    { preserveUpdatedAt: Boolean(input.preserveUpdatedAt) }
+  );
+}
+
+export async function updatePlaceDetails(
+  placeId: string,
+  input: UpdatePlaceDetailsInput,
+  userId?: string,
+  isWishlist?: boolean
+): Promise<void> {
+  const res = await apiRequest<{
+    ok?: boolean;
+    promoUrl?: string;
+    promoUrlOwnerId?: string;
+    promoLinks?: PromoLinkItem[];
+    hasInstagramLink?: boolean;
+  }>('/api/places', {
+    method: 'PATCH',
+    body: { mode: 'details', placeId, ...input, isWishlist: Boolean(isWishlist) },
+    requireAuth: true,
+  });
+  const cleanPromoUrl = input.promoUrl !== undefined ? input.promoUrl.trim() : undefined;
+  patchPlaceLocally(placeId, {
+    ...(input.extraInfo !== undefined ? { extraInfo: input.extraInfo.trim() } : {}),
+    ...(Array.isArray(res.promoLinks)
+      ? {
+          promoUrl: res.promoUrl ?? res.promoLinks[0]?.url ?? '',
+          promoUrlOwnerId: res.promoUrlOwnerId ?? res.promoLinks[0]?.ownerId ?? '',
+          promoLinks: res.promoLinks,
+          ...(typeof res.hasInstagramLink === 'boolean'
+            ? { hasInstagramLink: res.hasInstagramLink }
+            : {}),
+        }
+      : cleanPromoUrl !== undefined
+        ? {
+            promoUrl: cleanPromoUrl,
+            promoUrlOwnerId: cleanPromoUrl ? userId || bootstrapState.uid || '' : '',
+            ...(typeof res.hasInstagramLink === 'boolean'
+              ? { hasInstagramLink: res.hasInstagramLink }
+              : {}),
+          }
+        : {}),
+    ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+    ...(input.category !== undefined ? { category: normalizeCategory(input.category) } : {}),
+  });
+}
+
+export async function updatePlaceCoverImage(
+  placeId: string,
+  coverImage: string,
+  userId?: string,
+  isWishlist?: boolean
+): Promise<void> {
+  const cleanCover = coverImage.trim();
+  const res = await apiRequest<{
+    ok?: boolean;
+    coverImage?: string;
+    coverImageOwnerId?: string;
+  }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'coverImage',
+      placeId,
+      coverImage: cleanCover,
+      isWishlist: Boolean(isWishlist),
+    },
+    requireAuth: true,
+  });
+  const finalCover = res.coverImage !== undefined ? res.coverImage : cleanCover;
+  const nextOwner =
+    res.coverImageOwnerId !== undefined
+      ? res.coverImageOwnerId
+      : finalCover
+        ? userId || bootstrapState.uid || ''
+        : '';
+  patchPlaceLocally(placeId, {
+    coverImage: finalCover,
+    coverImageOwnerId: nextOwner,
+  });
+}
+
+export async function updatePlaceFullAsAdmin(
+  placeId: string,
+  input: AdminUpdatePlaceInput,
+  isWishlist?: boolean
+): Promise<PlaceItem | null> {
+  const res = await apiRequest<{ ok?: boolean; place?: PlaceItem | null }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'adminFullEdit',
+      placeId,
+      ...input,
+      isWishlist: Boolean(isWishlist),
+    },
+    requireAuth: true,
+  });
+
+  if (res.place && bootstrapState.data) {
+    const updatedPlace = res.place;
+    const replaceMatching = (list: PlaceItem[]) =>
+      list.map((p) => (p.id === placeId ? updatedPlace : p));
+    persistBootstrapToCache(bootstrapState.uid, {
+      ...bootstrapState.data,
+      places: replaceMatching(bootstrapState.data.places),
+      myWishlistPlaces: replaceMatching(bootstrapState.data.myWishlistPlaces),
+    });
+    notifyAllBootstrapSubscribers();
+    return updatedPlace;
+  }
+
+  await refreshTursoBootstrap(true);
+  return res.place ?? null;
+}
+
+export async function mergePlacesAsAdmin(
+  sourcePlaceId: string,
+  targetPlaceId: string
+): Promise<PlaceItem | null> {
+  const res = await apiRequest<{
+    ok?: boolean;
+    targetPlace?: PlaceItem | null;
+    sourcePlaceId?: string;
+  }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'merge',
+      placeId: sourcePlaceId,
+      targetPlaceId,
+    },
+    requireAuth: true,
+  });
+
+  reviewsState.delete(sourcePlaceId);
+  reviewsState.delete(targetPlaceId);
+  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${sourcePlaceId}`);
+  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${targetPlaceId}`);
+
+  await Promise.all([
+    refreshTursoBootstrap(true),
+    fetchReviewsOnce(targetPlaceId, true).catch(() => []),
+  ]);
+
+  return res.targetPlace ?? null;
+}
+
+export async function addReviewToPlace(
+  userId: string,
+  _authorName: string,
+  input: AddReviewInput
+): Promise<void> {
+  const res = await apiRequest<{ review: ReviewItem; place: PlaceItem | null }>('/api/reviews', {
+    method: 'POST',
+    body: input,
+    requireAuth: true,
+  });
+
+  const existingReviews = reviewsState.get(input.placeId)?.items || [];
+  const nextReviews = [res.review, ...existingReviews.filter((r) => r.id !== res.review.id)];
+  const now = Date.now();
+  reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
+  void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
+  notifyPlaceReviews(input.placeId);
+
+  if (bootstrapState.data) {
+    const nextPlaces = res.place
+      ? [res.place, ...bootstrapState.data.places.filter((p) => p.id !== input.placeId)]
+      : bootstrapState.data.places;
+    persistBootstrapToCache(userId, {
+      ...bootstrapState.data,
+      places: nextPlaces,
+      myWishlistPlaces: bootstrapState.data.myWishlistPlaces.filter((p) => p.id !== input.placeId),
+      myReviewedPlaceIds: Array.from(
+        new Set([...bootstrapState.data.myReviewedPlaceIds, input.placeId])
+      ),
+    });
+    notifyAllBootstrapSubscribers();
+  } else {
+    await refreshTursoBootstrap(true);
+  }
+}
+
+export async function updateReviewInPlace(input: UpdateReviewInput): Promise<void> {
+  const res = await apiRequest<{ review?: ReviewItem; place: PlaceItem | null }>('/api/reviews', {
+    method: 'PATCH',
+    body: input,
+    requireAuth: true,
+  });
+
+  if (res.review) {
+    const existingReviews = reviewsState.get(input.placeId)?.items || [];
+    const nextReviews = existingReviews.some((r) => r.id === res.review!.id)
+      ? existingReviews.map((r) => (r.id === res.review!.id ? res.review! : r))
+      : [res.review, ...existingReviews];
+    const now = Date.now();
+    reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
+    void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
+    notifyPlaceReviews(input.placeId);
+  } else {
+    await fetchReviewsOnce(input.placeId, true);
+  }
+
+  if (res.place && bootstrapState.data) {
+    persistBootstrapToCache(bootstrapState.uid, {
+      ...bootstrapState.data,
+      places: bootstrapState.data.places.map((p) => (p.id === input.placeId ? res.place! : p)),
+    });
+    notifyAllBootstrapSubscribers();
+  }
+}
+
+export async function deleteReviewFromPlace(placeId: string, reviewId: string): Promise<void> {
+  const res = await apiRequest<{ place: PlaceItem | null }>(
+    `/api/reviews?placeId=${encodeURIComponent(placeId)}&reviewId=${encodeURIComponent(reviewId)}`,
+    {
+      method: 'DELETE',
+      requireAuth: true,
+    }
+  );
+
+  const nextReviews = await fetchReviewsOnce(placeId, true);
+  if (bootstrapState.data) {
+    const uid = bootstrapState.uid;
+    const stillReviewed = uid ? nextReviews.some((r) => r.ownerId === uid) : false;
+    persistBootstrapToCache(uid, {
+      ...bootstrapState.data,
+      places: res.place
+        ? bootstrapState.data.places.map((p) => (p.id === placeId ? res.place! : p))
+        : bootstrapState.data.places,
+      myReviewedPlaceIds: stillReviewed
+        ? bootstrapState.data.myReviewedPlaceIds
+        : bootstrapState.data.myReviewedPlaceIds.filter((id) => id !== placeId),
+    });
+    notifyAllBootstrapSubscribers();
+  }
+}
+
+export async function addExistingPlaceToWishlist(
+  userId: string,
+  _authorName: string,
+  sourcePlace: PlaceItem
+): Promise<void> {
+  const prevData = bootstrapState.data;
+  if (prevData && bootstrapState.uid === userId) {
+    const nextWishlistEntry: PlaceItem = {
+      ...sourcePlace,
+      visitStatus: 'wishlist',
+      updatedAt: Date.now(),
+    };
+    const nextWishlist = [
+      nextWishlistEntry,
+      ...prevData.myWishlistPlaces.filter((p) => p.id !== sourcePlace.id),
+    ];
+    persistBootstrapToCache(userId, {
+      ...prevData,
+      myWishlistPlaces: nextWishlist,
+    });
+    notifyAllBootstrapSubscribers();
+  }
+
+  try {
+    await apiRequest('/api/wishlist', {
+      method: 'POST',
+      body: { mode: 'addExisting', place: sourcePlace },
+      requireAuth: true,
+    });
+    if (!prevData) {
+      await refreshTursoBootstrap(true);
+    }
+  } catch (err) {
+    if (prevData) {
+      persistBootstrapToCache(userId, prevData);
+      notifyAllBootstrapSubscribers();
+    }
+    throw err;
+  }
+}
+
+export async function markVisitedPlaceAsWishlist(
+  _userId: string,
+  _authorName: string,
+  sourcePlace: PlaceItem
+): Promise<void> {
+  await apiRequest('/api/wishlist', {
+    method: 'POST',
+    body: { mode: 'revertVisited', place: sourcePlace },
+    requireAuth: true,
+  });
+  await Promise.all([refreshTursoBootstrap(true), fetchReviewsOnce(sourcePlace.id, true)]);
+}
+
+export async function removeFromUserWishlist(userId: string, placeId: string): Promise<void> {
+  const prevData = bootstrapState.data;
+  if (prevData && bootstrapState.uid === userId) {
+    persistBootstrapToCache(userId, {
+      ...prevData,
+      myWishlistPlaces: prevData.myWishlistPlaces.filter((p) => p.id !== placeId),
+    });
+    notifyAllBootstrapSubscribers();
+  }
+
+  try {
+    await apiRequest(`/api/wishlist?placeId=${encodeURIComponent(placeId)}`, {
+      method: 'DELETE',
+      requireAuth: true,
+    });
+  } catch (err) {
+    if (prevData) {
+      persistBootstrapToCache(userId, prevData);
+      notifyAllBootstrapSubscribers();
+    }
+    throw err;
+  }
+}
+
+export async function deletePlace(
+  _userId: string,
+  placeId: string,
+  isWishlist?: boolean
+): Promise<void> {
+  await apiRequest(
+    `/api/places?id=${encodeURIComponent(placeId)}${isWishlist ? '&isWishlist=1' : ''}`,
+    {
+      method: 'DELETE',
+      requireAuth: true,
+    }
+  );
+  reviewsState.delete(placeId);
+  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`);
+  await refreshTursoBootstrap(true);
+}
+
+export async function togglePlaceFavorite(
+  userId: string,
+  place: PlaceItem,
+  desiredFavorite?: boolean
+): Promise<TogglePlaceFavoriteResult> {
+  const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+  if (isWishlist) {
+    throw new Error('Yalnızca gidilen mekânlar favorilere eklenebilir.');
+  }
+
+  const prevData = bootstrapState.data;
+  if (prevData && bootstrapState.uid === userId) {
+    const currentlyFav = prevData.myFavoritePlaceIds.includes(place.id);
+    const targetFav = typeof desiredFavorite === 'boolean' ? desiredFavorite : !currentlyFav;
+    if (targetFav !== currentlyFav) {
+      const nextIds = targetFav
+        ? [...prevData.myFavoritePlaceIds, place.id]
+        : prevData.myFavoritePlaceIds.filter((id) => id !== place.id);
+      const delta = targetFav ? 1 : -1;
+      const nextPlaces = prevData.places.map((p) =>
+        p.id === place.id
+          ? { ...p, favoriteCount: Math.max(0, (p.favoriteCount ?? 0) + delta) }
+          : p
+      );
+      persistBootstrapToCache(userId, {
+        ...prevData,
+        places: nextPlaces,
+        myFavoritePlaceIds: nextIds,
+      });
+      notifyAllBootstrapSubscribers();
+    }
+  }
+
+  try {
+    const res = await apiRequest<TogglePlaceFavoriteResult>('/api/favorites', {
+      method: 'POST',
+      body: {
+        placeId: place.id,
+        ...(typeof desiredFavorite === 'boolean' ? { desiredFavorite } : {}),
+      },
+      requireAuth: true,
+    });
+
+    if (bootstrapState.data && bootstrapState.uid === userId) {
+      persistBootstrapToCache(userId, {
+        ...bootstrapState.data,
+        places: bootstrapState.data.places.map((p) =>
+          p.id === place.id ? { ...p, favoriteCount: res.favoriteCount } : p
+        ),
+        myFavoritePlaceIds: res.favoriteIds,
+      });
+      notifyAllBootstrapSubscribers();
+    }
+    return res;
+  } catch (err) {
+    if (prevData) {
+      persistBootstrapToCache(userId, prevData);
+      notifyAllBootstrapSubscribers();
+    }
+    throw err;
+  }
+}
+
+export async function toggleReviewLike(
+  userId: string,
+  placeId: string,
+  reviewId: string,
+  desiredLiked?: boolean
+): Promise<ToggleReviewLikeResult> {
+  const key = `${placeId}:${reviewId}`;
+  const prevData = bootstrapState.data;
+  const prevReviewsEntry = reviewsState.get(placeId);
+
+  if (prevData && bootstrapState.uid === userId) {
+    const currentlyLiked = prevData.myLikedReviewKeys.includes(key);
+    const targetLiked = typeof desiredLiked === 'boolean' ? desiredLiked : !currentlyLiked;
+    if (targetLiked !== currentlyLiked) {
+      const delta = targetLiked ? 1 : -1;
+      const nextKeys = targetLiked
+        ? [...prevData.myLikedReviewKeys, key]
+        : prevData.myLikedReviewKeys.filter((k) => k !== key);
+      persistBootstrapToCache(userId, {
+        ...prevData,
+        places: prevData.places.map((p) =>
+          p.id === placeId ? { ...p, likeCount: Math.max(0, (p.likeCount ?? 0) + delta) } : p
+        ),
+        myLikedReviewKeys: nextKeys,
+      });
+      notifyAllBootstrapSubscribers();
+
+      if (prevReviewsEntry) {
+        const nextItems = prevReviewsEntry.items.map((r) =>
+          r.id === reviewId
+            ? { ...r, likeCount: Math.max(0, (r.likeCount ?? 0) + delta) }
+            : r
+        );
+        const now = Date.now();
+        reviewsState.set(placeId, { items: nextItems, fetchedAt: now });
+        notifyPlaceReviews(placeId);
+      }
+    }
+  }
+
+  try {
+    const res = await apiRequest<ToggleReviewLikeResult>('/api/review-likes', {
+      method: 'POST',
+      body: {
+        placeId,
+        reviewId,
+        ...(typeof desiredLiked === 'boolean' ? { desiredLiked } : {}),
+      },
+      requireAuth: true,
+    });
+
+    const cachedRev = reviewsState.get(placeId);
+    if (cachedRev) {
+      const nextItems = cachedRev.items.map((r) =>
+        r.id === reviewId ? { ...r, likeCount: res.likeCount } : r
+      );
+      const now = Date.now();
+      reviewsState.set(placeId, { items: nextItems, fetchedAt: now });
+      void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`, nextItems, now);
+      notifyPlaceReviews(placeId);
+    }
+
+    if (bootstrapState.data && bootstrapState.uid === userId) {
+      persistBootstrapToCache(userId, {
+        ...bootstrapState.data,
+        places: bootstrapState.data.places.map((p) =>
+          p.id === placeId ? { ...p, likeCount: res.placeLikeCount } : p
+        ),
+        myLikedReviewKeys: res.likedKeys,
+      });
+      notifyAllBootstrapSubscribers();
+    }
+
+    return res;
+  } catch (err) {
+    if (prevData) {
+      persistBootstrapToCache(userId, prevData);
+      notifyAllBootstrapSubscribers();
+    }
+    if (prevReviewsEntry) {
+      reviewsState.set(placeId, prevReviewsEntry);
+      notifyPlaceReviews(placeId);
+    }
+    throw err;
+  }
+}
+
+export async function syncUserWishlistToShared(
+  _userId: string,
+  _authorName: string
+): Promise<number> {
+  return 0;
+}
+
+export async function migrateLegacyHamburgerCategories(_userId: string): Promise<number> {
+  return 0;
+}
+
+export async function countLegacyPersonalCloudPlaces(_userId: string): Promise<number> {
+  return 0;
+}
+
+export async function migrateLegacyPersonalCloudToShared(
+  _userId: string,
+  _authorName: string
+): Promise<number> {
+  return 0;
+}
+
+export async function exportTursoBackup(): Promise<BackupPayload> {
+  return apiRequest<BackupPayload>('/api/backup', { method: 'GET' });
+}
+
+export async function importBackupToTurso(jsonText: string): Promise<number> {
+  const parsed = JSON.parse(jsonText) as Partial<BackupPayload>;
+  if (!parsed || !Array.isArray(parsed.places)) {
+    throw new Error('Geçersiz yedek dosyası formatı.');
+  }
+
+  const res = await apiRequest<{ imported: number }>('/api/backup', {
+    method: 'POST',
+    body: {
+      places: parsed.places,
+      reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+    },
+    requireAuth: true,
+  });
+
+  await refreshTursoBootstrap(true);
+  return res.imported;
+}

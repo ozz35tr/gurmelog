@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Gurme Log — Lezzet &amp; Mekan Rehberim</title>
+    <meta name="description" content="Gidilen ve gidilecek restoran, esnaf lokantası ve kafeleri ürün çeşidi, bölge ve konumlarıyla kaydedip puanlayabileceğiniz mobil PWA rehber." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Gurme Log" />
+    <meta property="og:locale" content="tr_TR" />
+    <meta property="og:title" content="Gurme Log — Lezzet &amp; Mekan Rehberim" />
+    <meta property="og:description" content="Gidilen ve gidilecek restoran, esnaf lokantası ve kafeleri ürün çeşidi, bölge ve konumlarıyla kaydedip puanlayabileceğiniz mobil PWA rehber." />
+    <meta property="og:image" content="%BASE_URL%og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Gurme Log — Lezzet &amp; Mekan Rehberim" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Gurme Log — Lezzet &amp; Mekan Rehberim" />
+    <meta name="twitter:description" content="Gidilen ve gidilecek restoran, esnaf lokantası ve kafeleri ürün çeşidi, bölge ve konumlarıyla kaydedip puanlayabileceğiniz mobil PWA rehber." />
+    <meta name="twitter:image" content="%BASE_URL%og-image.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Gurme Log",
+        "applicationCategory": "LifestyleApplication",
+        "operatingSystem": "All",
+        "inLanguage": "tr",
+        "description": "Gidilen ve gidilecek restoran, esnaf lokantası ve kafeleri ürün çeşidi, bölge ve konumlarıyla kaydedip puanlayabileceğiniz mobil PWA rehber."
+      }
+    </script>
+
+    <!-- PWA & Mobile Safari Meta Tags -->
+    <meta name="theme-color" content="#09090b" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Gurme Log" />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%gurme-touch-180-v5.png" />
+    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="%BASE_URL%gurme-touch-180-v5.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="%BASE_URL%gurme-favicon-v5.png" />
+    <link rel="icon" type="image/png" sizes="256x256" href="%BASE_URL%gurme-log-logo2.png?v=5" />
+    <link rel="icon" href="%BASE_URL%favicon.ico?v=5" sizes="any" />
+    <link rel="shortcut icon" href="%BASE_URL%favicon.ico?v=5" />
+
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('gourmand_theme_v1');
+          var theme = saved === 'light' || saved === 'gray' || saved === 'black' ? saved : 'black';
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          if (theme === 'black' || theme === 'gray') {
+            root.classList.add('dark');
+          } else {
+            root.classList.remove('dark');
+          }
+          root.classList.toggle('theme-black', theme === 'black');
+          root.classList.toggle('theme-gray', theme === 'gray');
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute(
+              'content',
+              theme === 'black' ? '#09090b' : theme === 'gray' ? '#262930' : '#047857'
+            );
+          }
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Typography: Fraunces (Display), Plus Jakarta Sans (Body/UI), JetBrains Mono (Numerals) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[var(--app-bg)] text-slate-900 dark:text-zinc-100 antialiased selection:bg-emerald-100 selection:text-emerald-900 dark:selection:bg-emerald-500/30 dark:selection:text-emerald-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

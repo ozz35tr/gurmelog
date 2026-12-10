@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant theme-gray (&:where(.theme-gray, .theme-gray *));
+@custom-variant theme-black (&:where(.theme-black, .theme-black *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --app-bg: #f8fafc;
+  --app-surface: #ffffff;
+  --app-surface-translucent: rgba(255, 255, 255, 0.94);
+  --app-surface-subtle: #f1f5f9;
+  --app-surface-soft: #f8fafc;
+  --app-border: #e2e8f0;
+  --app-border-strong: #cbd5e1;
+  color-scheme: light;
+}
+
+html.dark {
+  --app-bg: #09090b;
+  --app-surface: #141418;
+  --app-surface-translucent: rgba(18, 18, 22, 0.94);
+  --app-surface-subtle: #1e1e24;
+  --app-surface-soft: #101014;
+  --app-border: #27272a;
+  --app-border-strong: #3f3f46;
+  color-scheme: dark;
+}
+
+html.dark.theme-gray {
+  --app-bg: #262930;
+  --app-surface: #31353e;
+  --app-surface-translucent: rgba(45, 49, 57, 0.94);
+  --app-surface-subtle: #3b404b;
+  --app-surface-soft: #2b2f37;
+  --app-border: #474d5a;
+  --app-border-strong: #5a6272;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--app-bg);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+@media (max-width: 639px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.gis-button-host,
+.gis-button-host > div,
+.gis-button-host iframe {
+  color-scheme: light !important;
+  background: transparent !important;
+}
+
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: var(--app-surface-subtle);
+}
+
+.gurme-map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(88%) saturate(85%);
+}
+
+.gurme-map-marker,
+.gurme-map-cluster {
+  background: transparent !important;
+  border: none !important;
+}
+
+.leaflet-tooltip.gurme-map-tooltip {
+  background: var(--app-surface);
+  color: inherit;
+  border: 1px solid var(--app-border);
+  border-radius: 0.625rem;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
+}
+
+.leaflet-tooltip.gurme-map-tooltip::before {
+  border-top-color: var(--app-border);
+}
+
+.leaflet-control-attribution {
+  background: var(--app-surface-translucent) !important;
+  color: #64748b !important;
+  font-size: 10px !important;
+  padding: 2px 6px !important;
+  border-top-left-radius: 6px;
+}
+
+html.dark .leaflet-control-attribution {
+  color: #a1a1aa !important;
+}
+
+.leaflet-control-attribution a {
+  color: inherit !important;
+}
+

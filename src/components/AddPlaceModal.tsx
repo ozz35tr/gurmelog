@@ -1,0 +1,2461 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BadgeTurkishLira,
+  BookmarkCheck,
+  BookmarkPlus,
+  CheckCircle2,
+  ClipboardPaste,
+  ExternalLink,
+  Globe,
+  Heart,
+  Info,
+  Link2,
+  Loader2,
+  MapPin,
+  MessageSquarePlus,
+  Plus,
+  Search,
+  Star,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
+import { findPotentialDuplicatePlaces } from '../lib/duplicatePlaceCheck';
+import { formatFriendlyFirestoreError } from '../lib/firebase';
+import { compressImageDataUrl } from '../lib/imageUtils';
+import {
+  extractPromoLinkInput,
+  extractSharedMapsInput,
+  maskAuthorName,
+  resolveGoogleMapsLink,
+  toTurkishTitleCase,
+} from '../lib/mapsLink';
+import { fetchPlaceAutoFill, type AutoFillPlaceCandidate, type AutoFillProvider } from '../lib/placeAutoFill';
+import {
+  extractCleanNoteFromClipboardText,
+  extractLinkPrefillFromClipboardText,
+  parseSharedPlacePayload,
+  type SharedPlacePrefill,
+} from '../lib/shareTarget';
+import { inferPlaceMetadataFromText, resolveSocialLink } from '../lib/socialLinkResolver';
+import { createPlace, type CloudActor } from '../lib/placeRepository';
+import {
+  CATEGORY_LABELS,
+  BUILT_IN_CATEGORY_KEYS,
+  PRODUCT_TYPE_PRESETS,
+  STORAGE_LIMITS,
+  getCategoryLabel,
+  type PlaceCategory,
+  type PlaceItem,
+  type VisitStatus,
+} from '../types/place';
+import { PhotoUploader } from './PhotoUploader';
+import { PriceRatingInput } from './PriceRating';
+import { PromoPlatformIcon } from './PromoPlatformIcon';
+import { ReceiptUploader } from './ReceiptUploader';
+import { StarRatingInput } from './StarRating';
+import { useSheetPullToDismiss } from '../hooks/useSheetPullToDismiss';
+
+export interface SelectExistingPlaceOptions {
+  openReviewForm?: boolean;
+  rating?: 1 | 2 | 3 | 4 | 5;
+  priceRating?: 1 | 2 | 3 | 4 | 5;
+  comment?: string;
+}
+
+interface AddPlaceModalProps {
+  actor?: CloudActor | null;
+  unverifiedEmail?: string | null;
+  defaultVisitStatus?: VisitStatus;
+  defaultFavorite?: boolean;
+  initialPrefill?: SharedPlacePrefill | null;
+  knownRegions?: string[];
+  existingPlaces?: PlaceItem[];
+  myWishlistPlaceIds?: Set<string>;
+  myReviewedPlaceIds?: Set<string>;
+  onSelectExistingPlace?: (place: PlaceItem, options?: SelectExistingPlaceOptions) => void;
+  onAddExistingToWishlist?: (place: PlaceItem) => Promise<void> | void;
+  onRequestSignIn?: () => void;
+  onClose: () => void;
+  onCreated: (placeId: string, visitStatus: VisitStatus, isFavorite?: boolean) => void;
+}
+
+export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
+  actor,
+  unverifiedEmail = null,
+  defaultVisitStatus = 'visited',
+  defaultFavorite = false,
+  initialPrefill = null,
+  knownRegions = [],
+  existingPlaces = [],
+  myWishlistPlaceIds,
+  myReviewedPlaceIds,
+  onSelectExistingPlace,
+  onAddExistingToWishlist,
+  onRequestSignIn,
+  onClose,
+  onCreated,
+}) => {
+  const [visitStatus, setVisitStatus] = useState<VisitStatus>(
+    actor ? (initialPrefill ? 'wishlist' : defaultVisitStatus) : 'visited'
+  );
+  const [isFavorite, setIsFavorite] = useState<boolean>(
+    actor ? defaultFavorite : false
+  );
+
+  const effectiveVisitStatus: VisitStatus = actor ? visitStatus : 'visited';
+
+  const [mapsInput, setMapsInput] = useState(initialPrefill?.mapsInput || '');
+  const [cleanMapsUrl, setCleanMapsUrl] = useState('');
+  const [resolvedMapsUrl, setResolvedMapsUrl] = useState('');
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const [linkStatus, setLinkStatus] = useState<'idle' | 'valid' | 'invalid'>('idle');
+  const [pasteHint, setPasteHint] = useState<string | null>(null);
+  const mapsInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [promoInput, setPromoInput] = useState(initialPrefill?.promoInput || '');
+  const [promoPasteHint, setPromoPasteHint] = useState<string | null>(null);
+  const [resolvingSocial, setResolvingSocial] = useState(false);
+  const promoInputRef = useRef<HTMLInputElement | null>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const quickPasteInputRef = useRef<HTMLInputElement | null>(null);
+  const [quickPasteBoxOpen, setQuickPasteBoxOpen] = useState(false);
+  const [quickPasteInputValue, setQuickPasteInputValue] = useState('');
+  const [quickClipboardHint, setQuickClipboardHint] = useState<string | null>(null);
+
+  const [name, setName] = useState(() =>
+    toTurkishTitleCase(initialPrefill?.nameHint || '').slice(0, STORAGE_LIMITS.NAME_MAX)
+  );
+  const [category, setCategory] = useState<PlaceCategory>('restaurant');
+  const nameTouchedRef = useRef(false);
+  const categoryTouchedRef = useRef(false);
+  const locationTouchedRef = useRef(false);
+  const cuisinesTouchedRef = useRef(false);
+  const mapsTouchedRef = useRef(false);
+  const promoTouchedRef = useRef(false);
+  const photosTouchedRef = useRef(false);
+
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [searchCandidates, setSearchCandidates] = useState<AutoFillPlaceCandidate[]>([]);
+  const [searchProvider, setSearchProvider] = useState<AutoFillProvider | undefined>(undefined);
+  const [selectedCandidateIdx, setSelectedCandidateIdx] = useState<number | null>(null);
+  const [showCandidatesList, setShowCandidatesList] = useState(false);
+  const [autoFillInfo, setAutoFillInfo] = useState<{
+    filledLabels: string[];
+    noteSnippet: string;
+    sourceLabel: string;
+    error?: string;
+  } | null>(null);
+  const autoFillAbortRef = useRef<AbortController | null>(null);
+  const autoFillSeqRef = useRef(0);
+  const autoFilledNameRef = useRef('');
+  const autoFilledMapsUrlRef = useRef('');
+  const autoFilledPromoUrlRef = useRef('');
+  const autoFilledPhotoRef = useRef('');
+  const lastLookupKeyRef = useRef('');
+
+  const [selectedCuisines, setSelectedCuisines] = useState<string[]>([]);
+  const [customCuisineInput, setCustomCuisineInput] = useState('');
+  const [locationArea, setLocationArea] = useState('');
+  const [coords, setCoords] = useState<{ lat: number | null; lng: number | null }>({
+    lat: null,
+    lng: null,
+  });
+
+  const [rating, setRating] = useState<1 | 2 | 3 | 4 | 5>(5);
+  const [priceRating, setPriceRating] = useState<1 | 2 | 3 | 4 | 5>(3);
+  const [ratingTab, setRatingTab] = useState<'venue' | 'price'>('venue');
+  const [comment, setComment] = useState(() =>
+    actor && initialPrefill?.noteHint
+      ? initialPrefill.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX)
+      : ''
+  );
+  const [notePasteHint, setNotePasteHint] = useState<string | null>(null);
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [receiptImage, setReceiptImage] = useState('');
+  const [receiptNote, setReceiptNote] = useState('');
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [addedCustomCategories, setAddedCustomCategories] = useState<string[]>([]);
+
+  const availableCategories = useMemo(() => {
+    const builtInLower = new Set<string>();
+    for (const k of BUILT_IN_CATEGORY_KEYS) {
+      builtInLower.add(k.toLocaleLowerCase('tr'));
+      builtInLower.add(CATEGORY_LABELS[k].toLocaleLowerCase('tr'));
+    }
+    const customMap = new Map<string, string>();
+    const consider = (rawCat: string | null | undefined) => {
+      const label = getCategoryLabel(rawCat).trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+      if (!label) return;
+      const lower = label.toLocaleLowerCase('tr');
+      if (builtInLower.has(lower)) return;
+      if (!customMap.has(lower)) {
+        customMap.set(lower, label);
+      }
+    };
+    for (const p of existingPlaces) consider(p.category);
+    for (const c of addedCustomCategories) consider(c);
+    consider(category);
+    return [...BUILT_IN_CATEGORY_KEYS, ...Array.from(customMap.values())];
+  }, [existingPlaces, addedCustomCategories, category]);
+
+  const handleAddCustomCategory = () => {
+    const clean = customCategoryInput.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+    if (!clean) return;
+    categoryTouchedRef.current = true;
+    const lower = clean.toLocaleLowerCase('tr');
+    const matchedBuiltIn = BUILT_IN_CATEGORY_KEYS.find(
+      (k) =>
+        k.toLocaleLowerCase('tr') === lower ||
+        CATEGORY_LABELS[k].toLocaleLowerCase('tr') === lower
+    );
+    if (matchedBuiltIn) {
+      setCategory(matchedBuiltIn);
+    } else {
+      setAddedCustomCategories((prev) =>
+        prev.some((c) => c.toLocaleLowerCase('tr') === lower) ? prev : [...prev, clean]
+      );
+      setCategory(clean);
+    }
+    setCustomCategoryInput('');
+  };
+
+  const [submitting, setSubmitting] = useState(false);
+  const { backdropRef, sheetRef, headerRef, contentScrollRef } = useSheetPullToDismiss({
+    onClose,
+    disabled: submitting,
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [addingWishlistPlaceId, setAddingWishlistPlaceId] = useState<string | null>(null);
+  const [overrideStrongDuplicate, setOverrideStrongDuplicate] = useState(false);
+  const duplicateAlertRef = useRef<HTMLDivElement | null>(null);
+
+  const trimmedPromoInput = promoInput.trim();
+  const rawPreviewMapsUrl = resolvedMapsUrl || cleanMapsUrl;
+  const previewMapsUrl = /^https?:\/\//i.test(rawPreviewMapsUrl) ? rawPreviewMapsUrl : '';
+  const parsedPromo = trimmedPromoInput
+    ? extractPromoLinkInput(trimmedPromoInput)
+    : { url: null, platform: null, kind: null };
+  const promoLinkStatus: 'idle' | 'valid' | 'invalid' = !trimmedPromoInput
+    ? 'idle'
+    : parsedPromo.url
+      ? 'valid'
+      : 'invalid';
+
+  const duplicateCandidates = useMemo(
+    () =>
+      findPotentialDuplicatePlaces(existingPlaces, {
+        name,
+        locationArea,
+        mapsUrl: cleanMapsUrl,
+        resolvedMapsUrl,
+        promoUrl: parsedPromo.url || '',
+        lat: coords.lat,
+        lng: coords.lng,
+      }),
+    [
+      existingPlaces,
+      name,
+      locationArea,
+      cleanMapsUrl,
+      resolvedMapsUrl,
+      parsedPromo.url,
+      coords.lat,
+      coords.lng,
+    ]
+  );
+
+  const hasExactMatch = duplicateCandidates.some((c) => c.strength === 'exact');
+  const hasStrongMatch = duplicateCandidates.some((c) => c.strength === 'strong');
+  const hasStrongOrExactMatch = hasExactMatch || hasStrongMatch;
+  const isDuplicateBlocked = hasExactMatch || (hasStrongMatch && !overrideStrongDuplicate);
+
+  useEffect(() => {
+    setOverrideStrongDuplicate(false);
+  }, [name, locationArea, cleanMapsUrl, resolvedMapsUrl, parsedPromo.url]);
+
+  const latestFormRef = useRef({
+    name,
+    category,
+    locationArea,
+    selectedCuisines,
+    mapsInput,
+    promoInput,
+    coords,
+    comment,
+    photos,
+    effectiveVisitStatus,
+  });
+  latestFormRef.current = {
+    name,
+    category,
+    locationArea,
+    selectedCuisines,
+    mapsInput,
+    promoInput,
+    coords,
+    comment,
+    photos,
+    effectiveVisitStatus,
+  };
+
+  useEffect(() => {
+    return () => {
+      autoFillAbortRef.current?.abort();
+    };
+  }, []);
+
+  const applyAutoFillData = (
+    data: {
+      name?: string;
+      category?: PlaceCategory | null;
+      locationArea?: string;
+      cuisineTypes?: string[];
+      mapsUrl?: string;
+      promoUrl?: string;
+      noteSnippet?: string;
+      photoDataUrl?: string;
+      lat?: number | null;
+      lng?: number | null;
+    },
+    options: {
+      source: 'name' | 'maps' | 'promo';
+      sourceLabel: string;
+      allowNameOverwrite?: boolean;
+      forceCandidateOverwrite?: boolean;
+    }
+  ): { filledLabels: string[]; noteSnippet: string } => {
+    const current = latestFormRef.current;
+    const filledLabels: string[] = [];
+    const force = Boolean(options.forceCandidateOverwrite);
+
+    const nextName = data.name
+      ? toTurkishTitleCase(data.name).slice(0, STORAGE_LIMITS.NAME_MAX)
+      : '';
+    if (
+      nextName &&
+      (force || !current.name.trim() || (options.allowNameOverwrite && !nameTouchedRef.current))
+    ) {
+      autoFilledNameRef.current = nextName;
+      nameTouchedRef.current = false;
+      setName((prev) => (prev.trim() && !options.allowNameOverwrite && !force ? prev : nextName));
+      filledLabels.push('Mekan Adı');
+    }
+
+    if (data.category && (force || (!categoryTouchedRef.current && current.category !== data.category))) {
+      categoryTouchedRef.current = false;
+      setCategory(data.category);
+      filledLabels.push('Mekan Türü');
+    }
+
+    const nextLocation = data.locationArea?.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX) || '';
+    if (nextLocation && (force || (!current.locationArea.trim() && !locationTouchedRef.current))) {
+      locationTouchedRef.current = false;
+      setLocationArea((prev) => (prev.trim() && !force ? prev : nextLocation));
+      filledLabels.push('Bölge');
+    }
+
+    const nextCuisines = (data.cuisineTypes || []).slice(0, STORAGE_LIMITS.MAX_CUISINE_TYPES);
+    if (
+      nextCuisines.length > 0 &&
+      (force || (current.selectedCuisines.length === 0 && !cuisinesTouchedRef.current))
+    ) {
+      cuisinesTouchedRef.current = false;
+      setSelectedCuisines((prev) => (prev.length > 0 && !force ? prev : nextCuisines));
+      filledLabels.push('Ürün Çeşidi');
+    }
+
+    const nextMaps = data.mapsUrl?.trim() || '';
+    if (nextMaps && (force || (!current.mapsInput.trim() && !mapsTouchedRef.current))) {
+      autoFilledMapsUrlRef.current = nextMaps;
+      mapsTouchedRef.current = false;
+      setMapsInput((prev) => (prev.trim() && !force ? prev : nextMaps));
+      filledLabels.push('Harita Linki');
+    }
+
+    const nextPromo = data.promoUrl?.trim() || '';
+    if (nextPromo && (force || (!current.promoInput.trim() && !promoTouchedRef.current))) {
+      autoFilledPromoUrlRef.current = nextPromo;
+      promoTouchedRef.current = false;
+      setPromoInput((prev) => (prev.trim() && !force ? prev : nextPromo));
+      filledLabels.push('Sosyal Medya');
+    }
+
+    if (
+      typeof data.lat === 'number' &&
+      typeof data.lng === 'number' &&
+      (force || (current.coords.lat === null && current.coords.lng === null))
+    ) {
+      setCoords({ lat: data.lat, lng: data.lng });
+    }
+
+    const snippet = data.noteSnippet?.trim() || '';
+    if (snippet && current.effectiveVisitStatus === 'wishlist' && !current.comment.trim()) {
+      setComment((prev) => (prev.trim() ? prev : snippet.slice(0, STORAGE_LIMITS.COMMENT_MAX)));
+      filledLabels.push('Not');
+    }
+
+    const rawPhoto = data.photoDataUrl?.trim() || '';
+    const canAttachAutoPhoto =
+      Boolean(rawPhoto) &&
+      !photosTouchedRef.current &&
+      (current.photos.length === 0 ||
+        (force &&
+          current.photos.length === 1 &&
+          current.photos[0] === autoFilledPhotoRef.current));
+
+    if (canAttachAutoPhoto) {
+      filledLabels.push('Fotoğraf');
+      void compressImageDataUrl(rawPhoto)
+        .then((compressed) => {
+          if (photosTouchedRef.current) return;
+          setPhotos((prev) => {
+            if (
+              prev.length === 0 ||
+              (prev.length === 1 && prev[0] === autoFilledPhotoRef.current)
+            ) {
+              autoFilledPhotoRef.current = compressed;
+              return [compressed];
+            }
+            return prev;
+          });
+        })
+        .catch(() => {
+          // Ignore optional photo compression errors
+        });
+    }
+
+    if (filledLabels.length > 0 || snippet) {
+      setAutoFillInfo({
+        filledLabels: Array.from(new Set(filledLabels)),
+        noteSnippet: snippet,
+        sourceLabel: options.sourceLabel,
+      });
+    }
+
+    return { filledLabels, noteSnippet: snippet };
+  };
+
+  const getProviderSourceLabel = (
+    provider: AutoFillProvider | undefined,
+    fallbackSource: 'name' | 'maps' | 'promo'
+  ): string => {
+    if (provider === 'openstreetmap') return 'OpenStreetMap';
+    if (provider === 'google_places') return 'Google Places';
+    if (provider === 'gemini_lite') return 'Akıllı Ayrıştırma';
+    if (provider === 'gemini') return 'Google Arama';
+    return fallbackSource === 'maps'
+      ? 'Google Haritalar'
+      : fallbackSource === 'promo'
+        ? 'Sosyal Medya'
+        : 'Google Arama';
+  };
+
+  const handleSelectCandidate = (candidate: AutoFillPlaceCandidate, idx: number) => {
+    setSelectedCandidateIdx(idx);
+    setShowCandidatesList(false);
+    applyAutoFillData(candidate, {
+      source: 'name',
+      sourceLabel: getProviderSourceLabel(searchProvider, 'name'),
+      allowNameOverwrite: true,
+      forceCandidateOverwrite: true,
+    });
+  };
+
+  const runSmartAutoFill = async (params: {
+    source: 'name' | 'maps' | 'promo';
+    nameHint?: string;
+    mapsUrl?: string;
+    promoUrl?: string;
+    locationHint?: string;
+    descriptionHint?: string;
+    manual?: boolean;
+  }) => {
+    const cleanName = params.nameHint?.trim() || '';
+    const cleanMaps = params.mapsUrl?.trim() || '';
+    const cleanPromo = params.promoUrl?.trim() || '';
+    const lookupKey = JSON.stringify([
+      cleanName.toLocaleLowerCase('tr'),
+      cleanMaps,
+      cleanPromo,
+    ]);
+
+    if (!params.manual && lookupKey === lastLookupKeyRef.current) {
+      return;
+    }
+    if (cleanName.length < 2 && !cleanMaps && !cleanPromo) {
+      return;
+    }
+
+    lastLookupKeyRef.current = lookupKey;
+    autoFillAbortRef.current?.abort();
+    const controller = new AbortController();
+    autoFillAbortRef.current = controller;
+    const seq = ++autoFillSeqRef.current;
+
+    const fallbackLabel =
+      params.source === 'maps'
+        ? 'Google Haritalar'
+        : params.source === 'promo'
+          ? 'Sosyal Medya'
+          : 'Google Arama';
+
+    setAutoFilling(true);
+    setSearchCandidates([]);
+    setSearchProvider(undefined);
+    setSelectedCandidateIdx(null);
+    setShowCandidatesList(false);
+    if (params.manual) {
+      setAutoFillInfo(null);
+    }
+
+    try {
+      const result = await fetchPlaceAutoFill(
+        {
+          name: cleanName,
+          mapsUrl: cleanMaps,
+          promoUrl: cleanPromo,
+          locationHint: params.locationHint,
+          descriptionHint: params.descriptionHint,
+          knownRegions,
+        },
+        controller.signal
+      );
+
+      if (controller.signal.aborted || seq !== autoFillSeqRef.current) {
+        return;
+      }
+
+      const resolvedSourceLabel = getProviderSourceLabel(result.provider, params.source);
+
+      if (result.error) {
+        setAutoFillInfo({
+          filledLabels: [],
+          noteSnippet: '',
+          sourceLabel: fallbackLabel,
+          error: result.error,
+        });
+        return;
+      }
+
+      if (!result.found || result.candidates.length === 0) {
+        if (params.manual) {
+          setAutoFillInfo({
+            filledLabels: [],
+            noteSnippet: '',
+            sourceLabel: resolvedSourceLabel,
+            error: 'Bu mekân için eşleşen sonuç bulunamadı. Alanları manuel tamamlayabilirsiniz.',
+          });
+        }
+        return;
+      }
+
+      setSearchCandidates(result.candidates);
+      setSearchProvider(result.provider);
+
+      if (result.candidates.length > 1 && params.source === 'name') {
+        setAutoFillInfo(null);
+        setShowCandidatesList(true);
+        return;
+      }
+
+      setSelectedCandidateIdx(0);
+      setShowCandidatesList(false);
+      applyAutoFillData(result.candidates[0], {
+        source: params.source,
+        sourceLabel: resolvedSourceLabel,
+        allowNameOverwrite: params.source === 'maps' || params.source === 'promo' || params.manual,
+      });
+    } finally {
+      if (!controller.signal.aborted && seq === autoFillSeqRef.current) {
+        setAutoFilling(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const trimmed = mapsInput.trim();
+    if (!trimmed) {
+      setCleanMapsUrl('');
+      setResolvedMapsUrl('');
+      setLinkStatus('idle');
+      setResolvingLink(false);
+      setCoords({ lat: null, lng: null });
+      return;
+    }
+
+    const { url, sharedLabel } = extractSharedMapsInput(trimmed);
+    if (!url) {
+      setCleanMapsUrl('');
+      setResolvedMapsUrl('');
+      setLinkStatus('invalid');
+      setResolvingLink(false);
+      setCoords({ lat: null, lng: null });
+      return;
+    }
+
+    setCleanMapsUrl(url);
+    setLinkStatus('valid');
+    setPasteHint(null);
+
+    // Keep auto-filled coordinates intact and avoid redundant lookups for Google-provided URLs
+    if (trimmed === autoFilledMapsUrlRef.current) {
+      setResolvedMapsUrl(url);
+      setResolvingLink(false);
+      return;
+    }
+
+    setResolvedMapsUrl('');
+    setCoords({ lat: null, lng: null });
+
+    if (sharedLabel && !latestFormRef.current.name.trim() && !nameTouchedRef.current) {
+      const trimmedLabel = toTurkishTitleCase(sharedLabel).slice(0, STORAGE_LIMITS.NAME_MAX);
+      autoFilledNameRef.current = trimmedLabel;
+      setName(trimmedLabel);
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setResolvingLink(true);
+      try {
+        const resolved = await resolveGoogleMapsLink(trimmed, controller.signal, {
+          name: latestFormRef.current.name.trim(),
+          locationArea: latestFormRef.current.locationArea.trim(),
+        });
+        if (controller.signal.aborted) return;
+
+        if (resolved?.resolvedUrl) {
+          setResolvedMapsUrl(resolved.resolvedUrl);
+        }
+
+        const resolvedName = (resolved?.name || sharedLabel || '').trim();
+        const resolvedArea = (resolved?.locationArea || '').trim();
+        const localInferred = inferPlaceMetadataFromText([resolvedName, resolvedArea], knownRegions);
+
+        applyAutoFillData(
+          {
+            name: resolvedName,
+            locationArea: resolvedArea || localInferred.locationArea,
+            category: localInferred.category,
+            cuisineTypes: localInferred.cuisineTypes,
+            photoDataUrl: resolved?.photoDataUrl,
+            lat: typeof resolved?.lat === 'number' ? resolved.lat : null,
+            lng: typeof resolved?.lng === 'number' ? resolved.lng : null,
+          },
+          {
+            source: 'maps',
+            sourceLabel: 'Google Haritalar',
+          }
+        );
+
+        const hasResolvedCoords =
+          typeof resolved?.lat === 'number' && typeof resolved?.lng === 'number';
+        if (!resolvedName || !resolvedArea || !hasResolvedCoords) {
+          void runSmartAutoFill({
+            source: 'maps',
+            nameHint: resolvedName || latestFormRef.current.name.trim(),
+            mapsUrl: resolved?.resolvedUrl || url,
+            promoUrl: parsedPromo.url || undefined,
+            locationHint: resolvedArea || latestFormRef.current.locationArea.trim(),
+          });
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setResolvingLink(false);
+        }
+      }
+    }, 250);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [mapsInput]);
+
+  const handlePasteFromClipboard = async () => {
+    setError(null);
+    setPasteHint(null);
+
+    if (navigator.clipboard?.readText) {
+      try {
+        const clipText = await navigator.clipboard.readText();
+        if (clipText.trim()) {
+          const { url } = extractSharedMapsInput(clipText);
+          if (!url) {
+            setPasteHint('Panodaki metin geçerli bir Google Haritalar bağlantısı içermiyor.');
+            return;
+          }
+          mapsTouchedRef.current = true;
+          setMapsInput(clipText.trim());
+          return;
+        }
+        setPasteHint('Panoda kopyalanmış metin yok. Bağlantıyı doğrudan kutuya yapıştırabilirsiniz.');
+      } catch {
+        setPasteHint(
+          'Tarayıcı tek tıkla pano erişimine izin vermedi. Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır yapabilirsiniz.'
+        );
+      }
+    } else {
+      setPasteHint(
+        'Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır ile yapıştırabilirsiniz.'
+      );
+    }
+
+    mapsInputRef.current?.focus();
+    mapsInputRef.current?.select();
+  };
+
+  const handlePastePromoFromClipboard = async () => {
+    setError(null);
+    setPromoPasteHint(null);
+
+    if (navigator.clipboard?.readText) {
+      try {
+        const clipText = await navigator.clipboard.readText();
+        if (clipText.trim()) {
+          const parsed = extractPromoLinkInput(clipText);
+          if (!parsed.url) {
+            setPromoPasteHint('Panodaki metin geçerli bir sosyal medya veya web bağlantısı içermiyor.');
+            return;
+          }
+          promoTouchedRef.current = true;
+          setPromoInput(parsed.url);
+          return;
+        }
+        setPromoPasteHint('Panoda kopyalanmış metin yok. Bağlantıyı doğrudan kutuya yapıştırabilirsiniz.');
+      } catch {
+        setPromoPasteHint(
+          'Tarayıcı tek tıkla pano erişimine izin vermedi. Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır yapabilirsiniz.'
+        );
+      }
+    } else {
+      setPromoPasteHint(
+        'Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır ile yapıştırabilirsiniz.'
+      );
+    }
+
+    promoInputRef.current?.focus();
+    promoInputRef.current?.select();
+  };
+
+  const handlePasteNoteFromClipboard = async () => {
+    setError(null);
+    setNotePasteHint(null);
+
+    if (!navigator.clipboard?.readText) {
+      setNotePasteHint(
+        'Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır ile notunuzu yapıştırabilirsiniz.'
+      );
+      noteTextareaRef.current?.focus();
+      return;
+    }
+
+    try {
+      const clipText = (await navigator.clipboard.readText()).trim();
+      if (!clipText) {
+        setNotePasteHint('Panoda kopyalanmış not metni bulunamadı.');
+        return;
+      }
+      const cleanNote = extractCleanNoteFromClipboardText(clipText);
+      if (!cleanNote) {
+        setNotePasteHint('Panoda yalnızca bağlantı var; buraya sadece isteğe bağlı not metni yapıştırılabilir.');
+        return;
+      }
+      setComment((prev) =>
+        (prev.trim() ? `${prev.trim()}\n${cleanNote}` : cleanNote).slice(0, STORAGE_LIMITS.COMMENT_MAX)
+      );
+    } catch {
+      setNotePasteHint(
+        'Tarayıcı tek tıkla pano erişimine izin vermedi. Kutu seçildi — Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır yapabilirsiniz.'
+      );
+      noteTextareaRef.current?.focus();
+    }
+  };
+
+  const applySmartQuickPasteText = (rawText: string): boolean => {
+    const clipText = rawText.trim();
+    if (!clipText) {
+      setQuickClipboardHint(
+        'Panoda kopyalanmış bir link bulunamadı. Instagram veya Google Haritalar’dan linki kopyalayıp tekrar deneyin.'
+      );
+      return false;
+    }
+
+    const parsed =
+      extractLinkPrefillFromClipboardText(clipText) ||
+      parseSharedPlacePayload({ text: clipText, source: 'clipboard' });
+
+    if (!parsed || (!parsed.promoInput && !parsed.mapsInput)) {
+      setQuickClipboardHint('Metinde geçerli bir Instagram veya Google Haritalar bağlantısı bulunamadı.');
+      return false;
+    }
+
+    if (parsed.promoInput) {
+      promoTouchedRef.current = true;
+      autoFilledPromoUrlRef.current = '';
+      setPromoInput(parsed.promoInput);
+      setPromoPasteHint(null);
+    }
+    if (parsed.mapsInput) {
+      mapsTouchedRef.current = true;
+      autoFilledMapsUrlRef.current = '';
+      setMapsInput(parsed.mapsInput);
+      setPasteHint(null);
+    }
+    if (parsed.nameHint && !latestFormRef.current.name.trim()) {
+      setName(toTurkishTitleCase(parsed.nameHint).slice(0, STORAGE_LIMITS.NAME_MAX));
+    }
+    if (actor) {
+      setVisitStatus('wishlist');
+      if (parsed.noteHint && !latestFormRef.current.comment.trim()) {
+        setComment(parsed.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX));
+      }
+    }
+    setQuickClipboardHint(null);
+    setQuickPasteBoxOpen(false);
+    setQuickPasteInputValue('');
+    return true;
+  };
+
+  const openInlineQuickPasteFallback = (hint: string) => {
+    setQuickClipboardHint(hint);
+    setQuickPasteBoxOpen(true);
+    setQuickPasteInputValue('');
+    window.setTimeout(() => {
+      quickPasteInputRef.current?.focus();
+      quickPasteInputRef.current?.select();
+    }, 0);
+  };
+
+  const handleSmartQuickPasteFromClipboard = async () => {
+    setError(null);
+    setQuickClipboardHint(null);
+
+    if (!navigator.clipboard?.readText) {
+      openInlineQuickPasteFallback(
+        'Tek dokunuşla pano okuma bu tarayıcıda kısıtlı. Aşağıdaki kutuya Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır ile bırakabilirsiniz:'
+      );
+      return;
+    }
+
+    try {
+      const clipText = (await navigator.clipboard.readText()).trim();
+      applySmartQuickPasteText(clipText);
+    } catch {
+      openInlineQuickPasteFallback(
+        'Tarayıcınız tek tıkla pano erişimini kısıtladı. Aşağıdaki kutuya Ctrl+V (Mac’te Cmd+V) veya sağ tık → Yapıştır yapabilirsiniz:'
+      );
+    }
+  };
+
+  useEffect(() => {
+    const showQuickSection =
+      !initialPrefill && !mapsInput && !promoInput && !name;
+    if (!showQuickSection) return;
+
+    const onDocPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            return;
+          }
+        }
+      }
+
+      const pastedText = e.clipboardData?.getData('text') || '';
+      if (!pastedText.trim()) return;
+      if (applySmartQuickPasteText(pastedText)) {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('paste', onDocPaste);
+    return () => document.removeEventListener('paste', onDocPaste);
+  }, [initialPrefill, mapsInput, promoInput, name, actor]);
+
+  useEffect(() => {
+    if (!trimmedPromoInput || !parsedPromo.url) {
+      setResolvingSocial(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      let resolvedName = '';
+      let resolvedArea = '';
+      let resolvedSnippet = '';
+      let resolvedUrl = parsedPromo.url || '';
+
+      if (parsedPromo.kind === 'instagram') {
+        setResolvingSocial(true);
+        try {
+          const resolved = await resolveSocialLink(
+            trimmedPromoInput,
+            knownRegions,
+            controller.signal
+          );
+          if (controller.signal.aborted) return;
+
+          if (resolved) {
+            resolvedName = resolved.name;
+            resolvedArea = resolved.locationArea;
+            resolvedSnippet = resolved.noteSnippet;
+            resolvedUrl = resolved.resolvedUrl || resolvedUrl;
+
+            applyAutoFillData(
+              {
+                name: resolved.name,
+                category: resolved.category,
+                locationArea: resolved.locationArea,
+                cuisineTypes: resolved.cuisineTypes,
+                mapsUrl: resolved.mapsUrl,
+                noteSnippet: resolved.noteSnippet,
+              },
+              {
+                source: 'promo',
+                sourceLabel: 'Instagram',
+              }
+            );
+          }
+        } finally {
+          if (!controller.signal.aborted) {
+            setResolvingSocial(false);
+          }
+        }
+      }
+
+      const alreadyHasCoreDetails =
+        Boolean(resolvedName || latestFormRef.current.name.trim()) &&
+        Boolean(resolvedArea || latestFormRef.current.locationArea.trim()) &&
+        Boolean(latestFormRef.current.mapsInput.trim());
+
+      if (
+        !controller.signal.aborted &&
+        trimmedPromoInput !== autoFilledPromoUrlRef.current &&
+        !alreadyHasCoreDetails
+      ) {
+        void runSmartAutoFill({
+          source: 'promo',
+          nameHint: resolvedName || latestFormRef.current.name.trim(),
+          mapsUrl: latestFormRef.current.mapsInput.trim() || undefined,
+          promoUrl: resolvedUrl,
+          locationHint: resolvedArea || latestFormRef.current.locationArea.trim(),
+          descriptionHint: resolvedSnippet,
+        });
+      }
+    }, 280);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [trimmedPromoInput, parsedPromo.kind, parsedPromo.url, knownRegions]);
+
+  useEffect(() => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setAutoFillInfo(null);
+      setSearchCandidates([]);
+      setSelectedCandidateIdx(null);
+      setShowCandidatesList(false);
+      return;
+    }
+
+    if (trimmed.length >= 3) {
+      const localInferred = inferPlaceMetadataFromText([trimmed], knownRegions);
+      if (localInferred.category && !categoryTouchedRef.current) {
+        setCategory(localInferred.category);
+      }
+      if (
+        localInferred.cuisineTypes.length > 0 &&
+        !cuisinesTouchedRef.current &&
+        latestFormRef.current.selectedCuisines.length === 0
+      ) {
+        setSelectedCuisines(localInferred.cuisineTypes.slice(0, STORAGE_LIMITS.MAX_CUISINE_TYPES));
+      }
+      if (
+        localInferred.locationArea &&
+        !locationTouchedRef.current &&
+        !latestFormRef.current.locationArea.trim()
+      ) {
+        setLocationArea(localInferred.locationArea.slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX));
+      }
+    }
+  }, [name, knownRegions]);
+
+  const toggleCuisineTag = (label: string) => {
+    const clean = label.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX);
+    if (!clean) return;
+    const key = clean.toLocaleLowerCase('tr');
+
+    setSelectedCuisines((prev) => {
+      const exists = prev.some((item) => item.toLocaleLowerCase('tr') === key);
+      const next = exists
+        ? prev.filter((item) => item.toLocaleLowerCase('tr') !== key)
+        : prev.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES
+          ? prev
+          : [...prev, clean];
+      cuisinesTouchedRef.current = next.length > 0;
+      return next;
+    });
+  };
+
+  const handleAddCustomCuisine = () => {
+    const parts = customCuisineInput
+      .split(',')
+      .map((s) => s.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX))
+      .filter(Boolean);
+    if (parts.length === 0) return;
+
+    cuisinesTouchedRef.current = true;
+    setSelectedCuisines((prev) => {
+      const next = [...prev];
+      for (const p of parts) {
+        if (next.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
+        if (!next.some((item) => item.toLocaleLowerCase('tr') === p.toLocaleLowerCase('tr'))) {
+          next.push(p);
+        }
+      }
+      return next;
+    });
+    setCustomCuisineInput('');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const trimmedName = toTurkishTitleCase(name).slice(0, STORAGE_LIMITS.NAME_MAX);
+    const trimmedComment = comment.trim();
+    const trimmedMapsInput = mapsInput.trim();
+    const extracted = trimmedMapsInput ? extractSharedMapsInput(trimmedMapsInput) : { url: null };
+    const finalUrl = cleanMapsUrl || extracted.url || '';
+
+    // Include unsubmitted custom cuisine text if user typed it and didn't click Ekle
+    const pendingCustom = customCuisineInput
+      .split(',')
+      .map((s) => s.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX))
+      .filter(Boolean);
+    const finalCuisines = [...selectedCuisines];
+    for (const p of pendingCustom) {
+      if (finalCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
+      if (!finalCuisines.some((item) => item.toLocaleLowerCase('tr') === p.toLocaleLowerCase('tr'))) {
+        finalCuisines.push(p);
+      }
+    }
+
+    if (trimmedName.length < STORAGE_LIMITS.NAME_MIN) {
+      setError('Lütfen mekan adını en az 2 karakter olarak girin.');
+      return;
+    }
+    if (trimmedMapsInput && !finalUrl) {
+      setError(
+        'Girilen bağlantı geçerli bir Google Haritalar linki değil. İsterseniz link alanını boş bırakarak da kaydedebilirsiniz.'
+      );
+      return;
+    }
+    if (trimmedPromoInput && !parsedPromo.url) {
+      setError(
+        'Girilen sosyal medya bağlantısı geçerli bir web bağlantısı değil (Instagram, YouTube, Facebook vb.). İsterseniz alanı boş bırakarak da kaydedebilirsiniz.'
+      );
+      return;
+    }
+    if (effectiveVisitStatus === 'visited' && trimmedComment.length < STORAGE_LIMITS.COMMENT_MIN) {
+      setError('Lütfen mekan hakkında kısa bir yorum yazın.');
+      return;
+    }
+    if (isDuplicateBlocked) {
+      setError(
+        hasExactMatch
+          ? 'Bu mekân daha önce eklenmiş. Mevcut kayda puan/yorum ekleyebilir veya Gitmek İstiyorum listenize alabilirsiniz.'
+          : 'Benzer isimli bir kayıt bulundu. Farklı bir işletmeyse aşağıdaki onay kutusunu işaretleyebilir veya mevcut kayda devam edebilirsiniz.'
+      );
+      duplicateAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      const pendingCat = customCategoryInput.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+      const finalCategory = pendingCat || category;
+
+      let finalLat = coords.lat;
+      let finalLng = coords.lng;
+      let finalLocationArea = locationArea.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
+
+      if (finalUrl && (finalLat === null || finalLng === null)) {
+        try {
+          const resolved = await resolveGoogleMapsLink(finalUrl, AbortSignal.timeout(3500), {
+            name: trimmedName,
+            locationArea: finalLocationArea,
+          });
+          if (
+            resolved &&
+            typeof resolved.lat === 'number' &&
+            typeof resolved.lng === 'number' &&
+            Number.isFinite(resolved.lat) &&
+            Number.isFinite(resolved.lng)
+          ) {
+            finalLat = resolved.lat;
+            finalLng = resolved.lng;
+          }
+          if (!finalLocationArea && resolved?.locationArea) {
+            finalLocationArea = resolved.locationArea.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
+          }
+        } catch {
+          // Proceed without coords if network lookup fails
+        }
+      }
+
+      const shouldMarkFavorite = Boolean(actor && effectiveVisitStatus === 'visited' && isFavorite);
+
+      const placeId = await createPlace(actor, {
+        name: trimmedName,
+        category: finalCategory,
+        visitStatus: effectiveVisitStatus,
+        isFavorite: shouldMarkFavorite,
+        cuisineTypes: finalCuisines,
+        cuisineType: finalCuisines.join(', '),
+        locationArea: finalLocationArea,
+        lat: finalLat,
+        lng: finalLng,
+        mapsUrl: finalUrl,
+        promoUrl: parsedPromo.url || '',
+        initialRating: effectiveVisitStatus === 'visited' ? rating : undefined,
+        initialPriceRating: effectiveVisitStatus === 'visited' ? priceRating : undefined,
+        initialComment: trimmedComment,
+        photos,
+        receiptImage: effectiveVisitStatus === 'visited' ? receiptImage : undefined,
+        receiptNote: effectiveVisitStatus === 'visited' ? receiptNote : undefined,
+      });
+      onCreated(placeId, effectiveVisitStatus, shouldMarkFavorite);
+    } catch (err) {
+      setError(formatFriendlyFirestoreError(err, 'Mekan kaydedilemedi.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      ref={backdropRef}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-place-title"
+    >
+      <div
+        ref={sheetRef}
+        className="w-full sm:max-w-lg max-h-[92dvh] bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform"
+      >
+        <div
+          ref={headerRef}
+          className="shrink-0 touch-none sm:touch-auto select-none sm:select-auto cursor-grab active:cursor-grabbing sm:cursor-auto"
+        >
+          <div
+            aria-label="Kapatmak için aşağı çekin"
+            className="sm:hidden pt-3 pb-2 flex justify-center"
+          >
+            <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
+          </div>
+
+          <div className="px-5 py-3.5 border-b border-[var(--app-border)] flex items-center justify-between">
+            <h2 id="add-place-title" className="text-lg font-semibold text-slate-900 dark:text-zinc-100">
+              Yeni Mekan Ekle
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Kapat"
+              className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:bg-[var(--app-surface-subtle)]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <form
+          ref={contentScrollRef}
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+        >
+          {!actor && (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
+              <span>
+                {unverifiedEmail
+                  ? `Hesabınızın (${unverifiedEmail}) e-posta doğrulaması henüz tamamlanmadı; doğrulayana kadar kayıtlar yalnızca bu cihazda tutulur.`
+                  : 'Giriş yapmadığınız için bu kayıt yalnızca bu cihazda tutulur. Kişisel Gitmek İstiyorum listeniz ve ortak liste için giriş yapabilirsiniz.'}
+              </span>
+              {onRequestSignIn && (
+                <button
+                  type="button"
+                  onClick={onRequestSignIn}
+                  className="font-semibold text-emerald-800 dark:text-emerald-300 hover:underline shrink-0"
+                >
+                  {unverifiedEmail ? 'E-postayı Doğrula' : 'Giriş Yap / Kayıt Ol'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {initialPrefill && (
+            <div className="rounded-xl bg-fuchsia-50 dark:bg-fuchsia-500/15 border border-fuchsia-200 dark:border-fuchsia-400/35 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-fuchsia-950 dark:text-fuchsia-100">
+              <PromoPlatformIcon
+                url={initialPrefill.promoInput || 'https://www.instagram.com/'}
+                className="w-4 h-4 shrink-0 mt-0.5"
+              />
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-semibold">
+                  Paylaşılan bağlantı Gurme Log’a aktarıldı
+                </p>
+                <p className="text-[11px] opacity-90 leading-relaxed">
+                  Mekân adı, bölge ve kategori bilgileri otomatik getiriliyor. Kaydetmeden önce kontrol edip düzeltebilirsiniz.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!initialPrefill && !mapsInput && !promoInput && !name && (
+            <div className="rounded-xl bg-[var(--app-surface-subtle)] border border-dashed border-[var(--app-border-strong)] px-3.5 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-600 dark:text-zinc-300 leading-snug">
+                  Instagram veya Google Haritalar’dan link kopyaladıysanız tek dokunuşla (veya <strong>Ctrl+V</strong> ile) aktarın:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSmartQuickPasteFromClipboard()}
+                  className="min-h-[36px] shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pink-600 text-white text-xs font-semibold hover:bg-pink-500 shadow-xs transition-colors"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-white" />
+                  <span>Panodaki Linki Getir</span>
+                </button>
+              </div>
+              {quickClipboardHint && (
+                <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
+                  {quickClipboardHint}
+                </p>
+              )}
+              {quickPasteBoxOpen && (
+                <input
+                  ref={quickPasteInputRef}
+                  type="text"
+                  value={quickPasteInputValue}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setQuickPasteInputValue(val);
+                    if (val.trim() && extractLinkPrefillFromClipboardText(val)) {
+                      applySmartQuickPasteText(val);
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text') || '';
+                    if (pasted.trim()) {
+                      e.preventDefault();
+                      setQuickPasteInputValue(pasted);
+                      applySmartQuickPasteText(pasted);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (quickPasteInputValue.trim()) {
+                        applySmartQuickPasteText(quickPasteInputValue);
+                      }
+                    }
+                  }}
+                  placeholder="Bağlantıyı buraya Ctrl+V / Cmd+V ile yapıştırın..."
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-pink-400/70 dark:border-pink-400/50 bg-[var(--app-surface)] text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-pink-500"
+                />
+              )}
+            </div>
+          )}
+
+          {/* Liste Durumu: Gidilenler vs Gidilecekler (Gidilecekler yalnızca giriş yapan kullanıcılara özeldir) */}
+          {actor && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--app-surface-subtle)] rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setVisitStatus('visited');
+                  setError(null);
+                }}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                  effectiveVisitStatus === 'visited'
+                    ? 'bg-sky-600 border-sky-600 text-white shadow-md shadow-sky-600/25 dark:bg-sky-500 dark:border-sky-400 dark:text-white'
+                    : 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100 dark:bg-sky-500/15 dark:border-sky-400/40 dark:text-sky-100 dark:hover:bg-sky-500/25'
+                }`}
+              >
+                <CheckCircle2
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    effectiveVisitStatus === 'visited' ? 'text-white' : 'text-sky-600 dark:text-sky-300'
+                  }`}
+                />
+                <span>Gittiğim Yer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVisitStatus('wishlist');
+                  setError(null);
+                }}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                  effectiveVisitStatus === 'wishlist'
+                    ? 'bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-500/25 dark:bg-orange-500 dark:border-orange-400 dark:text-white'
+                    : 'bg-orange-50 border-orange-300 text-orange-900 hover:bg-orange-100 dark:bg-orange-500/15 dark:border-orange-400/40 dark:text-orange-100 dark:hover:bg-orange-500/25'
+                }`}
+              >
+                <BookmarkPlus
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    effectiveVisitStatus === 'wishlist' ? 'text-white' : 'text-orange-600 dark:text-orange-300'
+                  }`}
+                />
+                <span>Gitmek İstiyorum</span>
+              </button>
+            </div>
+          )}
+
+          {/* Mekan Adı & Benzer Kayıt Kontrolü (En Üstte) */}
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="place-name" className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1.5">
+                Restoran / İşletme / Mekan Adı *
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    id="place-name"
+                    type="text"
+                    required
+                    maxLength={STORAGE_LIMITS.NAME_MAX}
+                    value={name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      nameTouchedRef.current = Boolean(val.trim());
+                      if (autoFilledNameRef.current && val !== autoFilledNameRef.current) {
+                        autoFilledNameRef.current = '';
+                      }
+                      setName(val);
+                    }}
+                    onBlur={() => {
+                      if (!autoFilling && name.trim()) {
+                        setName((prev) =>
+                          toTurkishTitleCase(prev).slice(0, STORAGE_LIMITS.NAME_MAX)
+                        );
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (
+                          !autoFilling &&
+                          (name.trim().length >= 2 || cleanMapsUrl || parsedPromo.url)
+                        ) {
+                          void runSmartAutoFill({
+                            source: name.trim().length >= 2 ? 'name' : cleanMapsUrl ? 'maps' : 'promo',
+                            nameHint: name.trim(),
+                            mapsUrl: cleanMapsUrl || undefined,
+                            promoUrl: parsedPromo.url || undefined,
+                            locationHint: locationArea.trim() || undefined,
+                            manual: true,
+                          });
+                        }
+                      }
+                    }}
+                    placeholder="Örn: İlk Isırık Kokoreç"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    autoFilling ||
+                    (name.trim().length < 2 && !cleanMapsUrl && !parsedPromo.url)
+                  }
+                  onClick={() =>
+                    void runSmartAutoFill({
+                      source: name.trim().length >= 2 ? 'name' : cleanMapsUrl ? 'maps' : 'promo',
+                      nameHint: name.trim(),
+                      mapsUrl: cleanMapsUrl || undefined,
+                      promoUrl: parsedPromo.url || undefined,
+                      locationHint: locationArea.trim() || undefined,
+                      manual: true,
+                    })
+                  }
+                  title="Girilen isim veya bağlantıdan eksik mekan bilgilerini otomatik bul"
+                  className={`min-h-[44px] shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
+                    !autoFilling &&
+                    !autoFillInfo &&
+                    name.trim().length >= 2 &&
+                    !(searchCandidates.length > 1 && showCandidatesList)
+                      ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm shadow-emerald-600/25 hover:bg-emerald-500'
+                      : 'border-teal-600 bg-teal-600 text-white shadow-xs hover:bg-teal-500'
+                  }`}
+                >
+                  {autoFilling ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-white" />
+                  ) : (
+                    <Search className="w-4 h-4 text-white" />
+                  )}
+                  <span>{autoFilling ? 'Aranıyor...' : 'Bilgileri Bul'}</span>
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                Mekân adını yazıp <strong>Bilgileri Bul</strong> butonuna dokunduğunuzda (veya Harita/Instagram linki eklediğinizde) bilgiler otomatik getirilir.
+              </p>
+            </div>
+
+            {(autoFilling || resolvingLink || resolvingSocial) && (
+              <div className="rounded-xl bg-[var(--app-surface-subtle)] border border-[var(--app-border)] px-3 py-2 flex items-start gap-2 text-xs text-slate-600 dark:text-zinc-300">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-medium">
+                    {autoFilling
+                      ? 'Google üzerinden mekân bilgileri otomatik getiriliyor...'
+                      : 'Bağlantıdan mekân bilgileri otomatik getiriliyor...'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Eksik kalan bilgi olursa aşağıdaki alanları elle doldurabilirsiniz.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {!autoFilling &&
+              !resolvingLink &&
+              !resolvingSocial &&
+              !autoFillInfo &&
+              !(searchCandidates.length > 1 && showCandidatesList) &&
+              (name.trim().length >= 2 || Boolean(cleanMapsUrl) || Boolean(parsedPromo.url)) && (
+                <div className="rounded-xl bg-[var(--app-surface-subtle)] border border-[var(--app-border)] px-3 py-2 flex items-start gap-2 text-[11px] text-slate-600 dark:text-zinc-300">
+                  <Info className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    Bilgileri otomatik getirmek için <strong>Bilgileri Bul</strong> butonuna dokunun; eksik kalan alanları elle doldurabilirsiniz.
+                  </span>
+                </div>
+              )}
+
+            {!autoFilling && searchCandidates.length > 1 && (
+              <div className="rounded-2xl border border-emerald-200/90 dark:border-emerald-400/35 bg-emerald-50/55 dark:bg-emerald-500/10 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-100">
+                    {showCandidatesList
+                      ? `${searchProvider === 'openstreetmap' ? 'OpenStreetMap’te' : 'Aramada'} ${searchCandidates.length} mekân bulundu — seçmek istediğinize dokunun:`
+                      : `${searchCandidates.length} sonuç arasından biri seçildi`}
+                  </p>
+                  {!showCandidatesList && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCandidatesList(true)}
+                      className="shrink-0 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:underline"
+                    >
+                      Diğer Sonuçları Gör ({searchCandidates.length})
+                    </button>
+                  )}
+                </div>
+
+                {showCandidatesList && (
+                  <>
+                    <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
+                      Seçtiğiniz kaydın bilgileri otomatik doldurulur; eksik alanları elle
+                      tamamlayabilirsiniz.
+                    </p>
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                      {searchCandidates.map((cand, idx) => {
+                        const isPicked = selectedCandidateIdx === idx;
+                        const catLabel =
+                          cand.categoryLabel ||
+                          (cand.category ? getCategoryLabel(cand.category) : '');
+                        const subline = [catLabel, cand.address || cand.locationArea]
+                          .filter(Boolean)
+                          .join(' · ');
+
+                        return (
+                          <button
+                            key={`${cand.placeId || cand.name}-${idx}`}
+                            type="button"
+                            onClick={() => handleSelectCandidate(cand, idx)}
+                            className={`w-full text-left rounded-xl border px-3 py-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                              isPicked
+                                ? 'bg-emerald-100/80 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-400/60'
+                                : 'bg-[var(--app-surface)] border-[var(--app-border)] hover:border-emerald-400/70 hover:bg-[var(--app-surface-subtle)]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                                {cand.name}
+                              </p>
+                              {subline && (
+                                <p className="text-[11px] text-slate-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
+                                  {subline}
+                                </p>
+                              )}
+                            </div>
+                            <span
+                              className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                                isPicked
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'bg-emerald-600/15 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 border border-emerald-500/45'
+                              }`}
+                            >
+                              {isPicked ? 'Seçildi' : 'Seç'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {!autoFilling && autoFillInfo && (
+              <div
+                className={`rounded-xl border px-3 py-2 space-y-1 text-[11px] ${
+                  autoFillInfo.error
+                    ? 'bg-amber-50/80 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/35 text-amber-950 dark:text-amber-200'
+                    : 'bg-emerald-50/80 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/35 text-emerald-900 dark:text-emerald-200'
+                }`}
+              >
+                {autoFillInfo.error ? (
+                  <p className="font-medium">
+                    {autoFillInfo.error}{' '}
+                    {!autoFillInfo.error.toLocaleLowerCase('tr').includes('manuel') &&
+                      !autoFillInfo.error.toLocaleLowerCase('tr').includes('elle') &&
+                      'Eksik bilgileri aşağıdaki alanlardan elle doldurabilirsiniz.'}
+                  </p>
+                ) : (
+                  <>
+                    {autoFillInfo.filledLabels.length > 0 && (
+                      <p className="font-semibold">
+                        {autoFillInfo.sourceLabel} bilgisinden otomatik dolduruldu:{' '}
+                        <span className="font-normal">{autoFillInfo.filledLabels.join(', ')}</span>
+                      </p>
+                    )}
+                    <p className="text-[11px] text-emerald-900/85 dark:text-emerald-200/85">
+                      Bilgiler otomatik getirildi; eksik veya farklı bir bilgi varsa ilgili alanları
+                      elle doldurabilirsiniz.
+                    </p>
+                    {autoFillInfo.noteSnippet &&
+                      effectiveVisitStatus === 'visited' &&
+                      !comment.trim() && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700 dark:text-zinc-200">
+                          <span className="line-clamp-2 flex-1">{autoFillInfo.noteSnippet}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setComment(
+                                autoFillInfo.noteSnippet.slice(0, STORAGE_LIMITS.COMMENT_MAX)
+                              )
+                            }
+                            className="shrink-0 font-semibold text-emerald-800 dark:text-emerald-300 hover:underline"
+                          >
+                            Yoruma Ekle
+                          </button>
+                        </div>
+                      )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {duplicateCandidates.length > 0 && (
+              <div
+                ref={duplicateAlertRef}
+                role="region"
+                aria-label="Benzer mekan uyarısı"
+                className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                  hasExactMatch
+                    ? 'bg-rose-500/10 dark:bg-rose-500/15 border-rose-300/80 dark:border-rose-400/40'
+                    : 'bg-amber-50/75 dark:bg-amber-500/12 border-amber-200/80 dark:border-amber-400/35'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      hasExactMatch
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-amber-500 dark:text-amber-400'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <p
+                      className={`text-xs font-semibold ${
+                        hasExactMatch
+                          ? 'text-rose-950 dark:text-rose-200'
+                          : 'text-amber-950 dark:text-amber-200'
+                      }`}
+                    >
+                      {hasExactMatch
+                        ? 'Bu mekân daha önce eklenmiş!'
+                        : hasStrongMatch
+                          ? 'Benzer isimli bir mekân bulundu'
+                          : 'Benzer isimde veya farklı konumda mevcut kayıt(lar) bulundu'}
+                    </p>
+                    <p
+                      className={`text-[11px] leading-relaxed mt-0.5 ${
+                        hasExactMatch
+                          ? 'text-rose-900/90 dark:text-rose-200/85'
+                          : 'text-amber-900/90 dark:text-amber-200/85'
+                      }`}
+                    >
+                      {hasExactMatch
+                        ? 'Aynı mekânın tekrar eklenmesini önlemek için yeni kayıt engellendi. Mevcut kayda puan/yorum ekleyebilir veya listenize alabilirsiniz.'
+                        : hasStrongMatch
+                          ? 'Mevcut kayda puan/yorum ekleyebilirsiniz. Eğer tamamen farklı bir işletme veya şubeyse aşağıdan onaylayıp yeni kayıt olarak ekleyebilirsiniz.'
+                          : 'Farklı bir şube veya işletmeyse yeni kayıt olarak ekleyebilir ya da mevcut kayda puan/yorum bırakabilirsiniz.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {duplicateCandidates.map(({ place, strength, reason }) => {
+                    const isPlaceWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+                    const isAlreadyInMyWishlist = Boolean(myWishlistPlaceIds?.has(place.id));
+                    const isAlreadyReviewed = Boolean(
+                      actor &&
+                        ((place.ownerId === actor.uid && place.visitStatus === 'visited') ||
+                          myReviewedPlaceIds?.has(place.id))
+                    );
+                    const isAddingWish = addingWishlistPlaceId === place.id;
+
+                    return (
+                      <div
+                        key={place.id}
+                        className={`rounded-xl bg-[var(--app-surface)] border p-2.5 space-y-2 ${
+                          hasStrongOrExactMatch
+                            ? 'border-rose-200/80 dark:border-rose-400/35'
+                            : 'border-amber-200/80 dark:border-amber-400/35'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                              {place.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {getCategoryLabel(place.category)}
+                              {place.locationArea ? ` · ${place.locationArea}` : ''}
+                              {' · '}Ekleyen: {maskAuthorName(place.authorName)}
+                            </p>
+                            <p
+                              className={`text-[11px] font-medium mt-0.5 ${
+                                strength === 'exact'
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : strength === 'strong'
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-slate-600 dark:text-zinc-300'
+                              }`}
+                            >
+                              Eşleşme: {reason}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            {isPlaceWishlist ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-semibold">
+                                Gitmek İstiyorum
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold tabular-nums">
+                                <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                                {place.avgRating.toFixed(1)} ({place.reviewCount})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {onSelectExistingPlace && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectExistingPlace(place, {
+                                  openReviewForm:
+                                    effectiveVisitStatus === 'visited' && !isAlreadyReviewed,
+                                  rating:
+                                    effectiveVisitStatus === 'visited' ? rating : undefined,
+                                  priceRating:
+                                    effectiveVisitStatus === 'visited' ? priceRating : undefined,
+                                  comment: comment.trim() ? comment.trim() : undefined,
+                                })
+                              }
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-500 shadow-xs transition-colors"
+                            >
+                              {effectiveVisitStatus === 'visited' && !isAlreadyReviewed ? (
+                                <>
+                                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                                  <span>Mevcut Mekâna Puan / Yorum Ekle</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                  <span>Mevcut Kayda Git</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {onAddExistingToWishlist && !isAlreadyReviewed && (
+                            <button
+                              type="button"
+                              disabled={isAddingWish || isAlreadyInMyWishlist}
+                              onClick={async () => {
+                                setAddingWishlistPlaceId(place.id);
+                                try {
+                                  await onAddExistingToWishlist(place);
+                                } finally {
+                                  setAddingWishlistPlaceId(null);
+                                }
+                              }}
+                              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                isAlreadyInMyWishlist
+                                  ? 'bg-amber-100 dark:bg-amber-500/25 border-amber-400/60 text-amber-950 dark:text-amber-100'
+                                  : 'bg-orange-500 border-orange-500 text-white hover:bg-orange-600 shadow-xs'
+                              }`}
+                            >
+                              {isAddingWish ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : isAlreadyInMyWishlist ? (
+                                <BookmarkCheck className="w-3.5 h-3.5 text-amber-800 dark:text-amber-200" />
+                              ) : (
+                                <BookmarkPlus className="w-3.5 h-3.5 text-white" />
+                              )}
+                              <span>
+                                {isAlreadyInMyWishlist
+                                  ? 'Gitmek İstiyorum Listemde'
+                                  : 'Gitmek İstiyorum Listeme Ekle'}
+                              </span>
+                            </button>
+                          )}
+
+                          {onSelectExistingPlace && effectiveVisitStatus === 'visited' && !isAlreadyReviewed && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectExistingPlace(place)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-300 dark:border-sky-400/45 bg-sky-50 dark:bg-sky-500/15 text-[11px] font-semibold text-sky-900 dark:text-sky-100 hover:bg-sky-100 dark:hover:bg-sky-500/25 transition-colors"
+                            >
+                              <span>Detayı Gör</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Google Maps Share Link */}
+          <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="maps-share-link" className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                Google Haritalar Linki{' '}
+                <span className="font-normal text-slate-500 dark:text-zinc-400">
+                  ({effectiveVisitStatus === 'wishlist' ? 'Seç & Yapıştır' : 'İsteğe Bağlı'})
+                </span>
+              </label>
+              <a
+                href="https://www.google.com/maps"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[34px] shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 border border-sky-600 text-xs font-semibold text-white hover:bg-sky-500 shadow-xs transition-colors"
+              >
+                <span>Google&apos;da Seç</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+              Google Haritalar&apos;dan kopyaladığınız bağlantıyı doğrudan aşağıdaki kutuya yapıştırdığınızda mekan adı ve bölge otomatik doldurulur.
+            </p>
+
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Link2 className="w-4 h-4 text-slate-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={mapsInputRef}
+                  id="maps-share-link"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  value={mapsInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    mapsTouchedRef.current = Boolean(val.trim());
+                    if (autoFilledMapsUrlRef.current && val !== autoFilledMapsUrlRef.current) {
+                      autoFilledMapsUrlRef.current = '';
+                    }
+                    setMapsInput(val);
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text');
+                    if (pasted) {
+                      e.preventDefault();
+                      mapsTouchedRef.current = true;
+                      autoFilledMapsUrlRef.current = '';
+                      setMapsInput(pasted.trim());
+                      setPasteHint(null);
+                    }
+                  }}
+                  placeholder="https://maps.app.goo.gl/..."
+                  className={`w-full min-h-[44px] pl-9 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
+                    !resolvingLink && previewMapsUrl ? 'pr-24' : 'pr-8'
+                  }`}
+                />
+                {resolvingLink && (
+                  <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                )}
+                {!resolvingLink && previewMapsUrl && (
+                  <a
+                    href={previewMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Harita linkini yeni sekmede aç"
+                    aria-label="Google Haritalar linkini aç"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 border border-emerald-600 text-[11px] font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors whitespace-nowrap"
+                  >
+                    <span>Linki Aç</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handlePasteFromClipboard()}
+                className="min-h-[44px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 border border-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 shadow-xs transition-colors"
+              >
+                <ClipboardPaste className="w-4 h-4 text-white" />
+                <span>Linki Ekle</span>
+              </button>
+            </div>
+
+            {pasteHint && (
+              <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
+                {pasteHint}
+              </p>
+            )}
+
+            {linkStatus === 'invalid' && (
+              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                Geçerli bir Google Haritalar linki gibi görünmüyor; isterseniz alanı temizleyip linksiz kaydedebilirsiniz.
+              </p>
+            )}
+          </div>
+
+          {/* Sosyal Medya */}
+          <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="promo-share-link"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+              >
+                <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 shrink-0" />
+                <span>
+                  Sosyal Medya{' '}
+                  <span className="font-normal text-slate-500 dark:text-zinc-400">(İsteğe Bağlı)</span>
+                </span>
+              </label>
+              {parsedPromo.url && (
+                <a
+                  href={parsedPromo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={parsedPromo.platform ? `${parsedPromo.platform} bağlantısını aç` : 'Web bağlantısını aç'}
+                  aria-label={parsedPromo.platform ? `${parsedPromo.platform} önizleme bağlantısı` : 'Web bağlantısı önizleme'}
+                  className="min-h-[30px] shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-fuchsia-600 border border-fuchsia-600 text-[11px] font-semibold text-white hover:bg-fuchsia-500 shadow-xs transition-colors"
+                >
+                  <span className="w-4 h-4 rounded bg-white/95 inline-flex items-center justify-center shrink-0">
+                    <PromoPlatformIcon kind={parsedPromo.kind} className="w-3 h-3" />
+                  </span>
+                  <span>{parsedPromo.platform ? `${parsedPromo.platform} Önizle` : 'Önizle'}</span>
+                  <ExternalLink className="w-3 h-3 text-white/90" />
+                </a>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+              Instagram linki yapıştırdığınızda mekan adı, türü, bölgesi ve ürün çeşitleri otomatik doldurulmaya çalışılır. YouTube, Facebook veya web sitesi de ekleyebilirsiniz.
+            </p>
+
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
+                  <PromoPlatformIcon kind={parsedPromo.kind} className="w-4 h-4" />
+                </span>
+                <input
+                  ref={promoInputRef}
+                  id="promo-share-link"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  maxLength={STORAGE_LIMITS.PROMO_URL_MAX}
+                  value={promoInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    promoTouchedRef.current = Boolean(val.trim());
+                    if (autoFilledPromoUrlRef.current && val !== autoFilledPromoUrlRef.current) {
+                      autoFilledPromoUrlRef.current = '';
+                    }
+                    setPromoInput(val);
+                    setPromoPasteHint(null);
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text');
+                    if (pasted) {
+                      e.preventDefault();
+                      promoTouchedRef.current = true;
+                      autoFilledPromoUrlRef.current = '';
+                      setPromoInput(pasted.trim());
+                      setPromoPasteHint(null);
+                    }
+                  }}
+                  placeholder="https://... (Instagram, YouTube, Facebook veya web linki)"
+                  className="w-full min-h-[44px] pl-9 pr-8 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+                {resolvingSocial && (
+                  <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+                )}
+                {!resolvingSocial && promoLinkStatus === 'valid' && (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handlePastePromoFromClipboard()}
+                className="min-h-[44px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 border border-violet-600 text-xs font-semibold text-white hover:bg-violet-500 shadow-xs transition-colors"
+              >
+                <ClipboardPaste className="w-4 h-4 text-white" />
+                <span>Yapıştır</span>
+              </button>
+            </div>
+
+            {promoPasteHint && (
+              <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
+                {promoPasteHint}
+              </p>
+            )}
+
+            {promoLinkStatus === 'invalid' && (
+              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                Geçerli bir sosyal medya linki girin (Instagram, YouTube, Facebook veya web); isterseniz boş bırakabilirsiniz.
+              </p>
+            )}
+          </div>
+
+          {/* İşletme / Mekân Türü */}
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+              Mekân Türü
+            </span>
+            <div className="flex flex-wrap gap-1.5 p-1 bg-[var(--app-surface-subtle)] rounded-xl">
+              {availableCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    categoryTouchedRef.current = true;
+                    setCategory(cat);
+                  }}
+                  className={`min-h-[38px] flex-1 min-w-[92px] px-2.5 py-1 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                    category.toLocaleLowerCase('tr') === cat.toLocaleLowerCase('tr')
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border border-emerald-500/25 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 hover:text-emerald-900 dark:hover:text-emerald-100'
+                  }`}
+                >
+                  {getCategoryLabel(cat)}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                maxLength={STORAGE_LIMITS.CATEGORY_MAX}
+                value={customCategoryInput}
+                onChange={(e) => setCustomCategoryInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomCategory();
+                  }
+                }}
+                placeholder="Özel mekân türü ekleyin (ör. Ocakbaşı, Kahvaltıcı)"
+                className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-sm sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomCategory}
+                disabled={!customCategoryInput.trim()}
+                className="min-h-[40px] shrink-0 inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors disabled:bg-slate-200 disabled:border-slate-300 disabled:text-slate-500 dark:disabled:bg-zinc-800 dark:disabled:border-zinc-700 dark:disabled:text-zinc-500 disabled:shadow-none"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tür Ekle</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Bölge / Lokasyon */}
+          <div className="space-y-2">
+            <label
+              htmlFor="place-location-area"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+            >
+              <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Bölge / Semt / İlçe</span>
+            </label>
+            <input
+              id="place-location-area"
+              type="text"
+              maxLength={STORAGE_LIMITS.LOCATION_AREA_MAX}
+              value={locationArea}
+              onChange={(e) => {
+                locationTouchedRef.current = Boolean(e.target.value.trim());
+                setLocationArea(e.target.value);
+              }}
+              placeholder="Örn: Buca, İzmir veya Kemeraltı, Konak"
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            />
+            {knownRegions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {knownRegions.slice(0, 8).map((region) => (
+                  <button
+                    key={region}
+                    type="button"
+                    onClick={() => {
+                      locationTouchedRef.current = true;
+                      setLocationArea(region);
+                    }}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                      locationArea.toLocaleLowerCase('tr') === region.toLocaleLowerCase('tr')
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                        : 'bg-sky-50/80 dark:bg-sky-500/15 text-sky-900 dark:text-sky-100 border-sky-300/80 dark:border-sky-400/35 hover:bg-sky-100 dark:hover:bg-sky-500/25'
+                    }`}
+                  >
+                    {region}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Çoklu Ürün Çeşidi Seçimi */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="cuisine-type" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                <UtensilsCrossed className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>
+                  Ürün Çeşidi (Birden fazla seçilebilir · {selectedCuisines.length}/
+                  {STORAGE_LIMITS.MAX_CUISINE_TYPES})
+                </span>
+              </label>
+              {selectedCuisines.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cuisinesTouchedRef.current = false;
+                    setSelectedCuisines([]);
+                  }}
+                  className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200"
+                >
+                  Temizle
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {PRODUCT_TYPE_PRESETS.map((preset) => {
+                const active = selectedCuisines.some(
+                  (c) => c.toLocaleLowerCase('tr') === preset.toLocaleLowerCase('tr')
+                );
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => toggleCuisineTag(preset)}
+                    className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-950 dark:text-emerald-100 border-emerald-300/80 dark:border-emerald-400/35 hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+              {selectedCuisines
+                .filter(
+                  (c) =>
+                    !PRODUCT_TYPE_PRESETS.some(
+                      (preset) => preset.toLocaleLowerCase('tr') === c.toLocaleLowerCase('tr')
+                    )
+                )
+                .map((custom) => (
+                  <button
+                    key={custom}
+                    type="button"
+                    onClick={() => toggleCuisineTag(custom)}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 text-white border border-emerald-600 shadow-xs whitespace-nowrap"
+                  >
+                    <span>{custom}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                ))}
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                id="cuisine-type"
+                type="text"
+                maxLength={STORAGE_LIMITS.CUISINE_TYPE_MAX}
+                value={customCuisineInput}
+                onChange={(e) => setCustomCuisineInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomCuisine();
+                  }
+                }}
+                placeholder="Özel ürün ekleyin (ör. Tantuni, Midye)"
+                className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomCuisine}
+                disabled={
+                  !customCuisineInput.trim() ||
+                  selectedCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES
+                }
+                className="min-h-[44px] shrink-0 inline-flex items-center gap-1 px-3.5 py-2 rounded-xl border border-emerald-600 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors disabled:bg-slate-200 disabled:border-slate-300 disabled:text-slate-500 dark:disabled:bg-zinc-800 dark:disabled:border-zinc-700 dark:disabled:text-zinc-500 disabled:shadow-none"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Ekle</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Lokanta Puanı & Fiyat Puanı Sekmeleri */}
+          {effectiveVisitStatus === 'visited' && (
+            <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3 space-y-2.5">
+              <div
+                role="tablist"
+                aria-label="Puanlama türü"
+                className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--app-surface-subtle)] rounded-xl"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ratingTab === 'venue'}
+                  onClick={() => setRatingTab('venue')}
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                    ratingTab === 'venue'
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'bg-amber-50/75 dark:bg-amber-500/12 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20'
+                  }`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      ratingTab === 'venue' ? 'fill-white text-white' : 'fill-amber-500 text-amber-500'
+                    }`}
+                  />
+                  <span>Lokanta Puanı · {rating}/5</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ratingTab === 'price'}
+                  onClick={() => setRatingTab('price')}
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                    ratingTab === 'price'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-emerald-50/75 dark:bg-emerald-500/12 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
+                  }`}
+                >
+                  <BadgeTurkishLira
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      ratingTab === 'price' ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  />
+                  <span>Fiyat Puanı · {priceRating}/5</span>
+                </button>
+              </div>
+
+              {ratingTab === 'venue' ? (
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400 mb-1">
+                    Lezzet, servis ve genel mekan puanı *
+                  </span>
+                  <StarRatingInput value={rating} onChange={setRating} />
+                </div>
+              ) : (
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400 mb-1">
+                    Fiyat / performans değerlendirmesi (1 Çok Pahalı – 5 Çok Uygun)
+                  </span>
+                  <PriceRatingInput value={priceRating} onChange={setPriceRating} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {actor && effectiveVisitStatus === 'visited' && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isFavorite}
+              onClick={() => setIsFavorite((prev) => !prev)}
+              className={`w-full rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                isFavorite
+                  ? 'bg-rose-50/90 border-rose-300 text-rose-950 dark:bg-rose-500/15 dark:border-rose-400/45 dark:text-rose-100 theme-gray:bg-rose-500/20 theme-gray:border-rose-400/45 theme-gray:text-rose-50'
+                  : 'bg-[var(--app-surface-soft)] border-[var(--app-border)] text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)]'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border transition-colors ${
+                    isFavorite
+                      ? 'bg-white dark:bg-zinc-900 border-rose-300 dark:border-rose-400/50 text-rose-500'
+                      : 'bg-[var(--app-surface)] border-[var(--app-border)] text-slate-400 dark:text-zinc-400'
+                  }`}
+                >
+                  <Heart className={`w-4 h-4 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">Favorilerime de Ekle</span>
+                  <span className="block text-[11px] text-slate-500 dark:text-zinc-400">
+                    Gidip çok beğendim — Favorilerim listemde görünsün
+                  </span>
+                </span>
+              </span>
+              <span
+                aria-hidden="true"
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition-colors ${
+                  isFavorite
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'bg-rose-50 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-400/40 text-rose-700 dark:text-rose-200'
+                }`}
+              >
+                {isFavorite ? 'Favorim' : 'Seç'}
+              </span>
+            </button>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="place-comment" className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                {effectiveVisitStatus === 'visited' ? 'Yorum *' : 'Not (İsteğe Bağlı)'}
+              </label>
+              <div className="flex items-center gap-2">
+                {effectiveVisitStatus === 'wishlist' && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteNoteFromClipboard()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--app-surface-subtle)] border border-[var(--app-border)] text-[11px] font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-soft)] transition-colors"
+                  >
+                    <ClipboardPaste className="w-3 h-3 shrink-0" />
+                    <span>Panodan Yapıştır</span>
+                  </button>
+                )}
+                <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-400 tabular-nums">
+                  {comment.length}/{STORAGE_LIMITS.COMMENT_MAX}
+                </span>
+              </div>
+            </div>
+            <textarea
+              ref={noteTextareaRef}
+              id="place-comment"
+              required={effectiveVisitStatus === 'visited'}
+              rows={effectiveVisitStatus === 'visited' ? 3 : 2}
+              maxLength={STORAGE_LIMITS.COMMENT_MAX}
+              value={comment}
+              onChange={(e) => {
+                setComment(e.target.value);
+                if (notePasteHint) setNotePasteHint(null);
+              }}
+              onPaste={(e) => {
+                if (effectiveVisitStatus !== 'wishlist') return;
+                const pasted = e.clipboardData?.getData('text');
+                if (pasted) {
+                  e.preventDefault();
+                  const cleanNote = extractCleanNoteFromClipboardText(pasted);
+                  if (!cleanNote) {
+                    setNotePasteHint(
+                      'Panoda yalnızca bağlantı var; buraya sadece isteğe bağlı not metni yapıştırılabilir.'
+                    );
+                    return;
+                  }
+                  setNotePasteHint(null);
+                  setComment((prev) =>
+                    (prev.trim() ? `${prev.trim()}\n${cleanNote}` : cleanNote).slice(
+                      0,
+                      STORAGE_LIMITS.COMMENT_MAX
+                    )
+                  );
+                }
+              }}
+              placeholder={
+                effectiveVisitStatus === 'visited'
+                  ? 'Yemekler, kahve veya ortam nasıldı? Varsa link de ekleyebilirsiniz.'
+                  : 'Neden gitmek istiyorsunuz? (Örn: Kokoreçi meşhurmuş, hafta sonu bakalım)'
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 resize-y"
+            />
+            {effectiveVisitStatus === 'wishlist' && notePasteHint && (
+              <p className="mt-1 text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface-subtle)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
+                {notePasteHint}
+              </p>
+            )}
+          </div>
+
+          <PhotoUploader
+            photos={photos}
+            onChange={(next) => {
+              photosTouchedRef.current = true;
+              setPhotos(next);
+            }}
+            label={
+              effectiveVisitStatus === 'wishlist'
+                ? `Mekân Fotoğrafı (İsteğe Bağlı · en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
+                : undefined
+            }
+          />
+
+          {effectiveVisitStatus === 'visited' && (
+            <ReceiptUploader
+              receiptImage={receiptImage}
+              receiptNote={receiptNote}
+              onImageChange={setReceiptImage}
+              onNoteChange={setReceiptNote}
+            />
+          )}
+
+          {!hasExactMatch && hasStrongMatch && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-amber-200/90 dark:border-amber-400/35 bg-amber-50/80 dark:bg-amber-500/12 px-3.5 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={overrideStrongDuplicate}
+                onChange={(e) => setOverrideStrongDuplicate(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-amber-400 text-emerald-700 focus:ring-emerald-600 shrink-0"
+              />
+              <span className="text-xs font-medium text-amber-950 dark:text-amber-100 leading-snug">
+                Yukarıdaki kayıttan farklı bir işletme / şube olduğunu onaylıyorum, yeni kayıt olarak ekle
+              </span>
+            </label>
+          )}
+
+          {isDuplicateBlocked && (
+            <div
+              role="status"
+              className={`rounded-xl border p-3.5 space-y-2 ${
+                hasExactMatch
+                  ? 'bg-rose-500/10 dark:bg-rose-500/15 border-rose-300/80 dark:border-rose-400/40'
+                  : 'bg-amber-50/80 dark:bg-amber-500/12 border-amber-200/80 dark:border-amber-400/35'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    hasExactMatch
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                />
+                <div className="space-y-1">
+                  <p
+                    className={`text-xs font-semibold ${
+                      hasExactMatch
+                        ? 'text-rose-950 dark:text-rose-200'
+                        : 'text-amber-950 dark:text-amber-200'
+                    }`}
+                  >
+                    {hasExactMatch
+                      ? 'Bu mekân daha önce eklenmiş.'
+                      : 'Benzer isimli mevcut bir kayıt tespit edildi.'}
+                  </p>
+                  <p
+                    className={`text-[11px] leading-relaxed ${
+                      hasExactMatch
+                        ? 'text-rose-900/90 dark:text-rose-200/85'
+                        : 'text-amber-900/90 dark:text-amber-200/85'
+                    }`}
+                  >
+                    {hasExactMatch
+                      ? 'Aynı mekânın tekrar kaydedilmemesi için ekleme işlemi kapatıldı. Mevcut kayda puan/yorum ekleyebilir veya Gitmek İstiyorum listenize alabilirsiniz.'
+                      : 'Farklı bir işletmeyse yukarıdaki onay kutusunu işaretleyerek kaydedebilir veya mevcut kayda puan/yorum ekleyebilirsiniz.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  duplicateAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                }
+                className={`text-[11px] font-semibold hover:underline ${
+                  hasExactMatch
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-amber-800 dark:text-amber-300'
+                }`}
+              >
+                Eşleşen mevcut kaydı incele ↑
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200 break-words"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="pt-2 pb-safe flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[46px] px-5 rounded-xl border border-slate-300 dark:border-zinc-600 bg-slate-100 dark:bg-zinc-800 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors"
+            >
+              Vazgeç
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || isDuplicateBlocked}
+              className={`flex-1 min-h-[46px] rounded-xl text-white text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed ${
+                effectiveVisitStatus === 'wishlist'
+                  ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-lg shadow-orange-500/30'
+                  : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-lg shadow-emerald-600/30'
+              }`}
+            >
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {submitting
+                  ? 'Kaydediliyor...'
+                  : hasExactMatch
+                    ? 'Bu Mekân Zaten Kayıtlı'
+                    : isDuplicateBlocked
+                      ? 'Önce Benzer Kaydı Onaylayın'
+                      : effectiveVisitStatus === 'wishlist'
+                        ? 'Gitmek İstiyorum Listesine Ekle'
+                        : 'Listeye Ekle'}
+              </span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

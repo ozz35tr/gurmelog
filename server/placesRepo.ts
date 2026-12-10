@@ -1,0 +1,3941 @@
+import crypto from 'node:crypto';
+import type { Client, Row } from '@libsql/client/http';
+import { HttpError } from './httpUtils.js';
+import { ensureTursoSchema } from './turso.js';
+import {
+  assertValidDocId,
+  extractAllUrlsFromText,
+  generateServerId,
+  isInstagramUrl,
+  normalizeCategory,
+  normalizeComment,
+  normalizeCoord,
+  normalizeCuisineTags,
+  normalizeImageDataUrl,
+  normalizeLinkDedupeKey,
+  normalizeName,
+  normalizeOptionalRating,
+  normalizePhotoList,
+  normalizeRating,
+  normalizeSafeUrl,
+  normalizeTimestamp,
+  SERVER_LIMITS,
+} from './validators.js';
+
+const BINARY_DATA_IMAGE_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function isBinaryDataImageUrl(value: string): boolean {
+  return BINARY_DATA_IMAGE_REGEX.test(value.trim());
+}
+
+function shortImageVersionHash(value: string): string {
+  return crypto.createHash('sha1').update(value).digest('base64url').slice(0, 12);
+}
+
+export function externalizeImageUrl(
+  kind: 'place' | 'review' | 'receipt',
+  id: string,
+  raw: string,
+  idx = 0
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!isBinaryDataImageUrl(trimmed)) {
+    return trimmed;
+  }
+  const v = shortImageVersionHash(trimmed);
+  if (kind === 'review') {
+    return `/api/image?kind=review&id=${encodeURIComponent(id)}&idx=${idx}&v=${v}`;
+  }
+  return `/api/image?kind=${kind}&id=${encodeURIComponent(id)}&v=${v}`;
+}
+
+function externalizePlaceDto(place: PlaceDto): PlaceDto {
+  if (!place.coverImage) return place;
+  return {
+    ...place,
+    coverImage: externalizeImageUrl('place', place.id, place.coverImage),
+  };
+}
+
+function externalizeReviewDto(review: ReviewDto): ReviewDto {
+  const photos = review.photos.map((src, idx) => externalizeImageUrl('review', review.id, src, idx));
+  const receiptImage = review.receiptImage
+    ? externalizeImageUrl('receipt', review.id, review.receiptImage)
+    : undefined;
+  return {
+    ...review,
+    photos,
+    ...(receiptImage ? { receiptImage } : {}),
+  };
+}
+
+interface ParsedInternalImageRef {
+  kind: 'place' | 'review' | 'receipt';
+  id: string;
+  idx: number;
+}
+
+function parseInternalImageRef(raw: unknown): ParsedInternalImageRef | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/api/image?')) return null;
+  try {
+    const parsed = new URL(trimmed, 'https://local.invalid');
+    if (parsed.pathname !== '/api/image') return null;
+    const kind = parsed.searchParams.get('kind');
+    const id = parsed.searchParams.get('id') || '';
+    if (kind !== 'place' && kind !== 'review' && kind !== 'receipt') return null;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+    const idxRaw = parsed.searchParams.get('idx');
+    const idx = idxRaw === null ? 0 : Number(idxRaw);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= SERVER_LIMITS.MAX_PHOTOS) return null;
+    return { kind, id, idx };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveIncomingImageFromDb(raw: unknown, client: Client): Promise<string> {
+  const ref = parseInternalImageRef(raw);
+  if (!ref) {
+    return normalizeImageDataUrl(raw);
+  }
+  if (ref.kind === 'place') {
+    const res = await client.execute({
+      sql: `SELECT cover_image FROM places WHERE id = ?`,
+      args: [ref.id],
+    });
+    return normalizeImageDataUrl(res.rows[0]?.cover_image);
+  }
+  const res = await client.execute({
+    sql: `SELECT photos_json, receipt_image FROM reviews WHERE id = ?`,
+    args: [ref.id],
+  });
+  const row = res.rows[0];
+  if (!row) return '';
+  if (ref.kind === 'receipt') {
+    return normalizeImageDataUrl(row.receipt_image);
+  }
+  const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
+  return photos[ref.idx] || '';
+}
+
+export async function getPublicImageBinary(
+  kindRaw: string,
+  idRaw: string,
+  idxRaw = 0
+): Promise<{ buffer: Buffer; contentType: string }> {
+  if (kindRaw !== 'place' && kindRaw !== 'review' && kindRaw !== 'receipt') {
+    throw new HttpError(400, 'Geçersiz görsel türü.');
+  }
+  const id = assertValidDocId(idRaw, 'görsel');
+  const idx = Number.isInteger(idxRaw) && idxRaw >= 0 && idxRaw < SERVER_LIMITS.MAX_PHOTOS ? idxRaw : -1;
+  if (kindRaw === 'review' && idx === -1) {
+    throw new HttpError(400, 'Geçersiz görsel indeksi.');
+  }
+
+  const client = await ensureTursoSchema();
+  let dataUrl = '';
+
+  if (kindRaw === 'place') {
+    const res = await client.execute({
+      sql: `SELECT cover_image FROM places WHERE id = ?`,
+      args: [id],
+    });
+    dataUrl = String(res.rows[0]?.cover_image || '');
+  } else {
+    const res = await client.execute({
+      sql: `SELECT photos_json, receipt_image FROM reviews WHERE id = ?`,
+      args: [id],
+    });
+    const row = res.rows[0];
+    if (row) {
+      if (kindRaw === 'receipt') {
+        dataUrl = String(row.receipt_image || '');
+      } else {
+        const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
+        dataUrl = photos[idx] || '';
+      }
+    }
+  }
+
+  const match = dataUrl.trim().match(BINARY_DATA_IMAGE_REGEX);
+  if (!match) {
+    throw new HttpError(404, 'Görsel bulunamadı.');
+  }
+
+  const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) {
+    throw new HttpError(404, 'Görsel bulunamadı.');
+  }
+  return { buffer, contentType: mime };
+}
+
+export interface PromoLinkDto {
+  id: string;
+  url: string;
+  ownerId: string;
+  authorName?: string;
+  createdAt: number;
+}
+
+export interface PlaceDto {
+  id: string;
+  ownerId: string;
+  authorName: string;
+  name: string;
+  category: string;
+  visitStatus: 'visited' | 'wishlist';
+  cuisineType: string;
+  cuisineTypes: string[];
+  locationArea: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+  mapsUrlOwnerId?: string;
+  promoUrl?: string;
+  promoUrlOwnerId?: string;
+  promoLinks?: PromoLinkDto[];
+  extraInfo?: string;
+  coverImage: string;
+  coverImageOwnerId?: string;
+  latestComment: string;
+  avgRating: number;
+  reviewCount: number;
+  ratingSum: number;
+  avgPriceRating?: number;
+  priceRatingCount?: number;
+  priceRatingSum?: number;
+  visitorCount?: number;
+  hiddenByCount?: number;
+  hasReceipt?: boolean;
+  hasInstagramLink?: boolean;
+  likeCount?: number;
+  favoriteCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReviewDto {
+  id: string;
+  ownerId: string;
+  authorName: string;
+  placeId: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  priceRating?: 1 | 2 | 3 | 4 | 5;
+  comment: string;
+  photos: string[];
+  receiptImage?: string;
+  receiptNote?: string;
+  socialUrl?: string;
+  socialUrls?: string[];
+  likeCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizePromoUrlKey(url: string): string {
+  return normalizeLinkDedupeKey(url);
+}
+
+function normalizeReviewSocialUrlsFromDb(
+  rawJsonOrArray: unknown,
+  legacyUrlRaw?: unknown
+): string[] {
+  const candidates: string[] = [];
+  if (Array.isArray(rawJsonOrArray)) {
+    for (const item of rawJsonOrArray) {
+      if (typeof item === 'string' && item.trim()) candidates.push(item);
+    }
+  } else if (typeof rawJsonOrArray === 'string' && rawJsonOrArray.trim()) {
+    for (const item of parseJsonStringArray(rawJsonOrArray)) {
+      if (item.trim()) candidates.push(item);
+    }
+  }
+  if (typeof legacyUrlRaw === 'string' && legacyUrlRaw.trim()) {
+    candidates.push(legacyUrlRaw);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const clean = normalizeSafeUrl(raw, SERVER_LIMITS.PROMO_URL_MAX);
+    if (!clean) continue;
+    const key = normalizeLinkDedupeKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= SERVER_LIMITS.MAX_REVIEW_SOCIAL_LINKS) break;
+  }
+  return out;
+}
+
+function parseReviewSocialUrlsInput(
+  rawSocialUrls: unknown,
+  rawLegacySocialUrl?: unknown
+): string[] {
+  const rawList: string[] = [];
+  if (Array.isArray(rawSocialUrls)) {
+    for (const item of rawSocialUrls) {
+      if (typeof item !== 'string') {
+        throw new HttpError(400, 'Geçersiz sosyal medya bağlantısı.');
+      }
+      if (item.trim()) rawList.push(item.trim());
+    }
+  } else if (rawSocialUrls !== undefined && rawSocialUrls !== null) {
+    throw new HttpError(400, 'Geçersiz sosyal medya bağlantısı listesi.');
+  }
+
+  if (rawLegacySocialUrl !== undefined && rawLegacySocialUrl !== null) {
+    if (typeof rawLegacySocialUrl !== 'string') {
+      throw new HttpError(400, 'Geçersiz sosyal medya bağlantısı.');
+    }
+    if (rawLegacySocialUrl.trim()) {
+      rawList.push(rawLegacySocialUrl.trim());
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const clean = normalizeSafeUrl(item, SERVER_LIMITS.PROMO_URL_MAX);
+    if (!clean) {
+      throw new HttpError(
+        400,
+        'Geçerli bir sosyal medya veya web bağlantısı girin (https://... veya http://...).'
+      );
+    }
+    const key = normalizeLinkDedupeKey(clean);
+    if (seen.has(key)) {
+      if (Array.isArray(rawSocialUrls)) {
+        throw new HttpError(400, 'Aynı bağlantıyı birden fazla kez ekleyemezsiniz.');
+      }
+      continue;
+    }
+    seen.add(key);
+    out.push(clean);
+    if (out.length > SERVER_LIMITS.MAX_REVIEW_SOCIAL_LINKS) {
+      throw new HttpError(
+        400,
+        `Bir yoruma en fazla ${SERVER_LIMITS.MAX_REVIEW_SOCIAL_LINKS} bağlantı eklenebilir.`
+      );
+    }
+  }
+  return out;
+}
+
+function computePlaceHasInstagram(promoLinks: PromoLinkDto[], reviews: ReviewDto[]): boolean {
+  if (promoLinks.some((l) => isInstagramUrl(l.url))) return true;
+  return reviews.some(
+    (r) =>
+      isInstagramUrl(r.socialUrl) ||
+      (r.socialUrls || []).some((u) => isInstagramUrl(u)) ||
+      extractAllUrlsFromText(r.comment).some((u) => isInstagramUrl(u))
+  );
+}
+
+function normalizePromoLinks(
+  rawJsonOrArray: unknown,
+  legacyUrlRaw?: unknown,
+  legacyOwnerIdRaw?: unknown,
+  fallbackOwnerId = '',
+  fallbackAuthorName = 'Kullanıcı',
+  fallbackCreatedAt = Date.now()
+): PromoLinkDto[] {
+  let parsed: unknown[] = [];
+  if (Array.isArray(rawJsonOrArray)) {
+    parsed = rawJsonOrArray;
+  } else if (typeof rawJsonOrArray === 'string' && rawJsonOrArray.trim()) {
+    try {
+      const json = JSON.parse(rawJsonOrArray);
+      if (Array.isArray(json)) parsed = json;
+    } catch {
+      parsed = [];
+    }
+  }
+
+  const out: PromoLinkDto[] = [];
+  const seenUrls = new Set<string>();
+  const seenIds = new Set<string>();
+
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const cleanUrl = normalizeSafeUrl(rec.url, SERVER_LIMITS.PROMO_URL_MAX);
+    if (!cleanUrl) continue;
+    const urlKey = normalizePromoUrlKey(cleanUrl);
+    if (seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    let id = /^[a-zA-Z0-9_-]{1,64}$/.test(rawId) ? rawId : generateServerId();
+    while (seenIds.has(id)) {
+      id = generateServerId();
+    }
+    seenIds.add(id);
+
+    const rawOwner = typeof rec.ownerId === 'string' ? rec.ownerId.trim() : '';
+    const ownerId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawOwner)
+      ? rawOwner
+      : String(legacyOwnerIdRaw || fallbackOwnerId || '');
+    const authorName =
+      typeof rec.authorName === 'string' && rec.authorName.trim()
+        ? rec.authorName.trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX)
+        : undefined;
+    const createdAt = normalizeTimestamp(rec.createdAt, fallbackCreatedAt);
+
+    out.push({
+      id,
+      url: cleanUrl,
+      ownerId,
+      ...(authorName ? { authorName } : {}),
+      createdAt,
+    });
+
+    if (out.length >= SERVER_LIMITS.MAX_PROMO_LINKS) break;
+  }
+
+  if (out.length === 0) {
+    const cleanLegacyUrl = normalizeSafeUrl(legacyUrlRaw, SERVER_LIMITS.PROMO_URL_MAX);
+    if (cleanLegacyUrl) {
+      const ownerId = String(legacyOwnerIdRaw || fallbackOwnerId || '');
+      out.push({
+        id: 'primary',
+        url: cleanLegacyUrl,
+        ownerId,
+        ...(fallbackAuthorName ? { authorName: fallbackAuthorName } : {}),
+        createdAt: fallbackCreatedAt,
+      });
+    }
+  }
+
+  return out;
+}
+
+interface RowMapOptions {
+  externalizeImages?: boolean;
+  sharedPlaceCoverMap?: Map<string, string>;
+}
+
+function rowToPlace(
+  row: Row,
+  favoriteCountOverride?: number,
+  options?: RowMapOptions
+): PlaceDto {
+  const id = String(row.id);
+  const cuisineTypesRaw = parseJsonStringArray(row.cuisine_types_json);
+  const { cuisineTypes, cuisineType } = normalizeCuisineTags(cuisineTypesRaw, row.cuisine_type);
+  const reviewCount = Number(row.review_count || 0);
+  const visitStatus = row.visit_status === 'wishlist' && reviewCount === 0 ? 'wishlist' : 'visited';
+  const favoriteCount =
+    typeof favoriteCountOverride === 'number'
+      ? Math.max(0, favoriteCountOverride)
+      : Number(row.favorite_count || 0);
+  const mapsUrl = String(row.maps_url || '');
+  const ownerId = String(row.owner_id || '');
+  const authorName = String(row.author_name || 'Kullanıcı');
+  const createdAt = Number(row.created_at || Date.now());
+  const promoLinks = normalizePromoLinks(
+    row.promo_links_json,
+    row.promo_url,
+    row.promo_url_owner_id,
+    ownerId,
+    authorName,
+    createdAt
+  );
+  const promoUrl = promoLinks[0]?.url || '';
+  const promoUrlOwnerId = promoLinks[0]?.ownerId || '';
+  const rawCoverImage = String(row.cover_image || '');
+  const coverImage = options?.externalizeImages
+    ? externalizeImageUrl('place', id, rawCoverImage)
+    : rawCoverImage;
+
+  return {
+    id,
+    ownerId,
+    authorName,
+    name: String(row.name || ''),
+    category: normalizeCategory(row.category),
+    visitStatus,
+    cuisineType,
+    cuisineTypes,
+    locationArea: String(row.location_area || ''),
+    lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
+    lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null,
+    mapsUrl,
+    mapsUrlOwnerId: mapsUrl
+      ? String(row.maps_url_owner_id || ownerId || '')
+      : '',
+    promoUrl,
+    promoUrlOwnerId,
+    promoLinks,
+    extraInfo: String(row.extra_info || ''),
+    coverImage,
+    coverImageOwnerId: rawCoverImage
+      ? String(row.cover_image_owner_id || ownerId || '')
+      : '',
+    latestComment: String(row.latest_comment || ''),
+    avgRating: Number(row.avg_rating || 0),
+    reviewCount,
+    ratingSum: Number(row.rating_sum || 0),
+    avgPriceRating: Number(row.avg_price_rating || 0),
+    priceRatingCount: Number(row.price_rating_count || 0),
+    priceRatingSum: Number(row.price_rating_sum || 0),
+    visitorCount: Number(row.visitor_count || 0),
+    hiddenByCount: 0,
+    hasReceipt: Boolean(row.has_receipt),
+    hasInstagramLink:
+      Boolean(row.has_instagram) || promoLinks.some((item) => isInstagramUrl(item.url)),
+    likeCount: Math.max(0, Number(row.like_count || 0)),
+    favoriteCount,
+    createdAt,
+    updatedAt: Number(row.updated_at || Date.now()),
+  };
+}
+
+function rowToWishlistPlace(row: Row, options?: RowMapOptions): PlaceDto {
+  const placeId = String(row.place_id);
+  const cuisineTypesRaw = parseJsonStringArray(row.cuisine_types_json);
+  const { cuisineTypes, cuisineType } = normalizeCuisineTags(cuisineTypesRaw, row.cuisine_type);
+  const rawCoverImage = String(row.cover_image || '');
+  const sharedRawCover = options?.sharedPlaceCoverMap?.get(placeId);
+  const coverImage =
+    options?.externalizeImages &&
+    sharedRawCover &&
+    sharedRawCover === rawCoverImage &&
+    isBinaryDataImageUrl(rawCoverImage)
+      ? externalizeImageUrl('place', placeId, rawCoverImage)
+      : rawCoverImage;
+  const mapsUrl = String(row.maps_url || '');
+  const ownerId = String(row.owner_id || row.user_id || '');
+  const authorName = String(row.author_name || 'Kullanıcı');
+  const createdAt = Number(row.created_at || Date.now());
+  const promoLinks = normalizePromoLinks(
+    row.promo_links_json,
+    row.promo_url,
+    row.promo_url_owner_id,
+    ownerId,
+    authorName,
+    createdAt
+  );
+  const promoUrl = promoLinks[0]?.url || '';
+  const promoUrlOwnerId = promoLinks[0]?.ownerId || '';
+  return {
+    id: placeId,
+    ownerId,
+    authorName,
+    name: String(row.name || ''),
+    category: normalizeCategory(row.category),
+    visitStatus: 'wishlist',
+    cuisineType,
+    cuisineTypes,
+    locationArea: String(row.location_area || ''),
+    lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
+    lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null,
+    mapsUrl,
+    mapsUrlOwnerId: mapsUrl
+      ? String(row.maps_url_owner_id || ownerId || '')
+      : '',
+    promoUrl,
+    promoUrlOwnerId,
+    promoLinks,
+    extraInfo: String(row.extra_info || ''),
+    coverImage,
+    coverImageOwnerId: rawCoverImage
+      ? String(row.cover_image_owner_id || ownerId || '')
+      : '',
+    latestComment: String(row.latest_comment || ''),
+    avgRating: 0,
+    reviewCount: 0,
+    ratingSum: 0,
+    avgPriceRating: 0,
+    priceRatingCount: 0,
+    priceRatingSum: 0,
+    visitorCount: 0,
+    hiddenByCount: 0,
+    hasReceipt: false,
+    hasInstagramLink:
+      Boolean(row.has_instagram) || promoLinks.some((item) => isInstagramUrl(item.url)),
+    likeCount: 0,
+    favoriteCount: 0,
+    createdAt,
+    updatedAt: Number(row.updated_at || Date.now()),
+  };
+}
+
+function rowToReview(row: Row, options?: RowMapOptions): ReviewDto {
+  const id = String(row.id);
+  const rawPhotos = normalizePhotoList(parseJsonStringArray(row.photos_json));
+  const photos = options?.externalizeImages
+    ? rawPhotos.map((src, idx) => externalizeImageUrl('review', id, src, idx))
+    : rawPhotos;
+  const priceRating = normalizeOptionalRating(
+    typeof row.price_rating === 'number' ? Number(row.price_rating) : undefined
+  );
+  const rawReceiptImage = String(row.receipt_image || '');
+  const receiptImage =
+    options?.externalizeImages && rawReceiptImage
+      ? externalizeImageUrl('receipt', id, rawReceiptImage)
+      : rawReceiptImage;
+  const receiptNote = String(row.receipt_note || '');
+  const socialUrls = normalizeReviewSocialUrlsFromDb(row.social_urls_json, row.social_url);
+  const socialUrl = socialUrls[0] || '';
+
+  return {
+    id,
+    ownerId: String(row.owner_id || ''),
+    authorName: String(row.author_name || 'Kullanıcı'),
+    placeId: String(row.place_id),
+    rating: normalizeRating(Number(row.rating), 5),
+    ...(priceRating ? { priceRating } : {}),
+    comment: String(row.comment || ''),
+    photos,
+    ...(receiptImage ? { receiptImage } : {}),
+    ...(receiptNote ? { receiptNote } : {}),
+    ...(socialUrl ? { socialUrl } : {}),
+    ...(socialUrls.length > 0 ? { socialUrls } : {}),
+    likeCount: Math.max(0, Number(row.like_count || 0)),
+    createdAt: Number(row.created_at || Date.now()),
+    updatedAt: Number(row.updated_at || Date.now()),
+  };
+}
+
+async function recomputePlaceAggregates(
+  client: Client,
+  placeId: string,
+  now = Date.now(),
+  preserveUpdatedAt = false
+): Promise<PlaceDto | null> {
+  const placeRes = await client.execute({
+    sql: `SELECT * FROM places WHERE id = ?`,
+    args: [placeId],
+  });
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) return null;
+
+  const revRes = await client.execute({
+    sql: `SELECT * FROM reviews WHERE place_id = ? ORDER BY created_at DESC`,
+    args: [placeId],
+  });
+  const reviews = revRes.rows.map((row) => rowToReview(row));
+
+  const reviewCount = reviews.length;
+  const ratingSum = reviews.reduce((acc, r) => acc + r.rating, 0);
+  const avgRating = reviewCount > 0 ? Math.round((ratingSum / reviewCount) * 100) / 100 : 0;
+
+  const priceReviews = reviews.filter((r) => typeof r.priceRating === 'number');
+  const priceRatingCount = priceReviews.length;
+  const priceRatingSum = priceReviews.reduce((acc, r) => acc + (r.priceRating || 0), 0);
+  const avgPriceRating =
+    priceRatingCount > 0 ? Math.round((priceRatingSum / priceRatingCount) * 100) / 100 : 0;
+
+  const visitorCount = new Set(reviews.map((r) => r.ownerId).filter(Boolean)).size;
+  const hasReceipt = reviews.some((r) => Boolean(r.receiptImage || r.receiptNote)) ? 1 : 0;
+  const likeCount = reviews.reduce((acc, r) => acc + Math.max(0, r.likeCount || 0), 0);
+  const latestComment = reviews[0]?.comment ?? '';
+  const photoReview = reviews.find((r) => r.photos.length > 0);
+  const fallbackCover = String(placeRow.cover_image || '');
+  const fallbackCoverOwner = fallbackCover
+    ? String(placeRow.cover_image_owner_id || placeRow.owner_id || '')
+    : '';
+  const coverImage = fallbackCover || (photoReview?.photos[0] ?? '');
+  const coverImageOwnerId = fallbackCover
+    ? fallbackCoverOwner
+    : photoReview
+      ? photoReview.ownerId
+      : '';
+  const nextVisitStatus = reviewCount > 0 ? 'visited' : 'wishlist';
+  const nextUpdatedAt = preserveUpdatedAt ? Number(placeRow.updated_at || now) : now;
+  const placePromoLinks = normalizePromoLinks(
+    placeRow.promo_links_json,
+    placeRow.promo_url,
+    placeRow.promo_url_owner_id,
+    String(placeRow.owner_id || ''),
+    String(placeRow.author_name || 'Kullanıcı'),
+    Number(placeRow.created_at || now)
+  );
+  const hasInstagram = computePlaceHasInstagram(placePromoLinks, reviews) ? 1 : 0;
+
+  await client.execute({
+    sql: `UPDATE places
+          SET avg_rating = ?,
+              review_count = ?,
+              rating_sum = ?,
+              avg_price_rating = ?,
+              price_rating_count = ?,
+              price_rating_sum = ?,
+              visitor_count = ?,
+              has_receipt = ?,
+              has_instagram = ?,
+              like_count = ?,
+              latest_comment = ?,
+              cover_image = ?,
+              cover_image_owner_id = ?,
+              visit_status = ?,
+              updated_at = ?
+          WHERE id = ?`,
+    args: [
+      avgRating,
+      reviewCount,
+      ratingSum,
+      avgPriceRating,
+      priceRatingCount,
+      priceRatingSum,
+      visitorCount,
+      hasReceipt,
+      hasInstagram,
+      likeCount,
+      latestComment,
+      coverImage,
+      coverImageOwnerId,
+      nextVisitStatus,
+      nextUpdatedAt,
+      placeId,
+    ],
+  });
+
+  const favRes = await client.execute({
+    sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
+    args: [placeId],
+  });
+  const favCount = Number(favRes.rows[0]?.cnt || 0);
+
+  const refreshed = await client.execute({
+    sql: `SELECT * FROM places WHERE id = ?`,
+    args: [placeId],
+  });
+  return refreshed.rows[0] ? rowToPlace(refreshed.rows[0], favCount, { externalizeImages: true }) : null;
+}
+
+const OZAN_PRIMARY_UID = 'ZtOc5mHZI6hUKvb6AL4U7CagXb03';
+const OZAN_LEGACY_UIDS = [
+  'dKqj0D1h2bUKswRbPyEPMoTdR902',
+  'TFKU79FjEdawwCoFtlrabAPYREb2',
+  'FnXhgkb9ACgBkjpb8CRft3pMk7A2',
+] as const;
+
+const globalForRepo = globalThis as unknown as {
+  _legacyOzanUidsConsolidated?: boolean;
+  _legacyOzanConsolidationPromise?: Promise<void>;
+};
+
+async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> {
+  if (globalForRepo._legacyOzanUidsConsolidated) return;
+  if (!globalForRepo._legacyOzanConsolidationPromise) {
+    globalForRepo._legacyOzanConsolidationPromise = (async () => {
+      try {
+        const placeholders = OZAN_LEGACY_UIDS.map(() => '?').join(', ');
+        const legacyArgs = [...OZAN_LEGACY_UIDS];
+
+        const checkRes = await client.execute({
+          sql: `SELECT
+                  (SELECT COUNT(*) FROM places WHERE owner_id IN (${placeholders}) OR cover_image_owner_id IN (${placeholders}) OR maps_url_owner_id IN (${placeholders}) OR promo_url_owner_id IN (${placeholders})) +
+                  (SELECT COUNT(*) FROM reviews WHERE owner_id IN (${placeholders})) +
+                  (SELECT COUNT(*) FROM user_wishlist WHERE user_id IN (${placeholders}) OR owner_id IN (${placeholders}) OR cover_image_owner_id IN (${placeholders}) OR maps_url_owner_id IN (${placeholders}) OR promo_url_owner_id IN (${placeholders})) +
+                  (SELECT COUNT(*) FROM place_favorites WHERE user_id IN (${placeholders})) +
+                  (SELECT COUNT(*) FROM review_likes WHERE user_id IN (${placeholders})) AS total`,
+          args: [
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+            ...legacyArgs,
+          ],
+        });
+
+        const totalLegacyRows = Number(checkRes.rows[0]?.total || 0);
+        if (totalLegacyRows === 0) {
+          globalForRepo._legacyOzanUidsConsolidated = true;
+          return;
+        }
+
+        const affectedReviewsRes = await client.execute({
+          sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id IN (${placeholders})`,
+          args: legacyArgs,
+        });
+        const affectedPlaceIds = affectedReviewsRes.rows
+          .map((r) => String(r.place_id || ''))
+          .filter(Boolean);
+
+        await client.batch(
+          [
+            {
+              sql: `UPDATE places SET owner_id = ? WHERE owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE places SET cover_image_owner_id = ? WHERE cover_image_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE places SET maps_url_owner_id = ? WHERE maps_url_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE places SET promo_url_owner_id = ? WHERE promo_url_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE reviews SET owner_id = ? WHERE owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
+                    SELECT place_id, ?, created_at FROM place_favorites WHERE user_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `DELETE FROM place_favorites WHERE user_id IN (${placeholders})`,
+              args: legacyArgs,
+            },
+            {
+              sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at)
+                    SELECT review_id, place_id, ?, created_at FROM review_likes WHERE user_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `DELETE FROM review_likes WHERE user_id IN (${placeholders})`,
+              args: legacyArgs,
+            },
+            {
+              sql: `DELETE FROM review_likes
+                    WHERE user_id = ?
+                      AND review_id IN (SELECT id FROM reviews WHERE owner_id = ?)`,
+              args: [OZAN_PRIMARY_UID, OZAN_PRIMARY_UID],
+            },
+            {
+              sql: `INSERT OR IGNORE INTO user_wishlist (
+                      user_id, place_id, owner_id, author_name, name, category,
+                      cuisine_type, cuisine_types_json, location_area, lat, lng,
+                      maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                      extra_info, cover_image, cover_image_owner_id, latest_comment,
+                      created_at, updated_at
+                    )
+                    SELECT
+                      ?, place_id, ?, author_name, name, category,
+                      cuisine_type, cuisine_types_json, location_area, lat, lng,
+                      maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                      extra_info, cover_image, cover_image_owner_id, latest_comment,
+                      created_at, updated_at
+                    FROM user_wishlist
+                    WHERE user_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `DELETE FROM user_wishlist WHERE user_id IN (${placeholders})`,
+              args: legacyArgs,
+            },
+            {
+              sql: `UPDATE user_wishlist SET owner_id = ? WHERE owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET cover_image_owner_id = ? WHERE cover_image_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET maps_url_owner_id = ? WHERE maps_url_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET promo_url_owner_id = ? WHERE promo_url_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `DELETE FROM user_wishlist
+                    WHERE user_id = ?
+                      AND place_id IN (SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?)`,
+              args: [OZAN_PRIMARY_UID, OZAN_PRIMARY_UID],
+            },
+          ],
+          'write'
+        );
+
+        for (const pid of affectedPlaceIds) {
+          await client.execute({
+            sql: `UPDATE reviews
+                  SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_likes.review_id = reviews.id)
+                  WHERE place_id = ?`,
+            args: [pid],
+          });
+          await recomputePlaceAggregates(client, pid, Date.now(), true);
+        }
+
+        globalForRepo._legacyOzanUidsConsolidated = true;
+      } catch (err) {
+        globalForRepo._legacyOzanConsolidationPromise = undefined;
+        throw err;
+      }
+    })();
+  }
+  await globalForRepo._legacyOzanConsolidationPromise;
+}
+
+async function recordAdminAuditLog(
+  client: Client,
+  params: {
+    adminUid: string;
+    adminName: string;
+    action: string;
+    targetType: 'place' | 'review';
+    targetId: string;
+    details?: Record<string, unknown>;
+    createdAt?: number;
+  }
+): Promise<void> {
+  await client.execute({
+    sql: `INSERT INTO admin_audit_logs (
+            id, admin_uid, admin_name, action, target_type, target_id, details_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      generateServerId(),
+      params.adminUid,
+      params.adminName.slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX),
+      params.action.slice(0, 80),
+      params.targetType,
+      params.targetId,
+      JSON.stringify(params.details || {}).slice(0, 4000),
+      params.createdAt ?? Date.now(),
+    ],
+  });
+}
+
+export interface BootstrapPayload {
+  places: PlaceDto[];
+  myWishlistPlaces: PlaceDto[];
+  myFavoritePlaceIds: string[];
+  myReviewedPlaceIds: string[];
+  myLikedReviewKeys: string[];
+  isAdmin: boolean;
+}
+
+export interface UserBootstrapState {
+  myWishlistPlaces: PlaceDto[];
+  myFavoritePlaceIds: string[];
+  myReviewedPlaceIds: string[];
+  myLikedReviewKeys: string[];
+  isAdmin: boolean;
+}
+
+export async function getPublicPlacesData(): Promise<PlaceDto[]> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+
+  const res = await client.execute({
+    sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
+          FROM places p
+          LEFT JOIN (
+            SELECT place_id, COUNT(*) AS cnt
+            FROM place_favorites
+            GROUP BY place_id
+          ) fc ON fc.place_id = p.id
+          ORDER BY p.created_at DESC, p.updated_at DESC`,
+    args: [],
+  });
+
+  return res.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true }));
+}
+
+export async function getUserBootstrapState(
+  userId: string,
+  isAdmin = false
+): Promise<UserBootstrapState> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+
+  const [wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT w.*, sp.cover_image AS shared_cover_image
+            FROM user_wishlist w
+            LEFT JOIN places sp ON sp.id = w.place_id
+            WHERE w.user_id = ?
+            ORDER BY w.created_at DESC, w.updated_at DESC`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
+      args: [userId],
+    }),
+  ]);
+
+  const sharedPlaceCoverMap = new Map<string, string>();
+  for (const row of wishlistRes.rows) {
+    const rawSharedCover = String(row.shared_cover_image || '');
+    if (rawSharedCover) sharedPlaceCoverMap.set(String(row.place_id), rawSharedCover);
+  }
+
+  return {
+    myWishlistPlaces: wishlistRes.rows.map((row) =>
+      rowToWishlistPlace(row, { externalizeImages: true, sharedPlaceCoverMap })
+    ),
+    myFavoritePlaceIds: favRes.rows.map((r) => String(r.place_id)),
+    myReviewedPlaceIds: reviewedRes.rows.map((r) => String(r.place_id)),
+    myLikedReviewKeys: likesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+    isAdmin: Boolean(isAdmin),
+  };
+}
+
+export async function getBootstrapData(
+  userId?: string | null,
+  isAdmin = false
+): Promise<BootstrapPayload> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+
+  const placesQuery = client.execute({
+    sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
+          FROM places p
+          LEFT JOIN (
+            SELECT place_id, COUNT(*) AS cnt
+            FROM place_favorites
+            GROUP BY place_id
+          ) fc ON fc.place_id = p.id
+          ORDER BY p.created_at DESC, p.updated_at DESC`,
+    args: [],
+  });
+
+  if (!userId) {
+    const res = await placesQuery;
+    return {
+      places: res.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true })),
+      myWishlistPlaces: [],
+      myFavoritePlaceIds: [],
+      myReviewedPlaceIds: [],
+      myLikedReviewKeys: [],
+      isAdmin: false,
+    };
+  }
+
+  const [placesRes, wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
+    placesQuery,
+    client.execute({
+      sql: `SELECT * FROM user_wishlist WHERE user_id = ? ORDER BY created_at DESC, updated_at DESC`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
+      args: [userId],
+    }),
+    client.execute({
+      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
+      args: [userId],
+    }),
+  ]);
+
+  const sharedPlaceCoverMap = new Map<string, string>();
+  for (const row of placesRes.rows) {
+    const rawCover = String(row.cover_image || '');
+    if (rawCover) sharedPlaceCoverMap.set(String(row.id), rawCover);
+  }
+
+  return {
+    places: placesRes.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true })),
+    myWishlistPlaces: wishlistRes.rows.map((row) =>
+      rowToWishlistPlace(row, { externalizeImages: true, sharedPlaceCoverMap })
+    ),
+    myFavoritePlaceIds: favRes.rows.map((r) => String(r.place_id)),
+    myReviewedPlaceIds: reviewedRes.rows.map((r) => String(r.place_id)),
+    myLikedReviewKeys: likesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+    isAdmin: Boolean(isAdmin),
+  };
+}
+
+export async function getPlaceReviews(placeIdRaw: string): Promise<ReviewDto[]> {
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+  const client = await ensureTursoSchema();
+  const res = await client.execute({
+    sql: `SELECT * FROM reviews WHERE place_id = ? ORDER BY created_at DESC`,
+    args: [placeId],
+  });
+  return res.rows.map((row) => rowToReview(row, { externalizeImages: true }));
+}
+
+export interface CreatePlacePayload {
+  name?: unknown;
+  category?: unknown;
+  visitStatus?: unknown;
+  cuisineType?: unknown;
+  cuisineTypes?: unknown;
+  locationArea?: unknown;
+  lat?: unknown;
+  lng?: unknown;
+  mapsUrl?: unknown;
+  promoUrl?: unknown;
+  extraInfo?: unknown;
+  initialRating?: unknown;
+  initialPriceRating?: unknown;
+  initialComment?: unknown;
+  photos?: unknown;
+  receiptImage?: unknown;
+  receiptNote?: unknown;
+  initialSocialUrl?: unknown;
+  initialSocialUrls?: unknown;
+  isFavorite?: unknown;
+}
+
+export async function createPlace(
+  userId: string,
+  authorName: string,
+  input: CreatePlacePayload
+): Promise<{ placeId: string; place: PlaceDto }> {
+  const client = await ensureTursoSchema();
+  const placeId = generateServerId();
+  const now = Date.now();
+  const visitStatus: 'visited' | 'wishlist' =
+    input.visitStatus === 'wishlist' ? 'wishlist' : 'visited';
+
+  const cleanName = normalizeName(input.name);
+  const cleanCategory = normalizeCategory(input.category);
+  const { cuisineTypes, cuisineType } = normalizeCuisineTags(input.cuisineTypes, input.cuisineType);
+  const cleanArea =
+    typeof input.locationArea === 'string'
+      ? input.locationArea.trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+      : '';
+  const cleanLat = normalizeCoord(input.lat, -90, 90);
+  const cleanLng = normalizeCoord(input.lng, -180, 180);
+  const cleanMapsUrl = normalizeSafeUrl(input.mapsUrl, SERVER_LIMITS.MAPS_URL_MAX);
+  const mapsUrlOwnerId = cleanMapsUrl ? userId : '';
+  const cleanPromoUrl = normalizeSafeUrl(input.promoUrl, SERVER_LIMITS.PROMO_URL_MAX);
+  const promoUrlOwnerId = cleanPromoUrl ? userId : '';
+  const promoLinks: PromoLinkDto[] = cleanPromoUrl
+    ? [
+        {
+          id: generateServerId(),
+          url: cleanPromoUrl,
+          ownerId: userId,
+          authorName,
+          createdAt: now,
+        },
+      ]
+    : [];
+  const promoLinksJson = JSON.stringify(promoLinks);
+  const cleanExtraInfo =
+    typeof input.extraInfo === 'string'
+      ? input.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+      : '';
+  const cleanPhotos = normalizePhotoList(input.photos);
+  const coverImage = cleanPhotos[0] || '';
+  const coverImageOwnerId = coverImage ? userId : '';
+  const cleanCommentRaw =
+    typeof input.initialComment === 'string'
+      ? input.initialComment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
+      : '';
+
+  if (visitStatus === 'wishlist') {
+    const hasInstagram = promoLinks.some((item) => isInstagramUrl(item.url)) ? 1 : 0;
+    await client.batch(
+      [
+        {
+          sql: `INSERT INTO places (
+                  id, owner_id, author_name, name, category, visit_status,
+                  cuisine_type, cuisine_types_json, location_area, lat, lng,
+                  maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                  extra_info, cover_image, cover_image_owner_id, latest_comment,
+                  avg_rating, review_count, rating_sum, avg_price_rating,
+                  price_rating_count, price_rating_sum, visitor_count,
+                  has_receipt, has_instagram, like_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'wishlist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+          args: [
+            placeId,
+            userId,
+            authorName,
+            cleanName,
+            cleanCategory,
+            cuisineType,
+            JSON.stringify(cuisineTypes),
+            cleanArea,
+            cleanLat,
+            cleanLng,
+            cleanMapsUrl,
+            mapsUrlOwnerId,
+            cleanPromoUrl,
+            promoUrlOwnerId,
+            promoLinksJson,
+            cleanExtraInfo,
+            coverImage,
+            coverImageOwnerId,
+            cleanCommentRaw,
+            hasInstagram,
+            now,
+            now,
+          ],
+        },
+        {
+          sql: `INSERT INTO user_wishlist (
+                  user_id, place_id, owner_id, author_name, name, category,
+                  cuisine_type, cuisine_types_json, location_area, lat, lng,
+                  maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                  extra_info, cover_image, cover_image_owner_id, latest_comment,
+                  has_instagram, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            userId,
+            placeId,
+            userId,
+            authorName,
+            cleanName,
+            cleanCategory,
+            cuisineType,
+            JSON.stringify(cuisineTypes),
+            cleanArea,
+            cleanLat,
+            cleanLng,
+            cleanMapsUrl,
+            mapsUrlOwnerId,
+            cleanPromoUrl,
+            promoUrlOwnerId,
+            promoLinksJson,
+            cleanExtraInfo,
+            coverImage,
+            coverImageOwnerId,
+            cleanCommentRaw,
+            hasInstagram,
+            now,
+            now,
+          ],
+        },
+      ],
+      'write'
+    );
+
+    const place: PlaceDto = {
+      id: placeId,
+      ownerId: userId,
+      authorName,
+      name: cleanName,
+      category: cleanCategory,
+      visitStatus: 'wishlist',
+      cuisineType,
+      cuisineTypes,
+      locationArea: cleanArea,
+      lat: cleanLat,
+      lng: cleanLng,
+      mapsUrl: cleanMapsUrl,
+      mapsUrlOwnerId,
+      promoUrl: cleanPromoUrl,
+      promoUrlOwnerId,
+      promoLinks,
+      extraInfo: cleanExtraInfo,
+      coverImage,
+      coverImageOwnerId,
+      latestComment: cleanCommentRaw,
+      avgRating: 0,
+      reviewCount: 0,
+      ratingSum: 0,
+      avgPriceRating: 0,
+      priceRatingCount: 0,
+      priceRatingSum: 0,
+      visitorCount: 0,
+      hiddenByCount: 0,
+      hasReceipt: false,
+      hasInstagramLink: Boolean(hasInstagram),
+      likeCount: 0,
+      favoriteCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    return { placeId, place: externalizePlaceDto(place) };
+  }
+
+  const reviewId = generateServerId();
+  const rating = normalizeRating(input.initialRating, 5);
+  const priceRating = normalizeOptionalRating(input.initialPriceRating);
+  const finalComment =
+    cleanCommentRaw.length >= SERVER_LIMITS.COMMENT_MIN ? cleanCommentRaw : 'Ziyaret notu';
+  const cleanReceiptImage = normalizeImageDataUrl(input.receiptImage);
+  const cleanReceiptNote =
+    typeof input.receiptNote === 'string'
+      ? input.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
+      : '';
+  const initialSocialUrlsRaw = parseReviewSocialUrlsInput(
+    input.initialSocialUrls,
+    input.initialSocialUrl
+  );
+  const cardPromoKey = cleanPromoUrl ? normalizeLinkDedupeKey(cleanPromoUrl) : '';
+  const cleanInitialSocialUrls = initialSocialUrlsRaw.filter(
+    (u) => !cardPromoKey || normalizeLinkDedupeKey(u) !== cardPromoKey
+  );
+  const cleanInitialSocialUrl = cleanInitialSocialUrls[0] || '';
+  const commentUrls = extractAllUrlsFromText(finalComment);
+  const hasReceipt = Boolean(cleanReceiptImage || cleanReceiptNote) ? 1 : 0;
+  const hasInstagram =
+    promoLinks.some((item) => isInstagramUrl(item.url)) ||
+    cleanInitialSocialUrls.some((u) => isInstagramUrl(u)) ||
+    commentUrls.some((u) => isInstagramUrl(u))
+      ? 1
+      : 0;
+  const wantFavorite = input.isFavorite === true;
+
+  const statements = [
+    {
+      sql: `INSERT INTO places (
+              id, owner_id, author_name, name, category, visit_status,
+              cuisine_type, cuisine_types_json, location_area, lat, lng,
+              maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+              extra_info, cover_image, cover_image_owner_id, latest_comment,
+              avg_rating, review_count, rating_sum, avg_price_rating,
+              price_rating_count, price_rating_sum, visitor_count,
+              has_receipt, has_instagram, like_count, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
+      args: [
+        placeId,
+        userId,
+        authorName,
+        cleanName,
+        cleanCategory,
+        cuisineType,
+        JSON.stringify(cuisineTypes),
+        cleanArea,
+        cleanLat,
+        cleanLng,
+        cleanMapsUrl,
+        mapsUrlOwnerId,
+        cleanPromoUrl,
+        promoUrlOwnerId,
+        promoLinksJson,
+        cleanExtraInfo,
+        coverImage,
+        coverImageOwnerId,
+        finalComment,
+        rating,
+        rating,
+        priceRating ?? 0,
+        priceRating ? 1 : 0,
+        priceRating ?? 0,
+        hasReceipt,
+        hasInstagram,
+        now,
+        now,
+      ],
+    },
+    {
+      sql: `INSERT INTO reviews (
+              id, place_id, owner_id, author_name, rating, price_rating,
+              comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      args: [
+        reviewId,
+        placeId,
+        userId,
+        authorName,
+        rating,
+        priceRating ?? null,
+        finalComment,
+        JSON.stringify(cleanPhotos),
+        cleanReceiptImage,
+        cleanReceiptNote,
+        cleanInitialSocialUrl,
+        JSON.stringify(cleanInitialSocialUrls),
+        now,
+        now,
+      ],
+    },
+  ];
+
+  if (wantFavorite) {
+    statements.push({
+      sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at) VALUES (?, ?, ?)`,
+      args: [placeId, userId, now],
+    });
+  }
+
+  await client.batch(statements, 'write');
+
+  const place: PlaceDto = {
+    id: placeId,
+    ownerId: userId,
+    authorName,
+    name: cleanName,
+    category: cleanCategory,
+    visitStatus: 'visited',
+    cuisineType,
+    cuisineTypes,
+    locationArea: cleanArea,
+    lat: cleanLat,
+    lng: cleanLng,
+    mapsUrl: cleanMapsUrl,
+    mapsUrlOwnerId,
+    promoUrl: cleanPromoUrl,
+    promoUrlOwnerId,
+    promoLinks,
+    extraInfo: cleanExtraInfo,
+    coverImage,
+    coverImageOwnerId,
+    latestComment: finalComment,
+    avgRating: rating,
+    reviewCount: 1,
+    ratingSum: rating,
+    avgPriceRating: priceRating ?? 0,
+    priceRatingCount: priceRating ? 1 : 0,
+    priceRatingSum: priceRating ?? 0,
+    visitorCount: 1,
+    hiddenByCount: 0,
+    hasReceipt: Boolean(hasReceipt),
+    hasInstagramLink: Boolean(hasInstagram),
+    likeCount: 0,
+    favoriteCount: wantFavorite ? 1 : 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return { placeId, place: externalizePlaceDto(place) };
+}
+
+async function mergePlacesAsAdmin(
+  client: Client,
+  adminUid: string,
+  adminName: string,
+  sourcePlaceId: string,
+  targetPlaceId: string,
+  now = Date.now()
+): Promise<{ targetPlace: PlaceDto | null; sourcePlaceId: string }> {
+  if (sourcePlaceId === targetPlaceId) {
+    throw new HttpError(400, 'Aynı mekân kendisiyle birleştirilemez.');
+  }
+
+  const [sourceRes, targetRes] = await Promise.all([
+    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [sourcePlaceId] }),
+    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [targetPlaceId] }),
+  ]);
+
+  const sourceRow = sourceRes.rows[0];
+  const targetRow = targetRes.rows[0];
+  if (!sourceRow) {
+    throw new HttpError(404, 'Birleştirilecek kaynak mekân bulunamadı.');
+  }
+  if (!targetRow) {
+    throw new HttpError(404, 'Hedef mekân bulunamadı.');
+  }
+
+  const [sourceReviewsRes, targetReviewsRes, sourceWishRes] = await Promise.all([
+    client.execute({ sql: `SELECT * FROM reviews WHERE place_id = ?`, args: [sourcePlaceId] }),
+    client.execute({ sql: `SELECT id, owner_id FROM reviews WHERE place_id = ?`, args: [targetPlaceId] }),
+    client.execute({ sql: `SELECT user_id FROM user_wishlist WHERE place_id = ?`, args: [sourcePlaceId] }),
+  ]);
+
+  const targetOwnerId = String(targetRow.owner_id || '');
+  const sourceOwnerId = String(sourceRow.owner_id || '');
+  const targetAuthorName = String(targetRow.author_name || 'Kullanıcı');
+  const sourceAuthorName = String(sourceRow.author_name || 'Kullanıcı');
+
+  const targetCuisineRaw = parseJsonStringArray(targetRow.cuisine_types_json);
+  const sourceCuisineRaw = parseJsonStringArray(sourceRow.cuisine_types_json);
+  const { cuisineTypes: mergedCuisines, cuisineType: mergedCuisineSummary } = normalizeCuisineTags(
+    [
+      ...normalizeCuisineTags(targetCuisineRaw, targetRow.cuisine_type).cuisineTypes,
+      ...normalizeCuisineTags(sourceCuisineRaw, sourceRow.cuisine_type).cuisineTypes,
+    ],
+    undefined
+  );
+
+  const targetLinks = normalizePromoLinks(
+    targetRow.promo_links_json,
+    targetRow.promo_url,
+    targetRow.promo_url_owner_id,
+    targetOwnerId,
+    targetAuthorName,
+    Number(targetRow.created_at || now)
+  );
+  const sourceLinks = normalizePromoLinks(
+    sourceRow.promo_links_json,
+    sourceRow.promo_url,
+    sourceRow.promo_url_owner_id,
+    sourceOwnerId,
+    sourceAuthorName,
+    Number(sourceRow.created_at || now)
+  );
+
+  const mergedLinks: PromoLinkDto[] = [];
+  const seenLinkKeys = new Set<string>();
+  const seenLinkIds = new Set<string>();
+  for (const item of [...targetLinks, ...sourceLinks]) {
+    const key = normalizePromoUrlKey(item.url);
+    if (!key || seenLinkKeys.has(key)) continue;
+    seenLinkKeys.add(key);
+    let nextId = item.id;
+    while (seenLinkIds.has(nextId)) {
+      nextId = generateServerId();
+    }
+    seenLinkIds.add(nextId);
+    mergedLinks.push({ ...item, id: nextId });
+    if (mergedLinks.length >= SERVER_LIMITS.MAX_PROMO_LINKS) break;
+  }
+
+  const nextPrimaryPromoUrl = mergedLinks[0]?.url || '';
+  const nextPrimaryPromoOwnerId = mergedLinks[0]?.ownerId || '';
+  const nextPromoLinksJson = JSON.stringify(mergedLinks);
+
+  const targetArea = String(targetRow.location_area || '').trim();
+  const sourceArea = String(sourceRow.location_area || '').trim();
+  const nextArea = targetArea || sourceArea;
+
+  const targetLat = typeof targetRow.lat === 'number' && Number.isFinite(targetRow.lat) ? targetRow.lat : null;
+  const targetLng = typeof targetRow.lng === 'number' && Number.isFinite(targetRow.lng) ? targetRow.lng : null;
+  const sourceLat = typeof sourceRow.lat === 'number' && Number.isFinite(sourceRow.lat) ? sourceRow.lat : null;
+  const sourceLng = typeof sourceRow.lng === 'number' && Number.isFinite(sourceRow.lng) ? sourceRow.lng : null;
+  const nextLat = targetLat !== null && targetLng !== null ? targetLat : sourceLat;
+  const nextLng = targetLat !== null && targetLng !== null ? targetLng : sourceLng;
+
+  const targetMapsUrl = String(targetRow.maps_url || '').trim();
+  const sourceMapsUrl = String(sourceRow.maps_url || '').trim();
+  const nextMapsUrl = targetMapsUrl || sourceMapsUrl;
+  const nextMapsUrlOwnerId = targetMapsUrl
+    ? String(targetRow.maps_url_owner_id || targetOwnerId || '')
+    : sourceMapsUrl
+      ? String(sourceRow.maps_url_owner_id || sourceOwnerId || '')
+      : '';
+
+  const targetCover = String(targetRow.cover_image || '').trim();
+  const sourceCover = String(sourceRow.cover_image || '').trim();
+  const nextCover = targetCover || sourceCover;
+  const nextCoverOwnerId = targetCover
+    ? String(targetRow.cover_image_owner_id || targetOwnerId || '')
+    : sourceCover
+      ? String(sourceRow.cover_image_owner_id || sourceOwnerId || '')
+      : '';
+
+  const targetExtraInfo = String(targetRow.extra_info || '').trim();
+  const sourceExtraInfo = String(sourceRow.extra_info || '').trim();
+  const nextExtraInfo = targetExtraInfo || sourceExtraInfo;
+
+  const reviewedUserIdsAfterMerge = new Set<string>();
+  for (const r of targetReviewsRes.rows) {
+    if (r.owner_id) reviewedUserIdsAfterMerge.add(String(r.owner_id));
+  }
+  for (const r of sourceReviewsRes.rows) {
+    if (r.owner_id) reviewedUserIdsAfterMerge.add(String(r.owner_id));
+  }
+
+  const statements = [
+    {
+      sql: `UPDATE reviews SET place_id = ? WHERE place_id = ?`,
+      args: [targetPlaceId, sourcePlaceId],
+    },
+    {
+      sql: `UPDATE review_likes SET place_id = ? WHERE place_id = ?`,
+      args: [targetPlaceId, sourcePlaceId],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
+            SELECT ?, user_id, created_at FROM place_favorites WHERE place_id = ?`,
+      args: [targetPlaceId, sourcePlaceId],
+    },
+    {
+      sql: `DELETE FROM place_favorites WHERE place_id = ?`,
+      args: [sourcePlaceId],
+    },
+    {
+      sql: `DELETE FROM user_wishlist
+            WHERE place_id = ?
+              AND user_id IN (SELECT user_id FROM user_wishlist WHERE place_id = ?)`,
+      args: [sourcePlaceId, targetPlaceId],
+    },
+    {
+      sql: `UPDATE user_wishlist SET place_id = ? WHERE place_id = ?`,
+      args: [targetPlaceId, sourcePlaceId],
+    },
+    {
+      sql: `UPDATE places
+            SET cuisine_type = ?,
+                cuisine_types_json = ?,
+                location_area = ?,
+                lat = ?,
+                lng = ?,
+                maps_url = ?,
+                maps_url_owner_id = ?,
+                promo_url = ?,
+                promo_url_owner_id = ?,
+                promo_links_json = ?,
+                extra_info = ?,
+                cover_image = ?,
+                cover_image_owner_id = ?,
+                updated_at = ?
+            WHERE id = ?`,
+      args: [
+        mergedCuisineSummary,
+        JSON.stringify(mergedCuisines),
+        nextArea,
+        nextLat,
+        nextLng,
+        nextMapsUrl,
+        nextMapsUrlOwnerId,
+        nextPrimaryPromoUrl,
+        nextPrimaryPromoOwnerId,
+        nextPromoLinksJson,
+        nextExtraInfo,
+        nextCover,
+        nextCoverOwnerId,
+        now,
+        targetPlaceId,
+      ],
+    },
+    {
+      sql: `UPDATE user_wishlist
+            SET cuisine_type = ?,
+                cuisine_types_json = ?,
+                location_area = ?,
+                lat = ?,
+                lng = ?,
+                maps_url = ?,
+                maps_url_owner_id = ?,
+                promo_url = ?,
+                promo_url_owner_id = ?,
+                promo_links_json = ?,
+                extra_info = ?,
+                cover_image = ?,
+                cover_image_owner_id = ?,
+                updated_at = ?
+            WHERE place_id = ?`,
+      args: [
+        mergedCuisineSummary,
+        JSON.stringify(mergedCuisines),
+        nextArea,
+        nextLat,
+        nextLng,
+        nextMapsUrl,
+        nextMapsUrlOwnerId,
+        nextPrimaryPromoUrl,
+        nextPrimaryPromoOwnerId,
+        nextPromoLinksJson,
+        nextExtraInfo,
+        nextCover,
+        nextCoverOwnerId,
+        now,
+        targetPlaceId,
+      ],
+    },
+    {
+      sql: `DELETE FROM places WHERE id = ?`,
+      args: [sourcePlaceId],
+    },
+  ];
+
+  for (const wishUser of sourceWishRes.rows) {
+    const uid = String(wishUser.user_id || '');
+    if (uid && reviewedUserIdsAfterMerge.has(uid)) {
+      statements.push({
+        sql: `DELETE FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+        args: [uid, targetPlaceId],
+      });
+    }
+  }
+
+  await client.batch(statements, 'write');
+
+  const targetPlace = await recomputePlaceAggregates(client, targetPlaceId, now);
+  await recordAdminAuditLog(client, {
+    adminUid,
+    adminName,
+    action: 'admin_merge_places',
+    targetType: 'place',
+    targetId: targetPlaceId,
+    details: {
+      sourcePlaceId,
+      sourceName: String(sourceRow.name || ''),
+      targetPlaceId,
+      targetName: String(targetRow.name || ''),
+      movedReviewsCount: sourceReviewsRes.rows.length,
+    },
+    createdAt: now,
+  });
+
+  return { targetPlace, sourcePlaceId };
+}
+
+export async function updatePlace(
+  userId: string,
+  payload: Record<string, unknown>,
+  authorName = 'Kullanıcı',
+  isAdmin = false
+): Promise<Record<string, unknown> | void> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const placeId = assertValidDocId(payload.placeId, 'mekân');
+  const mode = typeof payload.mode === 'string' ? payload.mode : '';
+  const isWishlist = payload.isWishlist === true;
+  const now = Date.now();
+
+  if (mode === 'merge') {
+    if (!isAdmin) {
+      throw new HttpError(403, 'Çift kayıtları birleştirme işlemi yalnızca admin tarafından yapılabilir.');
+    }
+    const targetPlaceId = assertValidDocId(payload.targetPlaceId, 'hedef mekân');
+    return mergePlacesAsAdmin(client, userId, authorName, placeId, targetPlaceId, now);
+  }
+
+  const [placeRes, wishRes] = await Promise.all([
+    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [placeId] }),
+    client.execute({
+      sql: `SELECT * FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+      args: [userId, placeId],
+    }),
+  ]);
+  const placeRow = placeRes.rows[0];
+  const wishRow = wishRes.rows[0];
+
+  if (!placeRow && !wishRow) {
+    throw new HttpError(404, 'Mekân kaydı bulunamadı.');
+  }
+
+  const canWriteShared = Boolean(placeRow);
+  const sourcePlaceRow = placeRow ?? wishRow;
+  const placeOwnerId = String(sourcePlaceRow?.owner_id || wishRow?.user_id || '');
+  const placeAuthorName = String(sourcePlaceRow?.author_name || 'Kullanıcı');
+
+  if (mode === 'coverImage') {
+    if (typeof payload.coverImage !== 'string') {
+      throw new HttpError(400, 'Geçersiz fotoğraf verisi.');
+    }
+
+    const rawCover = payload.coverImage.trim();
+    const cleanCoverImage = rawCover
+      ? await resolveIncomingImageFromDb(rawCover, client)
+      : '';
+    if (rawCover && !cleanCoverImage) {
+      throw new HttpError(400, 'Fotoğraf formatı geçersiz veya boyutu çok büyük.');
+    }
+
+    const revPhotosRes = await client.execute({
+      sql: `SELECT owner_id, photos_json FROM reviews WHERE place_id = ?`,
+      args: [placeId],
+    });
+    const firstReviewWithPhoto = revPhotosRes.rows.find(
+      (r) => normalizePhotoList(parseJsonStringArray(r.photos_json)).length > 0
+    );
+    const hasReviewPhoto = Boolean(firstReviewWithPhoto);
+
+    const existingCover = String(placeRow?.cover_image ?? wishRow?.cover_image ?? '').trim();
+    const hasExistingPhoto = Boolean(existingCover) || hasReviewPhoto;
+    const existingCoverOwnerId = existingCover
+      ? String(
+          placeRow?.cover_image_owner_id ||
+            wishRow?.cover_image_owner_id ||
+            placeRow?.owner_id ||
+            wishRow?.owner_id ||
+            ''
+        )
+      : firstReviewWithPhoto
+        ? String(firstReviewWithPhoto.owner_id || '')
+        : '';
+
+    if (!hasExistingPhoto) {
+      if (!cleanCoverImage) {
+        throw new HttpError(400, 'Lütfen eklemek için bir fotoğraf seçin.');
+      }
+    } else if (!isAdmin && (!existingCover || existingCoverOwnerId !== userId)) {
+      throw new HttpError(
+        403,
+        'Başkası tarafından eklenmiş fotoğrafı silemez veya güncelleyemezsiniz.'
+      );
+    }
+
+    const isAdminOverride = isAdmin && hasExistingPhoto && existingCoverOwnerId !== userId;
+    const nextCoverOwnerId = cleanCoverImage
+      ? isAdminOverride
+        ? existingCoverOwnerId || placeOwnerId || userId
+        : userId
+      : '';
+    const statements = [];
+    if (placeRow) {
+      statements.push({
+        sql: `UPDATE places SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE id = ?`,
+        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+      });
+    }
+    if (!hasExistingPhoto) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ? AND cover_image = ''`,
+        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+      });
+    } else if (isAdmin && placeRow) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ?`,
+        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+      });
+    } else if (wishRow) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
+        args: [cleanCoverImage, nextCoverOwnerId, now, userId, placeId],
+      });
+    }
+    if (statements.length > 0) await client.batch(statements, 'write');
+    if (isAdminOverride) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: cleanCoverImage ? 'admin_update_cover_image' : 'admin_delete_cover_image',
+        targetType: 'place',
+        targetId: placeId,
+        details: { originalOwnerId: existingCoverOwnerId },
+        createdAt: now,
+      });
+    }
+    return {
+      coverImage: placeRow
+        ? externalizeImageUrl('place', placeId, cleanCoverImage)
+        : cleanCoverImage,
+      coverImageOwnerId: nextCoverOwnerId,
+    };
+  }
+
+  if (mode === 'mapsUrl') {
+    const rawMapsInput = typeof payload.mapsUrl === 'string' ? payload.mapsUrl.trim() : '';
+    const cleanMapsUrl = normalizeSafeUrl(rawMapsInput, SERVER_LIMITS.MAPS_URL_MAX);
+    if (rawMapsInput && !cleanMapsUrl) {
+      throw new HttpError(400, 'Geçerli bir Google Haritalar bağlantısı girin.');
+    }
+
+    const existingMapsUrl = String(placeRow?.maps_url ?? wishRow?.maps_url ?? '').trim();
+    const existingMapsOwnerId = existingMapsUrl
+      ? String(
+          placeRow?.maps_url_owner_id ||
+            wishRow?.maps_url_owner_id ||
+            placeRow?.owner_id ||
+            wishRow?.owner_id ||
+            ''
+        )
+      : '';
+
+    if (!existingMapsUrl) {
+      if (!cleanMapsUrl) {
+        throw new HttpError(400, 'Lütfen eklemek için geçerli bir Google Haritalar linki girin.');
+      }
+    } else if (!isAdmin && existingMapsOwnerId !== userId) {
+      throw new HttpError(
+        403,
+        'Başkası tarafından eklenmiş Google Haritalar linkini güncelleyemez veya silemezsiniz.'
+      );
+    }
+
+    const isAdminOverride = isAdmin && Boolean(existingMapsUrl) && existingMapsOwnerId !== userId;
+    const nextMapsOwnerId = cleanMapsUrl
+      ? isAdminOverride
+        ? existingMapsOwnerId || placeOwnerId || userId
+        : userId
+      : '';
+    const statements = [];
+    if (canWriteShared) {
+      statements.push({
+        sql: `UPDATE places SET maps_url = ?, maps_url_owner_id = ?, updated_at = ? WHERE id = ?`,
+        args: [cleanMapsUrl, nextMapsOwnerId, now, placeId],
+      });
+    }
+    if (!existingMapsUrl) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET maps_url = ?, maps_url_owner_id = ?, updated_at = ? WHERE place_id = ? AND maps_url = ''`,
+        args: [cleanMapsUrl, nextMapsOwnerId, now, placeId],
+      });
+    } else if (isAdmin && canWriteShared) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET maps_url = ?, maps_url_owner_id = ?, updated_at = ? WHERE place_id = ?`,
+        args: [cleanMapsUrl, nextMapsOwnerId, now, placeId],
+      });
+    } else if (wishRow || isWishlist) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET maps_url = ?, maps_url_owner_id = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
+        args: [cleanMapsUrl, nextMapsOwnerId, now, userId, placeId],
+      });
+    }
+    if (statements.length > 0) await client.batch(statements, 'write');
+    if (isAdminOverride) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: cleanMapsUrl ? 'admin_update_maps_url' : 'admin_delete_maps_url',
+        targetType: 'place',
+        targetId: placeId,
+        details: { originalOwnerId: existingMapsOwnerId },
+        createdAt: now,
+      });
+    }
+    return;
+  }
+
+  if (mode === 'promoUrl') {
+    const rawPromoInput = typeof payload.promoUrl === 'string' ? payload.promoUrl.trim() : '';
+    const cleanPromoUrl = normalizeSafeUrl(rawPromoInput, SERVER_LIMITS.PROMO_URL_MAX);
+    if (rawPromoInput && !cleanPromoUrl) {
+      throw new HttpError(400, 'Geçerli bir sosyal medya veya web bağlantısı girin.');
+    }
+
+    const linkId = typeof payload.linkId === 'string' ? payload.linkId.trim() : '';
+    const action =
+      payload.action === 'add' || payload.action === 'update' || payload.action === 'delete'
+        ? payload.action
+        : '';
+
+    const sourceRow = placeRow ?? wishRow;
+    const existingLinks = normalizePromoLinks(
+      sourceRow?.promo_links_json,
+      sourceRow?.promo_url,
+      sourceRow?.promo_url_owner_id,
+      placeOwnerId,
+      placeAuthorName,
+      Number(sourceRow?.created_at || now)
+    );
+
+    const reviewsRes = await client.execute({
+      sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
+      args: [placeId],
+    });
+    const reviewList = reviewsRes.rows.map((row) => rowToReview(row));
+
+    const assertCardLinkNotInReviews = (candidateUrl: string) => {
+      const targetKey = normalizeLinkDedupeKey(candidateUrl);
+      if (!targetKey) return;
+      for (const rev of reviewList) {
+        const revLinks = [
+          ...(rev.socialUrls || []),
+          ...(rev.socialUrl ? [rev.socialUrl] : []),
+          ...extractAllUrlsFromText(rev.comment),
+        ];
+        if (revLinks.some((u) => normalizeLinkDedupeKey(u) === targetKey)) {
+          throw new HttpError(
+            400,
+            'Bu sosyal medya linki bu mekânın yorumlarında zaten paylaşılmış.'
+          );
+        }
+      }
+    };
+
+    const nextLinks = [...existingLinks];
+    let adminAuditAction = '';
+    let adminAuditOwnerId = '';
+
+    if (action === 'add' || (!linkId && !action && existingLinks.length === 0)) {
+      if (existingLinks.length > 0) {
+        throw new HttpError(
+          403,
+          'Bu kartta zaten bir sosyal medya linki var; ek sosyal medya linki eklenemez.'
+        );
+      }
+      if (!isAdmin && placeOwnerId !== userId) {
+        throw new HttpError(
+          403,
+          'Sosyal medya linki yalnızca kart sahibi tarafından kendi kartına eklenebilir.'
+        );
+      }
+      if (!cleanPromoUrl) {
+        throw new HttpError(400, 'Lütfen eklemek için geçerli bir sosyal medya linki girin.');
+      }
+      assertCardLinkNotInReviews(cleanPromoUrl);
+      const isAdminOverride = isAdmin && placeOwnerId !== userId;
+      nextLinks.push({
+        id: generateServerId(),
+        url: cleanPromoUrl,
+        ownerId: isAdminOverride ? placeOwnerId || userId : userId,
+        authorName: isAdminOverride ? placeAuthorName : authorName,
+        createdAt: now,
+      });
+      if (isAdminOverride) {
+        adminAuditAction = 'admin_add_promo_link';
+        adminAuditOwnerId = placeOwnerId;
+      }
+    } else {
+      const targetIdx = linkId
+        ? existingLinks.findIndex((item) => item.id === linkId)
+        : existingLinks.length > 0
+          ? 0
+          : -1;
+
+      if (targetIdx === -1) {
+        throw new HttpError(404, 'Güncellenecek sosyal medya linki bulunamadı.');
+      }
+
+      const targetLink = existingLinks[targetIdx];
+      const targetOwnerId = targetLink.ownerId || placeOwnerId;
+      if (!isAdmin && targetOwnerId !== userId) {
+        throw new HttpError(
+          403,
+          'Başkası tarafından eklenmiş sosyal medya linkini güncelleyemez veya silemezsiniz.'
+        );
+      }
+      const isAdminOverride = isAdmin && targetOwnerId !== userId;
+
+      if (action === 'delete' || !cleanPromoUrl) {
+        nextLinks.splice(targetIdx, 1);
+        if (isAdminOverride) {
+          adminAuditAction = 'admin_delete_promo_link';
+          adminAuditOwnerId = targetOwnerId;
+        }
+      } else {
+        const updatedKey = normalizePromoUrlKey(cleanPromoUrl);
+        if (
+          existingLinks.some(
+            (item, idx) => idx !== targetIdx && normalizePromoUrlKey(item.url) === updatedKey
+          )
+        ) {
+          throw new HttpError(400, 'Bu sosyal medya linki zaten eklenmiş.');
+        }
+        assertCardLinkNotInReviews(cleanPromoUrl);
+        nextLinks[targetIdx] = {
+          ...targetLink,
+          url: cleanPromoUrl,
+          ownerId: isAdminOverride ? targetOwnerId : userId,
+          authorName: isAdminOverride ? targetLink.authorName || placeAuthorName : authorName,
+        };
+        if (isAdminOverride) {
+          adminAuditAction = 'admin_update_promo_link';
+          adminAuditOwnerId = targetOwnerId;
+        }
+      }
+    }
+
+    const nextPrimaryUrl = nextLinks[0]?.url || '';
+    const nextPrimaryOwnerId = nextLinks[0]?.ownerId || '';
+    const nextLinksJson = JSON.stringify(nextLinks);
+    const nextHasInstagram = computePlaceHasInstagram(nextLinks, reviewList) ? 1 : 0;
+
+    const statements = [];
+    if (canWriteShared) {
+      statements.push({
+        sql: `UPDATE places SET promo_url = ?, promo_url_owner_id = ?, promo_links_json = ?, has_instagram = ?, updated_at = ? WHERE id = ?`,
+        args: [nextPrimaryUrl, nextPrimaryOwnerId, nextLinksJson, nextHasInstagram, now, placeId],
+      });
+      statements.push({
+        sql: `UPDATE user_wishlist SET promo_url = ?, promo_url_owner_id = ?, promo_links_json = ?, has_instagram = ?, updated_at = ? WHERE place_id = ?`,
+        args: [nextPrimaryUrl, nextPrimaryOwnerId, nextLinksJson, nextHasInstagram, now, placeId],
+      });
+    } else if (wishRow || isWishlist) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET promo_url = ?, promo_url_owner_id = ?, promo_links_json = ?, has_instagram = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
+        args: [nextPrimaryUrl, nextPrimaryOwnerId, nextLinksJson, nextHasInstagram, now, userId, placeId],
+      });
+    }
+    if (statements.length > 0) await client.batch(statements, 'write');
+    if (adminAuditAction) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: adminAuditAction,
+        targetType: 'place',
+        targetId: placeId,
+        details: { originalOwnerId: adminAuditOwnerId },
+        createdAt: now,
+      });
+    }
+    return {
+      promoUrl: nextPrimaryUrl,
+      promoUrlOwnerId: nextPrimaryOwnerId,
+      promoLinks: nextLinks,
+      hasInstagramLink: Boolean(nextHasInstagram),
+    };
+  }
+
+  if (mode === 'metadata') {
+    const hasCuisine = 'cuisineTypes' in payload || 'cuisineType' in payload;
+    const { cuisineTypes, cuisineType } = hasCuisine
+      ? normalizeCuisineTags(payload.cuisineTypes, payload.cuisineType)
+      : { cuisineTypes: [], cuisineType: '' };
+    const hasArea = 'locationArea' in payload && typeof payload.locationArea === 'string';
+    const cleanArea = hasArea
+      ? String(payload.locationArea).trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+      : '';
+    const hasCategory = typeof payload.category === 'string' && payload.category.trim().length > 0;
+    const cleanCategory = hasCategory ? normalizeCategory(payload.category) : undefined;
+    const hasLatLng = 'lat' in payload || 'lng' in payload;
+    const cleanLat = normalizeCoord(payload.lat, -90, 90);
+    const cleanLng = normalizeCoord(payload.lng, -180, 180);
+
+    const preserveUpdatedAt = payload.preserveUpdatedAt === true;
+
+    const buildMetaUpdate = (table: 'places' | 'user_wishlist') => {
+      const sets: string[] = preserveUpdatedAt ? [] : ['updated_at = ?'];
+      const args: Array<string | number | null> = preserveUpdatedAt ? [] : [now];
+      if (hasCuisine) {
+        sets.push('cuisine_type = ?', 'cuisine_types_json = ?');
+        args.push(cuisineType, JSON.stringify(cuisineTypes));
+      }
+      if (hasArea) {
+        sets.push('location_area = ?');
+        args.push(cleanArea);
+      }
+      if (cleanCategory !== undefined) {
+        sets.push('category = ?');
+        args.push(cleanCategory);
+      }
+      if (hasLatLng) {
+        sets.push('lat = ?', 'lng = ?');
+        args.push(cleanLat, cleanLng);
+      }
+      if (sets.length === 0) {
+        sets.push('updated_at = ?');
+        args.push(now);
+      }
+      if (table === 'places') {
+        args.push(placeId);
+        return { sql: `UPDATE places SET ${sets.join(', ')} WHERE id = ?`, args };
+      }
+      args.push(userId, placeId);
+      return {
+        sql: `UPDATE user_wishlist SET ${sets.join(', ')} WHERE user_id = ? AND place_id = ?`,
+        args,
+      };
+    };
+
+    const statements = [];
+    if (canWriteShared) statements.push(buildMetaUpdate('places'));
+    if (wishRow || isWishlist) statements.push(buildMetaUpdate('user_wishlist'));
+    if (statements.length > 0) await client.batch(statements, 'write');
+    return;
+  }
+
+  if (mode === 'adminFullEdit') {
+    if (!isAdmin) {
+      throw new HttpError(403, 'Bu işlem için yönetici yetkisi gerekiyor.');
+    }
+
+    const sourceRow = placeRow ?? wishRow;
+    const cleanName =
+      typeof payload.name === 'string' && payload.name.trim().length >= SERVER_LIMITS.NAME_MIN
+        ? normalizeName(payload.name)
+        : String(sourceRow?.name || '');
+    const cleanCategory =
+      typeof payload.category === 'string' && payload.category.trim()
+        ? normalizeCategory(payload.category)
+        : normalizeCategory(sourceRow?.category);
+    const hasCuisine = 'cuisineTypes' in payload || 'cuisineType' in payload;
+    const { cuisineTypes, cuisineType } = hasCuisine
+      ? normalizeCuisineTags(payload.cuisineTypes, payload.cuisineType)
+      : normalizeCuisineTags(parseJsonStringArray(sourceRow?.cuisine_types_json), sourceRow?.cuisine_type);
+    const cleanArea =
+      typeof payload.locationArea === 'string'
+        ? payload.locationArea.trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+        : String(sourceRow?.location_area || '');
+
+    const hasLatLng = 'lat' in payload || 'lng' in payload;
+    const cleanLat = hasLatLng
+      ? normalizeCoord(payload.lat, -90, 90)
+      : typeof sourceRow?.lat === 'number' && Number.isFinite(sourceRow.lat)
+        ? sourceRow.lat
+        : null;
+    const cleanLng = hasLatLng
+      ? normalizeCoord(payload.lng, -180, 180)
+      : typeof sourceRow?.lng === 'number' && Number.isFinite(sourceRow.lng)
+        ? sourceRow.lng
+        : null;
+
+    const hasMapsUrl = 'mapsUrl' in payload;
+    const rawMapsInput = typeof payload.mapsUrl === 'string' ? payload.mapsUrl.trim() : '';
+    const cleanMapsUrl = hasMapsUrl
+      ? normalizeSafeUrl(rawMapsInput, SERVER_LIMITS.MAPS_URL_MAX)
+      : String(sourceRow?.maps_url || '');
+    if (hasMapsUrl && rawMapsInput && !cleanMapsUrl) {
+      throw new HttpError(400, 'Geçerli bir Google Haritalar bağlantısı girin.');
+    }
+    const existingMapsOwner = String(sourceRow?.maps_url_owner_id || placeOwnerId || '');
+    const nextMapsOwnerId = cleanMapsUrl ? existingMapsOwner || userId : '';
+
+    const hasPromoUrl = 'promoUrl' in payload;
+    const rawPromoInput = typeof payload.promoUrl === 'string' ? payload.promoUrl.trim() : '';
+    const cleanPromoUrl = hasPromoUrl
+      ? normalizeSafeUrl(rawPromoInput, SERVER_LIMITS.PROMO_URL_MAX)
+      : undefined;
+    if (hasPromoUrl && rawPromoInput && !cleanPromoUrl) {
+      throw new HttpError(400, 'Geçerli bir sosyal medya veya web bağlantısı girin.');
+    }
+
+    const existingLinks = normalizePromoLinks(
+      sourceRow?.promo_links_json,
+      sourceRow?.promo_url,
+      sourceRow?.promo_url_owner_id,
+      placeOwnerId,
+      placeAuthorName,
+      Number(sourceRow?.created_at || now)
+    );
+    const reviewsRes = await client.execute({
+      sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
+      args: [placeId],
+    });
+    const reviewList = reviewsRes.rows.map((row) => rowToReview(row));
+
+    let nextLinks = [...existingLinks];
+    if (cleanPromoUrl !== undefined) {
+      if (!cleanPromoUrl) {
+        if (nextLinks.length > 0) nextLinks.shift();
+      } else {
+        const targetKey = normalizeLinkDedupeKey(cleanPromoUrl);
+        for (const rev of reviewList) {
+          const revLinks = [
+            ...(rev.socialUrls || []),
+            ...(rev.socialUrl ? [rev.socialUrl] : []),
+            ...extractAllUrlsFromText(rev.comment),
+          ];
+          if (revLinks.some((u) => normalizeLinkDedupeKey(u) === targetKey)) {
+            throw new HttpError(
+              400,
+              'Bu sosyal medya linki bu mekânın yorumlarında zaten paylaşılmış.'
+            );
+          }
+        }
+        if (nextLinks.length > 0) {
+          nextLinks = nextLinks.filter(
+            (item, idx) => idx === 0 || normalizePromoUrlKey(item.url) !== targetKey
+          );
+          nextLinks[0] = {
+            ...nextLinks[0],
+            url: cleanPromoUrl,
+            ownerId: nextLinks[0].ownerId || placeOwnerId || userId,
+            authorName: nextLinks[0].authorName || placeAuthorName,
+          };
+        } else {
+          nextLinks = [
+            {
+              id: generateServerId(),
+              url: cleanPromoUrl,
+              ownerId: placeOwnerId || userId,
+              authorName: placeAuthorName,
+              createdAt: now,
+            },
+          ];
+        }
+      }
+    }
+
+    const nextPrimaryPromoUrl = nextLinks[0]?.url || '';
+    const nextPrimaryPromoOwnerId = nextLinks[0]?.ownerId || '';
+    const nextLinksJson = JSON.stringify(nextLinks);
+    const nextHasInstagram = computePlaceHasInstagram(nextLinks, reviewList) ? 1 : 0;
+
+    const cleanExtraInfo =
+      'extraInfo' in payload && typeof payload.extraInfo === 'string'
+        ? payload.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+        : String(sourceRow?.extra_info || '');
+
+    const statements = [];
+    if (canWriteShared) {
+      statements.push({
+        sql: `UPDATE places
+              SET name = ?,
+                  category = ?,
+                  cuisine_type = ?,
+                  cuisine_types_json = ?,
+                  location_area = ?,
+                  lat = ?,
+                  lng = ?,
+                  maps_url = ?,
+                  maps_url_owner_id = ?,
+                  promo_url = ?,
+                  promo_url_owner_id = ?,
+                  promo_links_json = ?,
+                  has_instagram = ?,
+                  extra_info = ?,
+                  updated_at = ?
+              WHERE id = ?`,
+        args: [
+          cleanName,
+          cleanCategory,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          nextMapsOwnerId,
+          nextPrimaryPromoUrl,
+          nextPrimaryPromoOwnerId,
+          nextLinksJson,
+          nextHasInstagram,
+          cleanExtraInfo,
+          now,
+          placeId,
+        ],
+      });
+      statements.push({
+        sql: `UPDATE user_wishlist
+              SET name = ?,
+                  category = ?,
+                  cuisine_type = ?,
+                  cuisine_types_json = ?,
+                  location_area = ?,
+                  lat = ?,
+                  lng = ?,
+                  maps_url = ?,
+                  maps_url_owner_id = ?,
+                  promo_url = ?,
+                  promo_url_owner_id = ?,
+                  promo_links_json = ?,
+                  has_instagram = ?,
+                  extra_info = ?,
+                  updated_at = ?
+              WHERE place_id = ?`,
+        args: [
+          cleanName,
+          cleanCategory,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          nextMapsOwnerId,
+          nextPrimaryPromoUrl,
+          nextPrimaryPromoOwnerId,
+          nextLinksJson,
+          nextHasInstagram,
+          cleanExtraInfo,
+          now,
+          placeId,
+        ],
+      });
+    } else if (wishRow) {
+      statements.push({
+        sql: `UPDATE user_wishlist
+              SET name = ?,
+                  category = ?,
+                  cuisine_type = ?,
+                  cuisine_types_json = ?,
+                  location_area = ?,
+                  lat = ?,
+                  lng = ?,
+                  maps_url = ?,
+                  maps_url_owner_id = ?,
+                  promo_url = ?,
+                  promo_url_owner_id = ?,
+                  promo_links_json = ?,
+                  has_instagram = ?,
+                  extra_info = ?,
+                  updated_at = ?
+              WHERE user_id = ? AND place_id = ?`,
+        args: [
+          cleanName,
+          cleanCategory,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          nextMapsOwnerId,
+          nextPrimaryPromoUrl,
+          nextPrimaryPromoOwnerId,
+          nextLinksJson,
+          nextHasInstagram,
+          cleanExtraInfo,
+          now,
+          userId,
+          placeId,
+        ],
+      });
+    }
+
+    if (statements.length > 0) await client.batch(statements, 'write');
+
+    if (placeOwnerId !== userId) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: 'admin_edit_place',
+        targetType: 'place',
+        targetId: placeId,
+        details: {
+          originalOwnerId: placeOwnerId,
+          prevName: String(sourceRow?.name || ''),
+          nextName: cleanName,
+        },
+        createdAt: now,
+      });
+    }
+
+    if (canWriteShared) {
+      const updatedPlace = await recomputePlaceAggregates(client, placeId, now);
+      return { place: updatedPlace };
+    }
+    const refreshedWishRes = await client.execute({
+      sql: `SELECT * FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+      args: [userId, placeId],
+    });
+    return {
+      place: refreshedWishRes.rows[0]
+        ? rowToWishlistPlace(refreshedWishRes.rows[0], { externalizeImages: true })
+        : null,
+    };
+  }
+
+  if (mode === 'details') {
+    const cleanExtraInfo =
+      typeof payload.extraInfo === 'string'
+        ? payload.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+        : '';
+    const cleanPromoUrl =
+      'promoUrl' in payload
+        ? normalizeSafeUrl(payload.promoUrl, SERVER_LIMITS.PROMO_URL_MAX)
+        : undefined;
+    const sourceRow = placeRow ?? wishRow;
+    if ('extraInfo' in payload && !isAdmin && placeOwnerId !== userId) {
+      throw new HttpError(
+        403,
+        'Ek bilgiler ve linkler alanı yalnızca kaydı ekleyen kullanıcı tarafından düzenlenebilir.'
+      );
+    }
+    if (('name' in payload || 'category' in payload) && !isAdmin && placeOwnerId !== userId) {
+      throw new HttpError(403, 'Bu kaydın temel bilgilerini yalnızca kaydı ekleyen düzenleyebilir.');
+    }
+    const existingLinks = normalizePromoLinks(
+      sourceRow?.promo_links_json,
+      sourceRow?.promo_url,
+      sourceRow?.promo_url_owner_id,
+      placeOwnerId,
+      placeAuthorName,
+      Number(sourceRow?.created_at || now)
+    );
+    const existingPromoUrl = existingLinks[0]?.url || '';
+    const existingPromoOwnerId = existingPromoUrl
+      ? existingLinks[0]?.ownerId || placeOwnerId
+      : '';
+    if (cleanPromoUrl !== undefined && cleanPromoUrl !== existingPromoUrl && !isAdmin) {
+      if (!existingPromoUrl) {
+        if (placeOwnerId !== userId) {
+          throw new HttpError(
+            403,
+            'Sosyal medya linki yalnızca kart sahibi tarafından kendi kartına eklenebilir.'
+          );
+        }
+      } else if (existingPromoOwnerId !== userId) {
+        throw new HttpError(
+          403,
+          'Başkası tarafından eklenmiş sosyal medya linkini güncelleyemez veya silemezsiniz.'
+        );
+      }
+    }
+    const shouldUpdatePromo = cleanPromoUrl !== undefined && cleanPromoUrl !== existingPromoUrl;
+    let nextLinks = [...existingLinks];
+    let reviewListForInstagram: ReviewDto[] = [];
+    if (shouldUpdatePromo) {
+      const reviewsRes = await client.execute({
+        sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
+        args: [placeId],
+      });
+      reviewListForInstagram = reviewsRes.rows.map((row) => rowToReview(row));
+      if (cleanPromoUrl) {
+        const targetKey = normalizeLinkDedupeKey(cleanPromoUrl);
+        for (const rev of reviewListForInstagram) {
+          const revLinks = [
+            ...(rev.socialUrls || []),
+            ...(rev.socialUrl ? [rev.socialUrl] : []),
+            ...extractAllUrlsFromText(rev.comment),
+          ];
+          if (revLinks.some((u) => normalizeLinkDedupeKey(u) === targetKey)) {
+            throw new HttpError(
+              400,
+              'Bu sosyal medya linki bu mekânın yorumlarında zaten paylaşılmış.'
+            );
+          }
+        }
+      }
+    }
+    const isAdminOverride = isAdmin && placeOwnerId !== userId;
+    if (shouldUpdatePromo && cleanPromoUrl !== undefined) {
+      if (!cleanPromoUrl) {
+        if (nextLinks.length > 0) nextLinks.shift();
+      } else if (nextLinks.length > 0) {
+        const updatedKey = normalizePromoUrlKey(cleanPromoUrl);
+        nextLinks = nextLinks.filter(
+          (item, idx) => idx === 0 || normalizePromoUrlKey(item.url) !== updatedKey
+        );
+        nextLinks[0] = {
+          ...nextLinks[0],
+          url: cleanPromoUrl,
+          ownerId: isAdminOverride ? nextLinks[0].ownerId || placeOwnerId : userId,
+          authorName: isAdminOverride ? nextLinks[0].authorName || placeAuthorName : authorName,
+        };
+      } else {
+        nextLinks = [
+          {
+            id: generateServerId(),
+            url: cleanPromoUrl,
+            ownerId: isAdminOverride ? placeOwnerId || userId : userId,
+            authorName: isAdminOverride ? placeAuthorName : authorName,
+            createdAt: now,
+          },
+        ];
+      }
+    }
+    const nextPrimaryUrl = nextLinks[0]?.url || '';
+    const nextPrimaryOwnerId = nextLinks[0]?.ownerId || '';
+    const nextLinksJson = JSON.stringify(nextLinks);
+    const nextHasInstagram = shouldUpdatePromo
+      ? computePlaceHasInstagram(nextLinks, reviewListForInstagram) ? 1 : 0
+      : undefined;
+
+    const cleanName =
+      typeof payload.name === 'string' && payload.name.trim().length >= SERVER_LIMITS.NAME_MIN
+        ? normalizeName(payload.name)
+        : undefined;
+    const cleanCategory =
+      typeof payload.category === 'string' && payload.category.trim()
+        ? normalizeCategory(payload.category)
+        : undefined;
+
+    const applyToTable = (table: 'places' | 'user_wishlist') => {
+      const sets: string[] = ['extra_info = ?', 'updated_at = ?'];
+      const args: Array<string | number | null> = [cleanExtraInfo, now];
+      if (shouldUpdatePromo) {
+        sets.push(
+          'promo_url = ?',
+          'promo_url_owner_id = ?',
+          'promo_links_json = ?',
+          'has_instagram = ?'
+        );
+        args.push(nextPrimaryUrl, nextPrimaryOwnerId, nextLinksJson, nextHasInstagram ?? 0);
+      }
+      if (cleanName !== undefined) {
+        sets.push('name = ?');
+        args.push(cleanName);
+      }
+      if (cleanCategory !== undefined) {
+        sets.push('category = ?');
+        args.push(cleanCategory);
+      }
+      if (table === 'places') {
+        args.push(placeId);
+        return { sql: `UPDATE places SET ${sets.join(', ')} WHERE id = ?`, args };
+      }
+      if (isAdmin && canWriteShared) {
+        args.push(placeId);
+        return {
+          sql: `UPDATE user_wishlist SET ${sets.join(', ')} WHERE place_id = ?`,
+          args,
+        };
+      }
+      args.push(userId, placeId);
+      return {
+        sql: `UPDATE user_wishlist SET ${sets.join(', ')} WHERE user_id = ? AND place_id = ?`,
+        args,
+      };
+    };
+
+    const statements = [];
+    if (canWriteShared) statements.push(applyToTable('places'));
+    if (wishRow || isWishlist || (isAdmin && canWriteShared)) {
+      statements.push(applyToTable('user_wishlist'));
+    }
+    if (statements.length > 0) await client.batch(statements, 'write');
+    if (isAdminOverride) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: 'admin_update_details',
+        targetType: 'place',
+        targetId: placeId,
+        details: { originalOwnerId: placeOwnerId },
+        createdAt: now,
+      });
+    }
+    if (shouldUpdatePromo) {
+      return {
+        promoUrl: nextPrimaryUrl,
+        promoUrlOwnerId: nextPrimaryOwnerId,
+        promoLinks: nextLinks,
+        hasInstagramLink: Boolean(nextHasInstagram),
+      };
+    }
+    return;
+  }
+
+  throw new HttpError(400, 'Geçersiz güncelleme modu.');
+}
+
+export async function deletePlace(
+  userId: string,
+  placeIdRaw: string,
+  isWishlist = false,
+  isAdmin = false,
+  adminName = 'Admin'
+): Promise<void> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+
+  const [placeRes, wishRes] = await Promise.all([
+    client.execute({ sql: `SELECT id, name, owner_id, review_count FROM places WHERE id = ?`, args: [placeId] }),
+    client.execute({
+      sql: `SELECT place_id FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+      args: [userId, placeId],
+    }),
+  ]);
+
+  const placeRow = placeRes.rows[0];
+  const wishRow = wishRes.rows[0];
+  const isOwnerOfShared = Boolean(placeRow && String(placeRow.owner_id) === userId);
+  const sharedReviewCount = Number(placeRow?.review_count || 0);
+  const canModerateShared = Boolean(placeRow && isAdmin);
+
+  if (!isOwnerOfShared && !wishRow && !canModerateShared) {
+    throw new HttpError(403, 'Yalnızca kendi eklediğiniz mekânı veya istek listenizdeki kaydı silebilirsiniz.');
+  }
+
+  const statements = [];
+  if (wishRow) {
+    statements.push({
+      sql: `DELETE FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+      args: [userId, placeId],
+    });
+  }
+
+  // Delete shared place if the caller owns it (or is admin) AND either it's not strictly a personal wishlist removal on a reviewed place
+  const shouldDeleteShared =
+    Boolean(placeRow) &&
+    (isOwnerOfShared || canModerateShared) &&
+    (!isWishlist || sharedReviewCount === 0);
+
+  if (shouldDeleteShared) {
+    statements.push(
+      { sql: `DELETE FROM user_wishlist WHERE place_id = ?`, args: [placeId] },
+      { sql: `DELETE FROM review_likes WHERE place_id = ?`, args: [placeId] },
+      { sql: `DELETE FROM place_favorites WHERE place_id = ?`, args: [placeId] },
+      { sql: `DELETE FROM reviews WHERE place_id = ?`, args: [placeId] },
+      { sql: `DELETE FROM places WHERE id = ?`, args: [placeId] }
+    );
+  }
+
+  if (statements.length > 0) {
+    await client.batch(statements, 'write');
+  }
+
+  if (shouldDeleteShared && canModerateShared && !isOwnerOfShared) {
+    await recordAdminAuditLog(client, {
+      adminUid: userId,
+      adminName,
+      action: 'admin_delete_place',
+      targetType: 'place',
+      targetId: placeId,
+      details: {
+        placeName: String(placeRow?.name || ''),
+        originalOwnerId: String(placeRow?.owner_id || ''),
+      },
+    });
+  }
+}
+
+async function assertNoDuplicatePlaceLinks(
+  client: Client,
+  placeId: string,
+  socialUrls: string[],
+  commentText: string,
+  excludeReviewId?: string
+): Promise<void> {
+  const commentUrls = extractAllUrlsFromText(commentText);
+  const candidateUrls = [...socialUrls, ...commentUrls];
+  if (candidateUrls.length === 0) return;
+
+  const candidateKeys = new Set(candidateUrls.map((u) => normalizeLinkDedupeKey(u)).filter(Boolean));
+  if (candidateKeys.size === 0) return;
+
+  const [placeRes, reviewsRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT promo_url, promo_links_json FROM places WHERE id = ?`,
+      args: [placeId],
+    }),
+    client.execute({
+      sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
+      args: [placeId],
+    }),
+  ]);
+
+  const placeRow = placeRes.rows[0];
+  if (placeRow) {
+    const placeLinks = normalizePromoLinks(placeRow.promo_links_json, placeRow.promo_url);
+    for (const item of placeLinks) {
+      if (candidateKeys.has(normalizeLinkDedupeKey(item.url))) {
+        throw new HttpError(400, 'Bu link bu mekân kartında zaten kayıtlı.');
+      }
+    }
+  }
+
+  for (const row of reviewsRes.rows) {
+    if (excludeReviewId && String(row.id) === excludeReviewId) continue;
+    const existingLinks = [
+      ...normalizeReviewSocialUrlsFromDb(row.social_urls_json, row.social_url),
+      ...extractAllUrlsFromText(row.comment),
+    ];
+    for (const u of existingLinks) {
+      if (candidateKeys.has(normalizeLinkDedupeKey(u))) {
+        throw new HttpError(
+          400,
+          'Bu link bu mekânın başka bir yorumunda zaten paylaşılmış.'
+        );
+      }
+    }
+  }
+}
+
+export async function addReviewToPlace(
+  userId: string,
+  authorName: string,
+  payload: Record<string, unknown>
+): Promise<{ review: ReviewDto; place: PlaceDto | null }> {
+  const client = await ensureTursoSchema();
+  const placeId = assertValidDocId(payload.placeId, 'mekân');
+  const placeRes = await client.execute({ sql: `SELECT id FROM places WHERE id = ?`, args: [placeId] });
+  if (!placeRes.rows[0]) {
+    throw new HttpError(404, 'Değerlendirilecek mekân bulunamadı.');
+  }
+
+  const reviewId = generateServerId();
+  const now = Date.now();
+  const rating = normalizeRating(payload.rating, 5);
+  const priceRating = normalizeOptionalRating(payload.priceRating);
+  const comment = normalizeComment(payload.comment, true);
+  const photos = normalizePhotoList(payload.photos);
+  const receiptImage = normalizeImageDataUrl(payload.receiptImage);
+  const receiptNote =
+    typeof payload.receiptNote === 'string'
+      ? payload.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
+      : '';
+  const socialUrls = parseReviewSocialUrlsInput(payload.socialUrls, payload.socialUrl);
+  const socialUrl = socialUrls[0] || '';
+
+  await assertNoDuplicatePlaceLinks(client, placeId, socialUrls, comment);
+
+  await client.batch(
+    [
+      {
+        sql: `INSERT INTO reviews (
+                id, place_id, owner_id, author_name, rating, price_rating,
+                comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        args: [
+          reviewId,
+          placeId,
+          userId,
+          authorName,
+          rating,
+          priceRating ?? null,
+          comment,
+          JSON.stringify(photos),
+          receiptImage,
+          receiptNote,
+          socialUrl,
+          JSON.stringify(socialUrls),
+          now,
+          now,
+        ],
+      },
+      {
+        sql: `DELETE FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+        args: [userId, placeId],
+      },
+    ],
+    'write'
+  );
+
+  const updatedPlace = await recomputePlaceAggregates(client, placeId, now);
+  return {
+    review: externalizeReviewDto({
+      id: reviewId,
+      ownerId: userId,
+      authorName,
+      placeId,
+      rating,
+      ...(priceRating ? { priceRating } : {}),
+      comment,
+      photos,
+      ...(receiptImage ? { receiptImage } : {}),
+      ...(receiptNote ? { receiptNote } : {}),
+      ...(socialUrl ? { socialUrl } : {}),
+      ...(socialUrls.length > 0 ? { socialUrls } : {}),
+      likeCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    }),
+    place: updatedPlace,
+  };
+}
+
+export async function updateReviewInPlace(
+  userId: string,
+  payload: Record<string, unknown>,
+  isAdmin = false,
+  adminName = 'Admin'
+): Promise<{ review: ReviewDto; place: PlaceDto | null }> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const placeId = assertValidDocId(payload.placeId, 'mekân');
+  const reviewId = assertValidDocId(payload.reviewId, 'yorum');
+
+  const existingRes = await client.execute({
+    sql: `SELECT * FROM reviews WHERE id = ? AND place_id = ?`,
+    args: [reviewId, placeId],
+  });
+  const existing = existingRes.rows[0];
+  if (!existing) {
+    throw new HttpError(404, 'Güncellenecek yorum bulunamadı.');
+  }
+  const reviewOwnerId = String(existing.owner_id || '');
+  const reviewAuthorName = String(existing.author_name || 'Kullanıcı');
+  if (!isAdmin && reviewOwnerId !== userId) {
+    throw new HttpError(403, 'Yalnızca kendi yorumunuzu düzenleyebilirsiniz.');
+  }
+
+  const now = Date.now();
+  const rating = normalizeRating(payload.rating, 5);
+  const priceRating = normalizeOptionalRating(payload.priceRating);
+  const comment = normalizeComment(payload.comment, true);
+  const existingPhotos = normalizePhotoList(parseJsonStringArray(existing.photos_json));
+  const rawPhotoInputs = Array.isArray(payload.photos) ? payload.photos : [];
+  const photos: string[] = [];
+  for (const item of rawPhotoInputs) {
+    if (photos.length >= SERVER_LIMITS.MAX_PHOTOS) break;
+    const ref = parseInternalImageRef(item);
+    let resolved = '';
+    if (ref && ref.kind === 'review' && ref.id === reviewId) {
+      resolved = existingPhotos[ref.idx] || '';
+    } else if (ref) {
+      resolved = await resolveIncomingImageFromDb(item, client);
+    } else {
+      resolved = normalizeImageDataUrl(item);
+    }
+    if (resolved) photos.push(resolved);
+  }
+
+  const receiptRef = parseInternalImageRef(payload.receiptImage);
+  const receiptImage =
+    receiptRef && receiptRef.kind === 'receipt' && receiptRef.id === reviewId
+      ? normalizeImageDataUrl(existing.receipt_image)
+      : receiptRef
+        ? await resolveIncomingImageFromDb(payload.receiptImage, client)
+        : normalizeImageDataUrl(payload.receiptImage);
+  const receiptNote =
+    typeof payload.receiptNote === 'string'
+      ? payload.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
+      : '';
+  const socialUrls = parseReviewSocialUrlsInput(payload.socialUrls, payload.socialUrl);
+  const socialUrl = socialUrls[0] || '';
+
+  await assertNoDuplicatePlaceLinks(client, placeId, socialUrls, comment, reviewId);
+
+  const placeCoverRes = await client.execute({
+    sql: `SELECT cover_image, cover_image_owner_id, owner_id FROM places WHERE id = ?`,
+    args: [placeId],
+  });
+  const placeCoverRow = placeCoverRes.rows[0];
+  const currentCover = String(placeCoverRow?.cover_image || '');
+  const currentCoverOwner = currentCover
+    ? String(placeCoverRow?.cover_image_owner_id || placeCoverRow?.owner_id || '')
+    : '';
+  const shouldRefreshCover =
+    Boolean(currentCover) &&
+    currentCoverOwner === reviewOwnerId &&
+    existingPhotos.includes(currentCover) &&
+    !photos.includes(currentCover);
+
+  const updateStmts = [
+    {
+      sql: `UPDATE reviews
+            SET rating = ?,
+                price_rating = ?,
+                comment = ?,
+                photos_json = ?,
+                receipt_image = ?,
+                receipt_note = ?,
+                social_url = ?,
+                social_urls_json = ?,
+                updated_at = ?
+            WHERE id = ? AND place_id = ?`,
+      args: [
+        rating,
+        priceRating ?? null,
+        comment,
+        JSON.stringify(photos),
+        receiptImage,
+        receiptNote,
+        socialUrl,
+        JSON.stringify(socialUrls),
+        now,
+        reviewId,
+        placeId,
+      ],
+    },
+  ];
+  if (shouldRefreshCover) {
+    const replacementPhoto = photos[0] || '';
+    updateStmts.push({
+      sql: `UPDATE places SET cover_image = ?, cover_image_owner_id = ? WHERE id = ?`,
+      args: [replacementPhoto, replacementPhoto ? reviewOwnerId : '', placeId],
+    });
+  }
+  await client.batch(updateStmts, 'write');
+
+  if (isAdmin && reviewOwnerId !== userId) {
+    await recordAdminAuditLog(client, {
+      adminUid: userId,
+      adminName,
+      action: 'admin_edit_review',
+      targetType: 'review',
+      targetId: reviewId,
+      details: {
+        placeId,
+        originalOwnerId: reviewOwnerId,
+        originalAuthorName: reviewAuthorName,
+      },
+      createdAt: now,
+    });
+  }
+
+  const place = await recomputePlaceAggregates(client, placeId, now);
+  return {
+    review: externalizeReviewDto({
+      id: reviewId,
+      ownerId: reviewOwnerId,
+      authorName: reviewAuthorName,
+      placeId,
+      rating,
+      ...(priceRating ? { priceRating } : {}),
+      comment,
+      photos,
+      ...(receiptImage ? { receiptImage } : {}),
+      ...(receiptNote ? { receiptNote } : {}),
+      ...(socialUrl ? { socialUrl } : {}),
+      ...(socialUrls.length > 0 ? { socialUrls } : {}),
+      likeCount: Math.max(0, Number(existing.like_count || 0)),
+      createdAt: Number(existing.created_at || now),
+      updatedAt: now,
+    }),
+    place,
+  };
+}
+
+export async function deleteReviewFromPlace(
+  userId: string,
+  placeIdRaw: string,
+  reviewIdRaw: string,
+  isAdmin = false,
+  adminName = 'Admin'
+): Promise<{ place: PlaceDto | null }> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+  const reviewId = assertValidDocId(reviewIdRaw, 'yorum');
+
+  const [existingRes, placeCoverRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT owner_id, author_name, photos_json FROM reviews WHERE id = ? AND place_id = ?`,
+      args: [reviewId, placeId],
+    }),
+    client.execute({
+      sql: `SELECT cover_image, cover_image_owner_id, owner_id FROM places WHERE id = ?`,
+      args: [placeId],
+    }),
+  ]);
+  const existing = existingRes.rows[0];
+  if (!existing) {
+    throw new HttpError(404, 'Silinecek yorum bulunamadı.');
+  }
+  const reviewOwnerId = String(existing.owner_id || '');
+  if (!isAdmin && reviewOwnerId !== userId) {
+    throw new HttpError(403, 'Yalnızca kendi yorumunuzu silebilirsiniz.');
+  }
+
+  const deletedPhotos = normalizePhotoList(parseJsonStringArray(existing.photos_json));
+  const placeCoverRow = placeCoverRes.rows[0];
+  const currentCover = String(placeCoverRow?.cover_image || '');
+  const currentCoverOwner = currentCover
+    ? String(placeCoverRow?.cover_image_owner_id || placeCoverRow?.owner_id || '')
+    : '';
+  const shouldClearCover =
+    Boolean(currentCover) &&
+    currentCoverOwner === reviewOwnerId &&
+    deletedPhotos.includes(currentCover);
+
+  const deleteStmts = [
+    { sql: `DELETE FROM review_likes WHERE review_id = ?`, args: [reviewId] },
+    { sql: `DELETE FROM reviews WHERE id = ? AND place_id = ?`, args: [reviewId, placeId] },
+  ];
+  if (shouldClearCover) {
+    deleteStmts.push({
+      sql: `UPDATE places SET cover_image = '', cover_image_owner_id = '' WHERE id = ?`,
+      args: [placeId],
+    });
+  }
+
+  await client.batch(deleteStmts, 'write');
+
+  if (isAdmin && reviewOwnerId !== userId) {
+    await recordAdminAuditLog(client, {
+      adminUid: userId,
+      adminName,
+      action: 'admin_delete_review',
+      targetType: 'review',
+      targetId: reviewId,
+      details: {
+        placeId,
+        originalOwnerId: reviewOwnerId,
+        originalAuthorName: String(existing.author_name || 'Kullanıcı'),
+      },
+    });
+  }
+
+  const place = await recomputePlaceAggregates(client, placeId, Date.now());
+  return { place };
+}
+
+export async function togglePlaceFavorite(
+  userId: string,
+  placeIdRaw: string,
+  desiredFavorite?: boolean
+): Promise<{ favorited: boolean; favoriteCount: number; favoriteIds: string[] }> {
+  const client = await ensureTursoSchema();
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+
+  if (typeof desiredFavorite === 'boolean') {
+    const mutateStmt = desiredFavorite
+      ? {
+          sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
+                SELECT id, ?, ?
+                FROM places
+                WHERE id = ? AND NOT (visit_status = 'wishlist' AND review_count = 0)`,
+          args: [userId, Date.now(), placeId],
+        }
+      : {
+          sql: `DELETE FROM place_favorites WHERE place_id = ? AND user_id = ?`,
+          args: [placeId, userId],
+        };
+
+    const [, placeRes, countRes, userFavsRes] = await client.batch(
+      [
+        mutateStmt,
+        {
+          sql: `SELECT id, visit_status, review_count FROM places WHERE id = ?`,
+          args: [placeId],
+        },
+        {
+          sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
+          args: [placeId],
+        },
+        {
+          sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+          args: [userId],
+        },
+      ],
+      'write'
+    );
+
+    const placeRow = placeRes.rows[0];
+    if (!placeRow) {
+      throw new HttpError(404, 'Favoriye eklenecek mekân bulunamadı.');
+    }
+    const isWishlist = placeRow.visit_status === 'wishlist' && Number(placeRow.review_count || 0) === 0;
+    if (isWishlist) {
+      throw new HttpError(400, 'Yalnızca gidilen mekânlar favorilere eklenebilir.');
+    }
+
+    return {
+      favorited: desiredFavorite,
+      favoriteCount: Number(countRes.rows[0]?.cnt || 0),
+      favoriteIds: userFavsRes.rows.map((r) => String(r.place_id)),
+    };
+  }
+
+  const [placeRes, existingFavRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT id, visit_status, review_count FROM places WHERE id = ?`,
+      args: [placeId],
+    }),
+    client.execute({
+      sql: `SELECT 1 AS ok FROM place_favorites WHERE place_id = ? AND user_id = ?`,
+      args: [placeId, userId],
+    }),
+  ]);
+
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) {
+    throw new HttpError(404, 'Favoriye eklenecek mekân bulunamadı.');
+  }
+  const isWishlist = placeRow.visit_status === 'wishlist' && Number(placeRow.review_count || 0) === 0;
+  if (isWishlist) {
+    throw new HttpError(400, 'Yalnızca gidilen mekânlar favorilere eklenebilir.');
+  }
+
+  const currentlyFavorited = existingFavRes.rows.length > 0;
+  const targetFavorited = !currentlyFavorited;
+
+  const [, countRes, userFavsRes] = await client.batch(
+    [
+      targetFavorited
+        ? {
+            sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at) VALUES (?, ?, ?)`,
+            args: [placeId, userId, Date.now()],
+          }
+        : {
+            sql: `DELETE FROM place_favorites WHERE place_id = ? AND user_id = ?`,
+            args: [placeId, userId],
+          },
+      {
+        sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+        args: [userId],
+      },
+    ],
+    'write'
+  );
+
+  return {
+    favorited: targetFavorited,
+    favoriteCount: Number(countRes.rows[0]?.cnt || 0),
+    favoriteIds: userFavsRes.rows.map((r) => String(r.place_id)),
+  };
+}
+
+export async function toggleReviewLike(
+  userId: string,
+  placeIdRaw: string,
+  reviewIdRaw: string,
+  desiredLiked?: boolean
+): Promise<{ liked: boolean; likeCount: number; placeLikeCount: number; likedKeys: string[] }> {
+  const client = await ensureTursoSchema();
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+  const reviewId = assertValidDocId(reviewIdRaw, 'yorum');
+
+  const [reviewRes, existingLikeRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT id, owner_id FROM reviews WHERE id = ? AND place_id = ?`,
+      args: [reviewId, placeId],
+    }),
+    client.execute({
+      sql: `SELECT 1 AS ok FROM review_likes WHERE review_id = ? AND user_id = ?`,
+      args: [reviewId, userId],
+    }),
+  ]);
+
+  const reviewRow = reviewRes.rows[0];
+  if (!reviewRow) {
+    throw new HttpError(404, 'Beğenilecek yorum bulunamadı.');
+  }
+  if (String(reviewRow.owner_id) === userId) {
+    throw new HttpError(400, 'Kendi yorumunuzu beğenemezsiniz.');
+  }
+
+  const currentlyLiked = existingLikeRes.rows.length > 0;
+  const targetLiked = typeof desiredLiked === 'boolean' ? desiredLiked : !currentlyLiked;
+
+  if (targetLiked !== currentlyLiked) {
+    if (targetLiked) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
+        args: [reviewId, placeId, userId, Date.now()],
+      });
+    } else {
+      await client.execute({
+        sql: `DELETE FROM review_likes WHERE review_id = ? AND user_id = ?`,
+        args: [reviewId, userId],
+      });
+    }
+  }
+
+  await client.batch(
+    [
+      {
+        sql: `UPDATE reviews
+              SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_id = ?)
+              WHERE id = ?`,
+        args: [reviewId, reviewId],
+      },
+      {
+        sql: `UPDATE places
+              SET like_count = (SELECT COALESCE(SUM(like_count), 0) FROM reviews WHERE place_id = ?)
+              WHERE id = ?`,
+        args: [placeId, placeId],
+      },
+    ],
+    'write'
+  );
+
+  const [revCntRes, placeCntRes, userLikesRes] = await Promise.all([
+    client.execute({ sql: `SELECT like_count FROM reviews WHERE id = ?`, args: [reviewId] }),
+    client.execute({ sql: `SELECT like_count FROM places WHERE id = ?`, args: [placeId] }),
+    client.execute({
+      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
+      args: [userId],
+    }),
+  ]);
+
+  return {
+    liked: targetLiked,
+    likeCount: Number(revCntRes.rows[0]?.like_count || 0),
+    placeLikeCount: Number(placeCntRes.rows[0]?.like_count || 0),
+    likedKeys: userLikesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+  };
+}
+
+export async function addOrMarkWishlist(
+  userId: string,
+  authorName: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const client = await ensureTursoSchema();
+  const mode = payload.mode === 'revertVisited' ? 'revertVisited' : 'addExisting';
+  const source = (payload.place || payload) as Record<string, unknown>;
+  const placeId = assertValidDocId(source.id ?? payload.placeId, 'mekân');
+  const now = Date.now();
+
+  const rawName = typeof source.name === 'string' ? source.name.trim() : '';
+  const cleanName = (rawName.length >= SERVER_LIMITS.NAME_MIN ? rawName : 'Mekan').slice(
+    0,
+    SERVER_LIMITS.NAME_MAX
+  );
+  const cleanCategory = normalizeCategory(source.category);
+  const { cuisineTypes, cuisineType } = normalizeCuisineTags(
+    source.cuisineTypes,
+    source.cuisineType
+  );
+  const cleanArea =
+    typeof source.locationArea === 'string'
+      ? source.locationArea.trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+      : '';
+  const cleanLat = normalizeCoord(source.lat, -90, 90);
+  const cleanLng = normalizeCoord(source.lng, -180, 180);
+  const cleanMapsUrl = normalizeSafeUrl(source.mapsUrl, SERVER_LIMITS.MAPS_URL_MAX);
+  const cleanPromoUrl = normalizeSafeUrl(source.promoUrl, SERVER_LIMITS.PROMO_URL_MAX);
+  const cleanExtraInfo =
+    typeof source.extraInfo === 'string'
+      ? source.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+      : '';
+  const cleanCover = normalizeImageDataUrl(source.coverImage);
+
+  if (mode === 'revertVisited') {
+    await client.batch(
+      [
+        {
+          sql: `DELETE FROM place_favorites WHERE place_id = ? AND user_id = ?`,
+          args: [placeId, userId],
+        },
+        {
+          sql: `DELETE FROM review_likes WHERE review_id IN (SELECT id FROM reviews WHERE place_id = ? AND owner_id = ?)`,
+          args: [placeId, userId],
+        },
+        {
+          sql: `DELETE FROM reviews WHERE place_id = ? AND owner_id = ?`,
+          args: [placeId, userId],
+        },
+      ],
+      'write'
+    );
+    await recomputePlaceAggregates(client, placeId, now);
+  }
+
+  const placeMetaRes = await client.execute({
+    sql: `SELECT cover_image, cover_image_owner_id, maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json, owner_id, author_name, created_at FROM places WHERE id = ?`,
+    args: [placeId],
+  });
+  const placeMetaRow = placeMetaRes.rows[0];
+  const effectiveCover = cleanCover || String(placeMetaRow?.cover_image || '');
+  const effectiveCoverOwner = effectiveCover
+    ? String(
+        placeMetaRow?.cover_image_owner_id ||
+          (typeof source.coverImageOwnerId === 'string' ? source.coverImageOwnerId : '') ||
+          placeMetaRow?.owner_id ||
+          (typeof source.ownerId === 'string' ? source.ownerId : '') ||
+          userId
+      )
+    : '';
+  const effectiveMapsUrl = String(placeMetaRow?.maps_url || cleanMapsUrl || '');
+  const effectiveMapsOwner = effectiveMapsUrl
+    ? String(
+        placeMetaRow?.maps_url_owner_id ||
+          (typeof source.mapsUrlOwnerId === 'string' ? source.mapsUrlOwnerId : '') ||
+          placeMetaRow?.owner_id ||
+          (typeof source.ownerId === 'string' ? source.ownerId : '') ||
+          userId
+      )
+    : '';
+  const effectivePromoLinks = normalizePromoLinks(
+    placeMetaRow?.promo_links_json ?? source.promoLinks,
+    placeMetaRow?.promo_url || cleanPromoUrl,
+    placeMetaRow?.promo_url_owner_id ?? source.promoUrlOwnerId,
+    String(
+      placeMetaRow?.owner_id ||
+        (typeof source.ownerId === 'string' ? source.ownerId : '') ||
+        userId
+    ),
+    String(placeMetaRow?.author_name || authorName),
+    Number(placeMetaRow?.created_at || now)
+  );
+  const effectivePromoUrl = effectivePromoLinks[0]?.url || '';
+  const effectivePromoOwner = effectivePromoLinks[0]?.ownerId || '';
+  const effectivePromoLinksJson = JSON.stringify(effectivePromoLinks);
+
+  await client.execute({
+    sql: `INSERT INTO user_wishlist (
+            user_id, place_id, owner_id, author_name, name, category,
+            cuisine_type, cuisine_types_json, location_area, lat, lng,
+            maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+            extra_info, cover_image, cover_image_owner_id, latest_comment,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+          ON CONFLICT(user_id, place_id) DO UPDATE SET
+            name = excluded.name,
+            category = excluded.category,
+            cuisine_type = excluded.cuisine_type,
+            cuisine_types_json = excluded.cuisine_types_json,
+            location_area = excluded.location_area,
+            lat = excluded.lat,
+            lng = excluded.lng,
+            maps_url = excluded.maps_url,
+            maps_url_owner_id = excluded.maps_url_owner_id,
+            promo_url = excluded.promo_url,
+            promo_url_owner_id = excluded.promo_url_owner_id,
+            promo_links_json = excluded.promo_links_json,
+            extra_info = excluded.extra_info,
+            cover_image = excluded.cover_image,
+            cover_image_owner_id = excluded.cover_image_owner_id,
+            updated_at = excluded.updated_at`,
+    args: [
+      userId,
+      placeId,
+      userId,
+      authorName,
+      cleanName,
+      cleanCategory,
+      cuisineType,
+      JSON.stringify(cuisineTypes),
+      cleanArea,
+      cleanLat,
+      cleanLng,
+      effectiveMapsUrl,
+      effectiveMapsOwner,
+      effectivePromoUrl,
+      effectivePromoOwner,
+      effectivePromoLinksJson,
+      cleanExtraInfo,
+      effectiveCover,
+      effectiveCoverOwner,
+      now,
+      now,
+    ],
+  });
+}
+
+export async function removeFromWishlist(userId: string, placeIdRaw: string): Promise<void> {
+  const client = await ensureTursoSchema();
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+  await client.execute({
+    sql: `DELETE FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+    args: [userId, placeId],
+  });
+}
+
+export async function getMigrationCounts(userId?: string | null): Promise<{
+  placesCount: number;
+  reviewsCount: number;
+  favoritesCount: number;
+  myFavoritesCount: number;
+  myWishlistCount: number;
+}> {
+  const client = await ensureTursoSchema();
+  const [pRes, rRes, fRes, myFRes, myWRes] = await Promise.all([
+    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM places`, args: [] }),
+    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM reviews`, args: [] }),
+    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM place_favorites`, args: [] }),
+    userId
+      ? client.execute({
+          sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE user_id = ?`,
+          args: [userId],
+        })
+      : Promise.resolve({ rows: [{ cnt: 0 }] }),
+    userId
+      ? client.execute({
+          sql: `SELECT COUNT(*) AS cnt FROM user_wishlist WHERE user_id = ?`,
+          args: [userId],
+        })
+      : Promise.resolve({ rows: [{ cnt: 0 }] }),
+  ]);
+
+  return {
+    placesCount: Number(pRes.rows[0]?.cnt || 0),
+    reviewsCount: Number(rRes.rows[0]?.cnt || 0),
+    favoritesCount: Number(fRes.rows[0]?.cnt || 0),
+    myFavoritesCount: Number(myFRes.rows[0]?.cnt || 0),
+    myWishlistCount: Number(myWRes.rows[0]?.cnt || 0),
+  };
+}
+
+export interface MigrationChunkInput {
+  places?: Array<Record<string, unknown>>;
+  reviews?: Array<Record<string, unknown>>;
+  wishlistPlaces?: Array<Record<string, unknown>>;
+  favoritePlaceIds?: unknown[];
+  likedReviewKeys?: unknown[];
+}
+
+export async function migrateChunkToTurso(
+  userId: string,
+  authorName: string,
+  chunk: MigrationChunkInput
+): Promise<{
+  placesUpserted: number;
+  reviewsUpserted: number;
+  wishlistUpserted: number;
+  favoritesUpserted: number;
+  reviewLikesUpserted: number;
+}> {
+  const client = await ensureTursoSchema();
+  const now = Date.now();
+  const affectedPlaceIds = new Set<string>();
+
+  let placesUpserted = 0;
+  let reviewsUpserted = 0;
+  let wishlistUpserted = 0;
+  let favoritesUpserted = 0;
+  let reviewLikesUpserted = 0;
+
+  const placesList = Array.isArray(chunk.places) ? chunk.places.slice(0, 25) : [];
+  if (placesList.length > 0) {
+    const placeStmts = [];
+    for (const raw of placesList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const placeId = assertValidDocId(raw.id, 'mekân');
+      const rawName = typeof raw.name === 'string' ? raw.name.trim() : '';
+      if (rawName.length < SERVER_LIMITS.NAME_MIN) continue;
+
+      const ownerId =
+        typeof raw.ownerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.ownerId)
+          ? raw.ownerId
+          : userId;
+      const pAuthor =
+        typeof raw.authorName === 'string' && raw.authorName.trim()
+          ? raw.authorName.trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX)
+          : authorName;
+      const cleanName = rawName.slice(0, SERVER_LIMITS.NAME_MAX);
+      const cleanCategory = normalizeCategory(raw.category);
+      const { cuisineTypes, cuisineType } = normalizeCuisineTags(raw.cuisineTypes, raw.cuisineType);
+      const cleanArea =
+        typeof raw.locationArea === 'string'
+          ? raw.locationArea.trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+          : '';
+      const cleanLat = normalizeCoord(raw.lat, -90, 90);
+      const cleanLng = normalizeCoord(raw.lng, -180, 180);
+      const cleanMapsUrl = normalizeSafeUrl(raw.mapsUrl, SERVER_LIMITS.MAPS_URL_MAX);
+      const cleanMapsUrlOwnerId = cleanMapsUrl
+        ? typeof raw.mapsUrlOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.mapsUrlOwnerId)
+          ? raw.mapsUrlOwnerId
+          : ownerId
+        : '';
+      const promoLinks = normalizePromoLinks(
+        raw.promoLinks,
+        raw.promoUrl,
+        raw.promoUrlOwnerId,
+        ownerId,
+        pAuthor,
+        normalizeTimestamp(raw.createdAt, now)
+      );
+      const cleanPromoUrl = promoLinks[0]?.url || '';
+      const cleanPromoUrlOwnerId = promoLinks[0]?.ownerId || '';
+      const promoLinksJson = JSON.stringify(promoLinks);
+      const cleanExtraInfo =
+        typeof raw.extraInfo === 'string'
+          ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+          : '';
+      const cleanCover = normalizeImageDataUrl(raw.coverImage);
+      const cleanCoverOwnerId = cleanCover
+        ? typeof raw.coverImageOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.coverImageOwnerId)
+          ? raw.coverImageOwnerId
+          : ownerId
+        : '';
+      const cleanComment =
+        typeof raw.latestComment === 'string'
+          ? raw.latestComment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
+          : '';
+      const reviewCount = Math.max(0, Math.round(Number(raw.reviewCount || 0)));
+      const visitStatus = raw.visitStatus === 'wishlist' && reviewCount === 0 ? 'wishlist' : 'visited';
+      const avgRating = Number(raw.avgRating || 0);
+      const ratingSum = Number(raw.ratingSum || 0);
+      const avgPriceRating = Number(raw.avgPriceRating || 0);
+      const priceRatingCount = Math.max(0, Math.round(Number(raw.priceRatingCount || 0)));
+      const priceRatingSum = Number(raw.priceRatingSum || 0);
+      const visitorCount = Math.max(0, Math.round(Number(raw.visitorCount || 0)));
+      const hasReceipt = raw.hasReceipt === true ? 1 : 0;
+      const likeCount = Math.max(0, Math.round(Number(raw.likeCount || 0)));
+      const createdAt = normalizeTimestamp(raw.createdAt, now);
+      const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
+
+      placeStmts.push({
+        sql: `INSERT INTO places (
+                id, owner_id, author_name, name, category, visit_status,
+                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                extra_info, cover_image, cover_image_owner_id, latest_comment,
+                avg_rating, review_count, rating_sum, avg_price_rating,
+                price_rating_count, price_rating_sum, visitor_count,
+                has_receipt, like_count, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                category = excluded.category,
+                cuisine_type = excluded.cuisine_type,
+                cuisine_types_json = excluded.cuisine_types_json,
+                location_area = excluded.location_area,
+                lat = excluded.lat,
+                lng = excluded.lng,
+                maps_url = excluded.maps_url,
+                maps_url_owner_id = CASE WHEN excluded.maps_url != '' THEN excluded.maps_url_owner_id ELSE '' END,
+                promo_url = excluded.promo_url,
+                promo_url_owner_id = CASE WHEN excluded.promo_url != '' THEN excluded.promo_url_owner_id ELSE '' END,
+                promo_links_json = excluded.promo_links_json,
+                extra_info = excluded.extra_info,
+                cover_image = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image ELSE places.cover_image END,
+                cover_image_owner_id = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image_owner_id ELSE places.cover_image_owner_id END
+              WHERE places.updated_at <= excluded.updated_at`,
+        args: [
+          placeId,
+          ownerId,
+          pAuthor,
+          cleanName,
+          cleanCategory,
+          visitStatus,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          cleanMapsUrlOwnerId,
+          cleanPromoUrl,
+          cleanPromoUrlOwnerId,
+          promoLinksJson,
+          cleanExtraInfo,
+          cleanCover,
+          cleanCoverOwnerId,
+          cleanComment,
+          avgRating,
+          reviewCount,
+          ratingSum,
+          avgPriceRating,
+          priceRatingCount,
+          priceRatingSum,
+          visitorCount,
+          hasReceipt,
+          likeCount,
+          createdAt,
+          updatedAt,
+        ],
+      });
+      affectedPlaceIds.add(placeId);
+      placesUpserted += 1;
+    }
+
+    if (placeStmts.length > 0) {
+      await client.batch(placeStmts, 'write');
+    }
+  }
+
+  const reviewsList = Array.isArray(chunk.reviews) ? chunk.reviews.slice(0, 100) : [];
+  if (reviewsList.length > 0) {
+    const revStmts = [];
+    for (const raw of reviewsList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const reviewId = assertValidDocId(raw.id, 'yorum');
+      const placeId = assertValidDocId(raw.placeId, 'mekân');
+      const ownerId =
+        typeof raw.ownerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.ownerId)
+          ? raw.ownerId
+          : userId;
+      const rAuthor =
+        typeof raw.authorName === 'string' && raw.authorName.trim()
+          ? raw.authorName.trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX)
+          : authorName;
+      const rating = normalizeRating(raw.rating, 5);
+      const priceRating = normalizeOptionalRating(raw.priceRating);
+      const rawComment =
+        typeof raw.comment === 'string'
+          ? raw.comment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
+          : '';
+      const comment = rawComment.length >= SERVER_LIMITS.COMMENT_MIN ? rawComment : 'Ziyaret notu';
+      const photos = normalizePhotoList(raw.photos);
+      const receiptImage = normalizeImageDataUrl(raw.receiptImage);
+      const receiptNote =
+        typeof raw.receiptNote === 'string'
+          ? raw.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
+          : '';
+      const socialUrls = normalizeReviewSocialUrlsFromDb(raw.socialUrls, raw.socialUrl);
+      const socialUrl = socialUrls[0] || '';
+      const likeCount = Math.max(0, Math.round(Number(raw.likeCount || 0)));
+      const createdAt = normalizeTimestamp(raw.createdAt, now);
+      const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
+
+      revStmts.push({
+        sql: `INSERT INTO reviews (
+                id, place_id, owner_id, author_name, rating, price_rating,
+                comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                rating = excluded.rating,
+                price_rating = excluded.price_rating,
+                comment = excluded.comment,
+                photos_json = excluded.photos_json,
+                receipt_image = excluded.receipt_image,
+                receipt_note = excluded.receipt_note,
+                social_url = COALESCE(NULLIF(excluded.social_url, ''), reviews.social_url),
+                social_urls_json = CASE WHEN excluded.social_urls_json != '[]' THEN excluded.social_urls_json ELSE reviews.social_urls_json END,
+                like_count = MAX(reviews.like_count, excluded.like_count),
+                updated_at = MAX(reviews.updated_at, excluded.updated_at)`,
+        args: [
+          reviewId,
+          placeId,
+          ownerId,
+          rAuthor,
+          rating,
+          priceRating ?? null,
+          comment,
+          JSON.stringify(photos),
+          receiptImage,
+          receiptNote,
+          socialUrl,
+          JSON.stringify(socialUrls),
+          likeCount,
+          createdAt,
+          updatedAt,
+        ],
+      });
+      affectedPlaceIds.add(placeId);
+      reviewsUpserted += 1;
+    }
+
+    if (revStmts.length > 0) {
+      await client.batch(revStmts, 'write');
+    }
+  }
+
+  for (const pid of affectedPlaceIds) {
+    await recomputePlaceAggregates(client, pid, now, true);
+  }
+
+  const wishlistList = Array.isArray(chunk.wishlistPlaces) ? chunk.wishlistPlaces.slice(0, 100) : [];
+  if (wishlistList.length > 0) {
+    const wishStmts = [];
+    for (const raw of wishlistList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const placeId = assertValidDocId(raw.id, 'mekân');
+      const rawName = typeof raw.name === 'string' ? raw.name.trim() : '';
+      const cleanName = (rawName.length >= SERVER_LIMITS.NAME_MIN ? rawName : 'Mekan').slice(
+        0,
+        SERVER_LIMITS.NAME_MAX
+      );
+      const cleanCategory = normalizeCategory(raw.category);
+      const { cuisineTypes, cuisineType } = normalizeCuisineTags(raw.cuisineTypes, raw.cuisineType);
+      const cleanArea =
+        typeof raw.locationArea === 'string'
+          ? raw.locationArea.trim().slice(0, SERVER_LIMITS.LOCATION_AREA_MAX)
+          : '';
+      const cleanLat = normalizeCoord(raw.lat, -90, 90);
+      const cleanLng = normalizeCoord(raw.lng, -180, 180);
+      const cleanMapsUrl = normalizeSafeUrl(raw.mapsUrl, SERVER_LIMITS.MAPS_URL_MAX);
+      const cleanMapsUrlOwnerId = cleanMapsUrl
+        ? typeof raw.mapsUrlOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.mapsUrlOwnerId)
+          ? raw.mapsUrlOwnerId
+          : userId
+        : '';
+      const promoLinks = normalizePromoLinks(
+        raw.promoLinks,
+        raw.promoUrl,
+        raw.promoUrlOwnerId,
+        userId,
+        authorName,
+        normalizeTimestamp(raw.createdAt, now)
+      );
+      const cleanPromoUrl = promoLinks[0]?.url || '';
+      const cleanPromoUrlOwnerId = promoLinks[0]?.ownerId || '';
+      const promoLinksJson = JSON.stringify(promoLinks);
+      const cleanExtraInfo =
+        typeof raw.extraInfo === 'string'
+          ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
+          : '';
+      const cleanCover = normalizeImageDataUrl(raw.coverImage);
+      const cleanCoverOwnerId = cleanCover
+        ? typeof raw.coverImageOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.coverImageOwnerId)
+          ? raw.coverImageOwnerId
+          : userId
+        : '';
+      const cleanComment =
+        typeof raw.latestComment === 'string'
+          ? raw.latestComment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
+          : '';
+      const createdAt = normalizeTimestamp(raw.createdAt, now);
+      const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
+
+      wishStmts.push({
+        sql: `INSERT INTO user_wishlist (
+                user_id, place_id, owner_id, author_name, name, category,
+                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                extra_info, cover_image, cover_image_owner_id, latest_comment,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(user_id, place_id) DO NOTHING`,
+        args: [
+          userId,
+          placeId,
+          userId,
+          authorName,
+          cleanName,
+          cleanCategory,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          cleanMapsUrlOwnerId,
+          cleanPromoUrl,
+          cleanPromoUrlOwnerId,
+          promoLinksJson,
+          cleanExtraInfo,
+          cleanCover,
+          cleanCoverOwnerId,
+          cleanComment,
+          createdAt,
+          updatedAt,
+        ],
+      });
+      wishlistUpserted += 1;
+    }
+
+    if (wishStmts.length > 0) {
+      await client.batch(wishStmts, 'write');
+    }
+  }
+
+  const favIds = Array.isArray(chunk.favoritePlaceIds) ? chunk.favoritePlaceIds.slice(0, 500) : [];
+  if (favIds.length > 0) {
+    const favStmts = [];
+    for (const id of favIds) {
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) continue;
+      favStmts.push({
+        sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
+              SELECT id, ?, ? FROM places WHERE id = ? AND NOT (visit_status = 'wishlist' AND review_count = 0)`,
+        args: [userId, now, id],
+      });
+      favoritesUpserted += 1;
+    }
+    if (favStmts.length > 0) {
+      await client.batch(favStmts, 'write');
+    }
+  }
+
+  const likedKeys = Array.isArray(chunk.likedReviewKeys) ? chunk.likedReviewKeys.slice(0, 500) : [];
+  if (likedKeys.length > 0) {
+    const likeStmts = [];
+    for (const k of likedKeys) {
+      if (typeof k !== 'string' || !/^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/.test(k)) {
+        continue;
+      }
+      const [placeId, reviewId] = k.split(':');
+      likeStmts.push({
+        sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at)
+              SELECT id, place_id, ?, ? FROM reviews WHERE id = ? AND place_id = ? AND owner_id != ?`,
+        args: [userId, now, reviewId, placeId, userId],
+      });
+      reviewLikesUpserted += 1;
+    }
+    if (likeStmts.length > 0) {
+      await client.batch(likeStmts, 'write');
+    }
+  }
+
+  return {
+    placesUpserted,
+    reviewsUpserted,
+    wishlistUpserted,
+    favoritesUpserted,
+    reviewLikesUpserted,
+  };
+}
+
+export async function exportBackupData(userId?: string | null): Promise<{
+  version: number;
+  exportedAt: string;
+  places: PlaceDto[];
+  reviews: ReviewDto[];
+}> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const [placesRes, reviewsRes, wishlistRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
+            FROM places p
+            LEFT JOIN (
+              SELECT place_id, COUNT(*) AS cnt FROM place_favorites GROUP BY place_id
+            ) fc ON fc.place_id = p.id
+            ORDER BY p.updated_at DESC`,
+      args: [],
+    }),
+    client.execute({ sql: `SELECT * FROM reviews ORDER BY created_at DESC`, args: [] }),
+    userId
+      ? client.execute({
+          sql: `SELECT * FROM user_wishlist WHERE user_id = ? ORDER BY updated_at DESC`,
+          args: [userId],
+        })
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  const placeMap = new Map<string, PlaceDto>();
+  for (const row of placesRes.rows) {
+    const p = rowToPlace(row);
+    placeMap.set(p.id, p);
+  }
+  for (const row of wishlistRes.rows) {
+    const wp = rowToWishlistPlace(row);
+    if (!placeMap.has(wp.id)) {
+      placeMap.set(wp.id, wp);
+    }
+  }
+
+  return {
+    version: 6,
+    exportedAt: new Date().toISOString(),
+    places: Array.from(placeMap.values()),
+    reviews: reviewsRes.rows.map((row) => rowToReview(row)),
+  };
+}
+
+export async function importBackupData(
+  userId: string,
+  authorName: string,
+  places: Array<Record<string, unknown>>,
+  reviews: Array<Record<string, unknown>>
+): Promise<number> {
+  const reviewsByPlace = new Map<string, Array<Record<string, unknown>>>();
+  for (const r of reviews) {
+    if (r && typeof r.placeId === 'string' && typeof r.comment === 'string') {
+      const list = reviewsByPlace.get(r.placeId) || [];
+      list.push(r);
+      reviewsByPlace.set(r.placeId, list);
+    }
+  }
+
+  let imported = 0;
+  for (const p of places) {
+    if (!p || typeof p.name !== 'string' || p.name.trim().length < SERVER_LIMITS.NAME_MIN) continue;
+    const oldId = typeof p.id === 'string' ? p.id : '';
+    const related = reviewsByPlace.get(oldId) || [];
+    const firstRev = related[0];
+    const isWishlist = p.visitStatus === 'wishlist' && related.length === 0;
+    const comment = String(
+      firstRev?.comment || p.latestComment || (isWishlist ? '' : 'Ziyaret notu')
+    ).trim();
+    const avgRating = Number(p.avgRating || 0);
+    const derivedRating =
+      normalizeOptionalRating(firstRev?.rating) ||
+      (avgRating >= 4.5 ? 5 : avgRating >= 3.5 ? 4 : avgRating >= 2.5 ? 3 : avgRating >= 1.5 ? 2 : 1);
+    const avgPrice = Number(p.avgPriceRating || 0);
+    const derivedPrice =
+      normalizeOptionalRating(firstRev?.priceRating) ||
+      (avgPrice > 0
+        ? avgPrice >= 4.5
+          ? 5
+          : avgPrice >= 3.5
+            ? 4
+            : avgPrice >= 2.5
+              ? 3
+              : avgPrice >= 1.5
+                ? 2
+                : 1
+        : undefined);
+
+    const seenSocialKeys = new Set<string>();
+    const cleanCardPromo = normalizeSafeUrl(p.promoUrl, SERVER_LIMITS.PROMO_URL_MAX);
+    if (cleanCardPromo) seenSocialKeys.add(normalizePromoUrlKey(cleanCardPromo));
+    const firstRevSocials = normalizeReviewSocialUrlsFromDb(
+      firstRev?.socialUrls,
+      firstRev?.socialUrl
+    ).filter((u) => {
+      const k = normalizeLinkDedupeKey(u);
+      if (!k || seenSocialKeys.has(k)) return false;
+      seenSocialKeys.add(k);
+      return true;
+    });
+
+    const { placeId } = await createPlace(userId, authorName, {
+      name: p.name,
+      category: p.category,
+      visitStatus: isWishlist ? 'wishlist' : 'visited',
+      cuisineType: p.cuisineType,
+      cuisineTypes: p.cuisineTypes,
+      locationArea: p.locationArea,
+      lat: p.lat,
+      lng: p.lng,
+      mapsUrl: p.mapsUrl,
+      promoUrl: p.promoUrl,
+      extraInfo: p.extraInfo,
+      initialRating: derivedRating,
+      initialPriceRating: isWishlist ? undefined : derivedPrice,
+      initialComment: isWishlist ? comment : comment.length >= 2 ? comment : 'Ziyaret notu',
+      photos: Array.isArray(firstRev?.photos)
+        ? firstRev.photos
+        : p.coverImage
+          ? [p.coverImage]
+          : [],
+      receiptImage: firstRev?.receiptImage,
+      receiptNote: firstRev?.receiptNote,
+      initialSocialUrls: firstRevSocials,
+    });
+
+    for (const extraRev of related.slice(1)) {
+      const extraSocials = normalizeReviewSocialUrlsFromDb(
+        extraRev.socialUrls,
+        extraRev.socialUrl
+      ).filter((u) => {
+        const k = normalizeLinkDedupeKey(u);
+        if (!k || seenSocialKeys.has(k)) return false;
+        seenSocialKeys.add(k);
+        return true;
+      });
+
+      await addReviewToPlace(userId, authorName, {
+        placeId,
+        rating: extraRev.rating,
+        priceRating: extraRev.priceRating,
+        comment:
+          typeof extraRev.comment === 'string' && extraRev.comment.trim().length >= 2
+            ? extraRev.comment
+            : 'Ziyaret notu',
+        photos: extraRev.photos,
+        receiptImage: extraRev.receiptImage,
+        receiptNote: extraRev.receiptNote,
+        ...(extraSocials.length > 0 ? { socialUrls: extraSocials } : {}),
+      });
+    }
+
+    imported += 1;
+  }
+
+  return imported;
+}
