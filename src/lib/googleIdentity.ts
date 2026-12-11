@@ -54,8 +54,24 @@ export function isInAppBrowser(): boolean {
 
 export function isGisEnabledHost(): boolean {
   if (typeof window === 'undefined') return false;
+  if (import.meta.env.VITE_ENABLE_GIS === 'false') return false;
+  if (import.meta.env.VITE_ENABLE_GIS === 'true') return true;
   const host = window.location.hostname.toLowerCase();
-  return host === 'likeit-mekan.vercel.app' || import.meta.env.VITE_ENABLE_GIS === 'true';
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+    host.endsWith('.local') ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.usercontent.goog') ||
+    host.endsWith('.firebaseapp.com') ||
+    host.endsWith('.web.app')
+  ) {
+    return false;
+  }
+  return host.endsWith('.vercel.app') || window.location.protocol === 'https:';
 }
 
 export function loadGoogleIdentityApi(): Promise<GoogleAccountsIdApi> {

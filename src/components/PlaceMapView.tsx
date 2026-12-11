@@ -1,6 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,7 +25,14 @@ import {
   Wine,
   X,
 } from 'lucide-react';
+import { GooglePlaceMapCanvas } from './GooglePlaceMapCanvas';
 import { PriceRatingDisplay } from './PriceRating';
+import type {
+  MapCameraHandle,
+  MappedEntry,
+  PinTone,
+  PlaceMapEntry,
+} from '../lib/mapViewTypes';
 import {
   formatDistanceLabel,
   haversineDistanceKm,
@@ -45,10 +50,7 @@ import {
 import type { AppTheme } from '../lib/theme';
 import { getCategoryLabel, type PlaceCategory, type PlaceItem } from '../types/place';
 
-export interface PlaceMapEntry {
-  place: PlaceItem;
-  distanceKm: number | null;
-}
+export type { PlaceMapEntry };
 
 export interface PlaceMapViewProps {
   entries: PlaceMapEntry[];
@@ -60,33 +62,13 @@ export interface PlaceMapViewProps {
   favoritePlaceIdSet: Set<string>;
   userCoords: { lat: number; lng: number } | null;
   locatingUser: boolean;
+  googleQuotaExceeded?: boolean;
   onRequestUserLocation: () => void;
   onOpenDetail: (place: PlaceItem, options?: { openReviewForm?: boolean }) => void;
   onToggleWishlist: (place: PlaceItem) => void;
   onToggleFavorite: (place: PlaceItem) => void;
   onAddPlace?: () => void;
 }
-
-type PinTone = 'favorite' | 'visited' | 'wishlist' | 'neutral';
-
-interface MappedEntry extends PlaceMapEntry {
-  lat: number;
-  lng: number;
-  tone: PinTone;
-  isWishlistPlace: boolean;
-  isMyReviewed: boolean;
-  isMarkedWishlist: boolean;
-  isFavorited: boolean;
-}
-
-const DEFAULT_CENTER: [number, number] = [39.9255, 32.8662]; // Türkiye merkezi
-const DEFAULT_ZOOM = 6;
-
-const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION = '&copy; OpenStreetMap katkıda bulunanlar';
-const ARCGIS_FALLBACK_TILE_URL =
-  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
-const ARCGIS_ATTRIBUTION = '&copy; Esri &amp; OpenStreetMap';
 
 const RESOLVED_COORDS_CACHE_KEY = 'gurme_resolved_map_coords_v2';
 const RESOLVED_COORDS_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -158,13 +140,6 @@ function writeResolvedCoordsCacheEntry(mapsUrl: string, lat: number | null, lng:
   }
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function buildDirectionsUrl(place: PlaceItem, lat?: number, lng?: number): string {
   if (place.mapsUrl && /^https?:\/\//i.test(place.mapsUrl)) {
@@ -199,103 +174,6 @@ function CategoryThumbIcon({ category, className }: { category: PlaceCategory; c
   return <Utensils className={className} />;
 }
 
-function getPinPalette(tone: PinTone, hasRating: boolean) {
-  if (tone === 'favorite') {
-    return { bg: '#e11d48', border: '#ffffff', text: '#ffffff' };
-  }
-  if (tone === 'wishlist') {
-    return { bg: '#ea580c', border: '#ffffff', text: '#ffffff' };
-  }
-  if (tone === 'visited') {
-    return { bg: '#0284c7', border: '#ffffff', text: '#ffffff' };
-  }
-  if (hasRating) {
-    return { bg: '#047857', border: '#ffffff', text: '#ffffff' };
-  }
-  return { bg: '#475569', border: '#ffffff', text: '#ffffff' };
-}
-
-function getPinGlyphSvg(tone: PinTone): string {
-  if (tone === 'favorite') {
-    return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
-  }
-  if (tone === 'wishlist') {
-    return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>';
-  }
-  if (tone === 'visited') {
-    return '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  }
-  return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>';
-}
-
-function createPlaceDivIcon(entry: MappedEntry, selected: boolean): L.DivIcon {
-  const { place, tone } = entry;
-  const hasRating = place.reviewCount > 0 && place.avgRating > 0;
-  const palette = getPinPalette(tone, hasRating);
-  const labelText = hasRating ? place.avgRating.toFixed(1) : '';
-  const width = labelText ? 54 : 30;
-  const height = 34;
-  const scaleTransform = selected ? 'scale(1.18)' : 'scale(1)';
-  const ringShadow = selected
-    ? '0 0 0 3px rgba(15,23,42,0.28), 0 8px 18px rgba(15,23,42,0.34)'
-    : '0 4px 10px rgba(15,23,42,0.28)';
-
-  const html = `
-    <div style="display:flex;flex-direction:column;align-items:center;transform:${scaleTransform};transform-origin:bottom center;transition:transform 150ms cubic-bezier(0.16,1,0.3,1);">
-      <div style="height:28px;min-width:${labelText ? '48px' : '28px'};padding:${labelText ? '0 8px' : '0'};border-radius:9999px;background:${palette.bg};color:${palette.text};border:2px solid ${palette.border};box-shadow:${ringShadow};display:inline-flex;align-items:center;justify-content:center;gap:4px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;font-weight:700;line-height:1;">
-        ${getPinGlyphSvg(tone)}
-        ${labelText ? `<span>${escapeHtml(labelText)}</span>` : ''}
-      </div>
-      <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid ${palette.bg};margin-top:-1px;filter:drop-shadow(0 2px 2px rgba(15,23,42,0.2));"></div>
-    </div>
-  `;
-
-  return L.divIcon({
-    className: 'gurme-map-marker',
-    html,
-    iconSize: [width, height],
-    iconAnchor: [width / 2, height],
-  });
-}
-
-function createClusterDivIcon(items: MappedEntry[], isDark: boolean): L.DivIcon {
-  const counts: Record<PinTone, number> = {
-    favorite: 0,
-    visited: 0,
-    wishlist: 0,
-    neutral: 0,
-  };
-  for (const item of items) {
-    counts[item.tone] += 1;
-  }
-
-  let primaryColor = '#047857';
-  if (counts.favorite > 0 && counts.favorite >= items.length / 2) {
-    primaryColor = '#e11d48';
-  } else if (counts.wishlist > 0 && counts.wishlist >= items.length / 2) {
-    primaryColor = '#ea580c';
-  } else if (counts.visited > 0 && counts.visited >= items.length / 2) {
-    primaryColor = '#0284c7';
-  }
-
-  const size = items.length >= 25 ? 44 : 38;
-  const ringBorder = isDark ? 'rgba(255,255,255,0.88)' : '#ffffff';
-  const halo = isDark ? 'rgba(16,185,129,0.26)' : 'rgba(4,120,87,0.2)';
-
-  const html = `
-    <div style="width:${size}px;height:${size}px;border-radius:9999px;background:${primaryColor};color:#ffffff;border:2.5px solid ${ringBorder};box-shadow:0 0 0 5px ${halo}, 0 6px 14px rgba(15,23,42,0.28);display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;">
-      ${items.length}
-    </div>
-  `;
-
-  return L.divIcon({
-    className: 'gurme-map-cluster',
-    html,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
-  });
-}
-
 export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   entries,
   theme,
@@ -306,19 +184,14 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   favoritePlaceIdSet,
   userCoords,
   locatingUser,
+  googleQuotaExceeded = false,
   onRequestUserLocation,
   onOpenDetail,
   onToggleWishlist,
   onToggleFavorite,
   onAddPlace,
 }) => {
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
-  const userLayerRef = useRef<L.LayerGroup | null>(null);
-  const lastFittedSignatureRef = useRef<string>('');
-  const userMovedMapRef = useRef<boolean>(false);
+  const cameraRef = useRef<MapCameraHandle | null>(null);
   const attemptedAutoResolveRef = useRef<Set<string>>(new Set());
   const isMountedRef = useRef<boolean>(true);
   const autoResolveRunningRef = useRef<boolean>(false);
@@ -326,6 +199,9 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   const actorRef = useRef(actor);
   actorRef.current = actor;
   const canPersistRecordRef = useRef<(place: PlaceItem) => boolean>(() => false);
+
+  const googleMapsApiKey =
+    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
 
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [selectedClusterIds, setSelectedClusterIds] = useState<string[] | null>(null);
@@ -659,284 +535,45 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
     });
   }, [unmappedWithMapsUrl, autoResolveTick]);
 
-  const fitMapToEntries = useCallback(
-    (targetMap: L.Map, targetEntries: MappedEntry[], includeUser: boolean) => {
-      const points: L.LatLngExpression[] = targetEntries.map((item) => [item.lat, item.lng]);
-      if (includeUser && userCoords) {
-        points.push([userCoords.lat, userCoords.lng]);
-      }
-
-      if (points.length === 0) {
-        if (userCoords) {
-          targetMap.setView([userCoords.lat, userCoords.lng], 13, { animate: true });
-        } else {
-          targetMap.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: false });
-        }
-        return;
-      }
-
-      if (points.length === 1) {
-        targetMap.setView(points[0], 14, { animate: true });
-        return;
-      }
-
-      const bounds = L.latLngBounds(points);
-      if (bounds.isValid()) {
-        targetMap.fitBounds(bounds, {
-          padding: [48, 48],
-          maxZoom: 15,
-          animate: true,
-        });
-      }
-    },
-    [userCoords]
-  );
-
-  const renderClusters = useCallback(() => {
-    const map = mapInstanceRef.current;
-    const layer = markersLayerRef.current;
-    if (!map || !layer) return;
-
-    layer.clearLayers();
-
-    if (mappedEntries.length === 0) return;
-
-    const zoom = map.getZoom();
-    const cellSizePx = zoom >= 16 ? 20 : zoom >= 14 ? 38 : 48;
-    const buckets = new Map<string, MappedEntry[]>();
-
-    for (const item of mappedEntries) {
-      const point = map.latLngToLayerPoint([item.lat, item.lng]);
-      const cellX = Math.floor(point.x / cellSizePx);
-      const cellY = Math.floor(point.y / cellSizePx);
-      const key = `${cellX}:${cellY}`;
-      const existing = buckets.get(key);
-      if (existing) {
-        existing.push(item);
-      } else {
-        buckets.set(key, [item]);
-      }
-    }
-
-    for (const items of buckets.values()) {
-      if (items.length === 1) {
-        const entry = items[0];
-        const isSelected = selectedPlaceId === entry.place.id;
-        const marker = L.marker([entry.lat, entry.lng], {
-          icon: createPlaceDivIcon(entry, isSelected),
-          zIndexOffset: isSelected ? 1000 : entry.tone === 'favorite' ? 200 : 0,
-        });
-
-        marker.bindTooltip(escapeHtml(entry.place.name), {
-          direction: 'top',
-          offset: [0, -34],
-          opacity: 0.94,
-          className: 'gurme-map-tooltip',
-        });
-
-        marker.on('click', (ev) => {
-          L.DomEvent.stopPropagation(ev);
-          setSelectedClusterIds(null);
-          setSelectedPlaceId(entry.place.id);
-          setShowMissingPanel(false);
-          setShowSuspiciousPanel(false);
-        });
-
-        marker.addTo(layer);
-      } else {
-        let sumLat = 0;
-        let sumLng = 0;
-        for (const item of items) {
-          sumLat += item.lat;
-          sumLng += item.lng;
-        }
-        const centerLat = sumLat / items.length;
-        const centerLng = sumLng / items.length;
-
-        const clusterMarker = L.marker([centerLat, centerLng], {
-          icon: createClusterDivIcon(items, isDarkMap),
-          zIndexOffset: 300,
-        });
-
-        clusterMarker.on('click', (ev) => {
-          L.DomEvent.stopPropagation(ev);
-          setShowMissingPanel(false);
-          setShowSuspiciousPanel(false);
-          const bounds = L.latLngBounds(items.map((item) => [item.lat, item.lng] as [number, number]));
-          const latSpan = Math.abs(bounds.getNorth() - bounds.getSouth());
-          const lngSpan = Math.abs(bounds.getEast() - bounds.getWest());
-          const areIdenticalSpot = latSpan < 0.00025 && lngSpan < 0.00025;
-
-          if (!areIdenticalSpot && map.getZoom() < 16) {
-            setSelectedPlaceId(null);
-            setSelectedClusterIds(null);
-            map.flyToBounds(bounds, {
-              padding: [64, 64],
-              maxZoom: 17,
-              duration: 0.4,
-            });
-          } else {
-            setSelectedPlaceId(null);
-            setSelectedClusterIds(items.map((i) => i.place.id));
-          }
-        });
-
-        clusterMarker.addTo(layer);
-      }
-    }
-  }, [mappedEntries, selectedPlaceId, isDarkMap]);
-
-  const renderClustersRef = useRef(renderClusters);
-  renderClustersRef.current = renderClusters;
-
-  useEffect(() => {
-    const container = mapContainerRef.current;
-    if (!container || mapInstanceRef.current) return;
-
-    const map = L.map(container, {
-      center: DEFAULT_CENTER,
-      zoom: DEFAULT_ZOOM,
-      zoomControl: false,
-      attributionControl: true,
-    });
-
-    let tileErrorCount = 0;
-    let usingFallbackTiles = false;
-    const tileLayer = L.tileLayer(OSM_TILE_URL, {
-      attribution: OSM_ATTRIBUTION,
-      maxZoom: 19,
-    }).addTo(map);
-
-    tileLayer.on('tileload', () => {
-      tileErrorCount = 0;
-    });
-
-    tileLayer.on('tileerror', () => {
-      if (usingFallbackTiles) return;
-      tileErrorCount += 1;
-      if (tileErrorCount >= 3) {
-        usingFallbackTiles = true;
-        tileLayer.setUrl(ARCGIS_FALLBACK_TILE_URL);
-        map.attributionControl?.removeAttribution(OSM_ATTRIBUTION);
-        map.attributionControl?.addAttribution(ARCGIS_ATTRIBUTION);
-      }
-    });
-
-    const markersLayer = L.layerGroup().addTo(map);
-    const userLayer = L.layerGroup().addTo(map);
-
-    map.on('dragstart', () => {
-      userMovedMapRef.current = true;
-    });
-
-    map.on('zoomend moveend', () => {
-      renderClustersRef.current();
-    });
-
-    map.on('click', () => {
-      setSelectedPlaceId(null);
-      setSelectedClusterIds(null);
-      setShowMissingPanel(false);
-      setShowSuspiciousPanel(false);
-    });
-
-    mapInstanceRef.current = map;
-    tileLayerRef.current = tileLayer;
-    markersLayerRef.current = markersLayer;
-    userLayerRef.current = userLayer;
-
-    const handleResize = () => {
-      map.invalidateSize();
-    };
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
-    resizeObserver?.observe(container);
-
-    return () => {
-      resizeObserver?.disconnect();
-      map.remove();
-      mapInstanceRef.current = null;
-      tileLayerRef.current = null;
-      markersLayerRef.current = null;
-      userLayerRef.current = null;
-    };
+  const handleSelectPlaceFromMap = useCallback((placeId: string | null) => {
+    setShowMissingPanel(false);
+    setShowSuspiciousPanel(false);
+    setSelectedPlaceId(placeId);
   }, []);
 
-  useEffect(() => {
-    renderClusters();
-  }, [renderClusters]);
+  const handleSelectClusterFromMap = useCallback((placeIds: string[] | null) => {
+    setShowMissingPanel(false);
+    setShowSuspiciousPanel(false);
+    setSelectedClusterIds(placeIds);
+  }, []);
 
-  useEffect(() => {
-    userMovedMapRef.current = false;
-  }, [activeFilter]);
-
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-
-    const fitTargets = turkeyEntries.length > 0 ? turkeyEntries : mappedEntries;
-    const signature = fitTargets
-      .map((item) => `${item.place.id}:${item.lat.toFixed(4)},${item.lng.toFixed(4)}`)
-      .join('|');
-    if (lastFittedSignatureRef.current === signature) return;
-    const hadNoneBefore = lastFittedSignatureRef.current === '';
-    lastFittedSignatureRef.current = signature;
-
-    if (!userMovedMapRef.current || hadNoneBefore) {
-      fitMapToEntries(map, fitTargets, Boolean(userCoords));
-    }
-  }, [mappedEntries, turkeyEntries, userCoords, fitMapToEntries]);
-
-  useEffect(() => {
-    const userLayer = userLayerRef.current;
-    if (!userLayer) return;
-    userLayer.clearLayers();
-    if (!userCoords) return;
-
-    L.circleMarker([userCoords.lat, userCoords.lng], {
-      radius: 16,
-      stroke: false,
-      fillColor: '#0ea5e9',
-      fillOpacity: 0.2,
-      interactive: false,
-    }).addTo(userLayer);
-
-    L.circleMarker([userCoords.lat, userCoords.lng], {
-      radius: 7,
-      color: '#ffffff',
-      weight: 2.5,
-      fillColor: '#0284c7',
-      fillOpacity: 1,
-    })
-      .bindTooltip('Konumunuz', { direction: 'top', offset: [0, -8] })
-      .addTo(userLayer);
-  }, [userCoords]);
+  const handleMapCanvasClick = useCallback(() => {
+    setSelectedPlaceId(null);
+    setSelectedClusterIds(null);
+    setShowMissingPanel(false);
+    setShowSuspiciousPanel(false);
+  }, []);
 
   const handleFitAll = () => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-    userMovedMapRef.current = false;
-    fitMapToEntries(map, turkeyEntries.length > 0 ? turkeyEntries : mappedEntries, Boolean(userCoords));
+    cameraRef.current?.fitAll(
+      turkeyEntries.length > 0 ? turkeyEntries : mappedEntries,
+      userCoords
+    );
   };
 
   const handleCenterOnUser = () => {
-    const map = mapInstanceRef.current;
-    if (userCoords && map) {
-      userMovedMapRef.current = true;
-      map.flyTo([userCoords.lat, userCoords.lng], 14, { duration: 0.45 });
+    if (userCoords && cameraRef.current) {
+      cameraRef.current.panToUser(userCoords);
       return;
     }
     onRequestUserLocation();
   };
 
   const handleFocusOutlierOnMap = (entry: MappedEntry) => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-    userMovedMapRef.current = true;
     setShowSuspiciousPanel(false);
     setSelectedClusterIds(null);
     setSelectedPlaceId(entry.place.id);
-    map.flyTo([entry.lat, entry.lng], 14, { duration: 0.55 });
+    cameraRef.current?.focusEntry(entry);
   };
 
   const handleResolveOutlier = async (entry: MappedEntry) => {
@@ -1168,7 +805,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-zinc-400">
           <span className="hidden sm:inline-flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-full bg-sky-600 inline-block" aria-hidden="true" />
             Gittiklerim
@@ -1359,23 +996,45 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
       )}
 
       {/* Map Canvas Container */}
-      <div
-        className={`relative isolate z-0 h-[calc(100dvh-285px)] min-h-[430px] max-h-[680px] lg:h-[calc(100vh-250px)] lg:min-h-[540px] lg:max-h-[780px] w-full ${
-          isDarkMap ? 'gurme-map-dark' : ''
-        }`}
-      >
-        <div
-          ref={mapContainerRef}
-          aria-label="Mekan harita görünümü"
-          className="h-full w-full relative isolate z-0"
-        />
+      <div className="relative isolate z-0 h-[calc(100dvh-285px)] min-h-[430px] max-h-[680px] lg:h-[calc(100vh-250px)] lg:min-h-[540px] lg:max-h-[780px] w-full">
+        {googleMapsApiKey ? (
+          <GooglePlaceMapCanvas
+            ref={cameraRef}
+            apiKey={googleMapsApiKey}
+            mappedEntries={mappedEntries}
+            turkeyEntries={turkeyEntries}
+            activeFilter={activeFilter}
+            isDarkMap={isDarkMap}
+            userCoords={userCoords}
+            selectedPlaceId={selectedPlaceId}
+            onSelectPlace={handleSelectPlaceFromMap}
+            onSelectCluster={handleSelectClusterFromMap}
+            onMapClick={handleMapCanvasClick}
+          />
+        ) : (
+          <div className="h-full w-full flex items-center justify-center p-4 bg-[var(--app-surface-subtle)]">
+            <div className="max-w-sm w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 text-center space-y-2 shadow-sm">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/12 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                Google Maps anahtarı bulunamadı
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+                {googleQuotaExceeded
+                  ? 'Google Maps Platform kotasına ulaşıldı.'
+                  : 'Haritayı görüntülemek için VITE_GOOGLE_MAPS_API_KEY ortam değişkeni tanımlanmalıdır.'}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Floating Map Controls (Top-Right) */}
         <div className="absolute top-3 right-3 z-20 flex flex-col gap-1.5">
           <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-translucent)] backdrop-blur-md shadow-md overflow-hidden flex flex-col">
             <button
               type="button"
-              onClick={() => mapInstanceRef.current?.zoomIn()}
+              onClick={() => cameraRef.current?.zoomIn()}
               aria-label="Haritayı yakınlaştır"
               title="Yakınlaştır"
               className="w-10 h-10 flex items-center justify-center text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] border-b border-[var(--app-border)] transition-colors cursor-pointer"
@@ -1384,7 +1043,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => mapInstanceRef.current?.zoomOut()}
+              onClick={() => cameraRef.current?.zoomOut()}
               aria-label="Haritayı uzaklaştır"
               title="Uzaklaştır"
               className="w-10 h-10 flex items-center justify-center text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"

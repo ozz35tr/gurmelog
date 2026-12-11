@@ -261,6 +261,14 @@ export default function App() {
   const [deletingPlace, setDeletingPlace] = useState(false);
   const [deletePlaceError, setDeletePlaceError] = useState<string | null>(null);
   const [theme, setTheme] = useState<AppTheme>(() => getStoredTheme());
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   useEffect(() => {
     applyTheme(theme, true);
@@ -446,7 +454,7 @@ export default function App() {
     const hardTimeoutTimer = window.setTimeout(() => {
       setGoogleRedirectPending(false);
       setAuthLoadingStage('idle');
-    }, 10000);
+    }, 20000);
     return () => {
       window.clearTimeout(cancelRevealTimer);
       window.clearTimeout(hardTimeoutTimer);
@@ -952,7 +960,9 @@ export default function App() {
     }
 
     setSigningIn(true);
+    setAuthLoadingStage('google-redirecting');
     setAuthError(null);
+    let transitioningToRedirect = false;
     try {
       await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
       setAuthModalOpen(false);
@@ -964,11 +974,13 @@ export default function App() {
         code === 'auth/operation-not-supported-in-this-environment'
       ) {
         try {
+          transitioningToRedirect = true;
           setGoogleRedirectPending(true);
           setAuthLoadingStage('google-redirecting');
           await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
           return true;
         } catch (redirectErr) {
+          transitioningToRedirect = false;
           setGoogleRedirectPending(false);
           setAuthLoadingStage('idle');
           setAuthError(formatAuthErrorMessage(redirectErr));
@@ -980,6 +992,9 @@ export default function App() {
       }
     } finally {
       setSigningIn(false);
+      if (!transitioningToRedirect) {
+        setAuthLoadingStage('idle');
+      }
     }
   };
 
@@ -1510,6 +1525,22 @@ export default function App() {
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--app-bg)] text-slate-900 dark:text-zinc-100">
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {/* Compact Safe-Area Header */}
       <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-md border-b border-[var(--app-border)] pt-safe">
         <div className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2">
@@ -2517,6 +2548,7 @@ export default function App() {
                 favoritePlaceIdSet={favoritePlaceIdSet}
                 userCoords={userCoords}
                 locatingUser={locatingUser}
+                googleQuotaExceeded={gmpQuotaExceeded}
                 onRequestUserLocation={handleToggleNearMe}
                 onOpenDetail={(targetPlace, options) => {
                   setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
@@ -2690,7 +2722,7 @@ export default function App() {
         >
           <div className="w-full max-w-xs rounded-3xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-2xl p-6 text-center space-y-4">
             <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
-              <div className="absolute inset-0 rounded-full border-2 border-emerald-500/25 border-t-emerald-600 animate-spin" />
+              <div className="absolute inset-0 rounded-full border-[3px] border-emerald-500/20 border-t-emerald-600 dark:border-t-emerald-400 animate-spin" />
               <GourmandLogo className="w-10 h-10" />
             </div>
             <div className="space-y-1.5">

@@ -21,12 +21,32 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';
 
+function isSameOriginAuthProxyHost(host: string): boolean {
+  if (!host) return false;
+  if (import.meta.env.VITE_SAME_ORIGIN_AUTH === 'true') return true;
+  if (import.meta.env.VITE_SAME_ORIGIN_AUTH === 'false') return false;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+    host.endsWith('.local') ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.usercontent.goog') ||
+    host.endsWith('.firebaseapp.com') ||
+    host.endsWith('.web.app')
+  ) {
+    return false;
+  }
+  return host.endsWith('.vercel.app') || window.location.protocol === 'https:';
+}
+
 function resolveAuthDomain(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();
-    // vercel.json proxies /__/auth/* to firebaseapp.com on production Vercel
+    // vercel.json proxies /__/auth/* to firebaseapp.com on Vercel/production hosts
     // so Google auth stays same-origin instead of flashing firebaseapp.com.
-    if (host === 'likeit-mekan.vercel.app') {
+    if (isSameOriginAuthProxyHost(host)) {
       return window.location.host;
     }
   }
