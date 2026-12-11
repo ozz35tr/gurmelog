@@ -6,6 +6,7 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   CheckCircle2,
+  ChevronDown,
   ClipboardPaste,
   ExternalLink,
   Globe,
@@ -232,6 +233,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [addingWishlistPlaceId, setAddingWishlistPlaceId] = useState<string | null>(null);
   const [overrideStrongDuplicate, setOverrideStrongDuplicate] = useState(false);
   const duplicateAlertRef = useRef<HTMLDivElement | null>(null);
+  const [showExtraDetails, setShowExtraDetails] = useState<boolean>(() =>
+    Boolean(initialPrefill?.mapsInput || initialPrefill?.promoInput)
+  );
 
   const trimmedPromoInput = promoInput.trim();
   const rawPreviewMapsUrl = resolvedMapsUrl || cleanMapsUrl;
@@ -276,6 +280,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   useEffect(() => {
     setOverrideStrongDuplicate(false);
   }, [name, locationArea, cleanMapsUrl, resolvedMapsUrl, parsedPromo.url]);
+
+  useEffect(() => {
+    if (linkStatus === 'invalid' || promoLinkStatus === 'invalid') {
+      setShowExtraDetails(true);
+    }
+  }, [linkStatus, promoLinkStatus]);
 
   const latestFormRef = useRef({
     name,
@@ -1196,10 +1206,13 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         </div>
 
         <form
-          ref={contentScrollRef}
           onSubmit={(e) => void handleSubmit(e)}
-          className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+          className="flex-1 flex flex-col min-h-0 overflow-hidden"
         >
+          <div
+            ref={contentScrollRef}
+            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+          >
           {!actor && (
             <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
               <span>
@@ -1766,203 +1779,6 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             )}
           </div>
 
-          {/* Google Maps Share Link */}
-          <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="maps-share-link" className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                Google Haritalar Linki{' '}
-                <span className="font-normal text-slate-500 dark:text-zinc-400">
-                  ({effectiveVisitStatus === 'wishlist' ? 'Seç & Yapıştır' : 'İsteğe Bağlı'})
-                </span>
-              </label>
-              <a
-                href="https://www.google.com/maps"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[34px] shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 border border-sky-600 text-xs font-semibold text-white hover:bg-sky-500 shadow-xs transition-colors"
-              >
-                <span>Google&apos;da Seç</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-              Google Haritalar&apos;dan kopyaladığınız bağlantıyı doğrudan aşağıdaki kutuya yapıştırdığınızda mekan adı ve bölge otomatik doldurulur.
-            </p>
-
-            <div className="flex gap-2">
-              <div className="relative flex-1 min-w-0">
-                <Link2 className="w-4 h-4 text-slate-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={mapsInputRef}
-                  id="maps-share-link"
-                  type="text"
-                  inputMode="url"
-                  autoComplete="off"
-                  value={mapsInput}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    mapsTouchedRef.current = Boolean(val.trim());
-                    if (autoFilledMapsUrlRef.current && val !== autoFilledMapsUrlRef.current) {
-                      autoFilledMapsUrlRef.current = '';
-                    }
-                    setMapsInput(val);
-                  }}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData('text');
-                    if (pasted) {
-                      e.preventDefault();
-                      mapsTouchedRef.current = true;
-                      autoFilledMapsUrlRef.current = '';
-                      setMapsInput(pasted.trim());
-                      setPasteHint(null);
-                    }
-                  }}
-                  placeholder="https://maps.app.goo.gl/..."
-                  className={`w-full min-h-[44px] pl-9 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
-                    !resolvingLink && previewMapsUrl ? 'pr-24' : 'pr-8'
-                  }`}
-                />
-                {resolvingLink && (
-                  <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                )}
-                {!resolvingLink && previewMapsUrl && (
-                  <a
-                    href={previewMapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Harita linkini yeni sekmede aç"
-                    aria-label="Google Haritalar linkini aç"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 border border-emerald-600 text-[11px] font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors whitespace-nowrap"
-                  >
-                    <span>Linki Aç</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                  </a>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handlePasteFromClipboard()}
-                className="min-h-[44px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 border border-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 shadow-xs transition-colors"
-              >
-                <ClipboardPaste className="w-4 h-4 text-white" />
-                <span>Linki Ekle</span>
-              </button>
-            </div>
-
-            {pasteHint && (
-              <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
-                {pasteHint}
-              </p>
-            )}
-
-            {linkStatus === 'invalid' && (
-              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                Geçerli bir Google Haritalar linki gibi görünmüyor; isterseniz alanı temizleyip linksiz kaydedebilirsiniz.
-              </p>
-            )}
-          </div>
-
-          {/* Sosyal Medya */}
-          <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="promo-share-link"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200"
-              >
-                <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 shrink-0" />
-                <span>
-                  Sosyal Medya{' '}
-                  <span className="font-normal text-slate-500 dark:text-zinc-400">(İsteğe Bağlı)</span>
-                </span>
-              </label>
-              {parsedPromo.url && (
-                <a
-                  href={parsedPromo.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={parsedPromo.platform ? `${parsedPromo.platform} bağlantısını aç` : 'Web bağlantısını aç'}
-                  aria-label={parsedPromo.platform ? `${parsedPromo.platform} önizleme bağlantısı` : 'Web bağlantısı önizleme'}
-                  className="min-h-[30px] shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-fuchsia-600 border border-fuchsia-600 text-[11px] font-semibold text-white hover:bg-fuchsia-500 shadow-xs transition-colors"
-                >
-                  <span className="w-4 h-4 rounded bg-white/95 inline-flex items-center justify-center shrink-0">
-                    <PromoPlatformIcon kind={parsedPromo.kind} className="w-3 h-3" />
-                  </span>
-                  <span>{parsedPromo.platform ? `${parsedPromo.platform} Önizle` : 'Önizle'}</span>
-                  <ExternalLink className="w-3 h-3 text-white/90" />
-                </a>
-              )}
-            </div>
-
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-              Instagram linki yapıştırdığınızda mekan adı, türü, bölgesi ve ürün çeşitleri otomatik doldurulmaya çalışılır. YouTube, Facebook veya web sitesi de ekleyebilirsiniz.
-            </p>
-
-            <div className="flex gap-2">
-              <div className="relative flex-1 min-w-0">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
-                  <PromoPlatformIcon kind={parsedPromo.kind} className="w-4 h-4" />
-                </span>
-                <input
-                  ref={promoInputRef}
-                  id="promo-share-link"
-                  type="text"
-                  inputMode="url"
-                  autoComplete="off"
-                  maxLength={STORAGE_LIMITS.PROMO_URL_MAX}
-                  value={promoInput}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    promoTouchedRef.current = Boolean(val.trim());
-                    if (autoFilledPromoUrlRef.current && val !== autoFilledPromoUrlRef.current) {
-                      autoFilledPromoUrlRef.current = '';
-                    }
-                    setPromoInput(val);
-                    setPromoPasteHint(null);
-                  }}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData('text');
-                    if (pasted) {
-                      e.preventDefault();
-                      promoTouchedRef.current = true;
-                      autoFilledPromoUrlRef.current = '';
-                      setPromoInput(pasted.trim());
-                      setPromoPasteHint(null);
-                    }
-                  }}
-                  placeholder="https://... (Instagram, YouTube, Facebook veya web linki)"
-                  className="w-full min-h-[44px] pl-9 pr-8 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-                {resolvingSocial && (
-                  <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
-                )}
-                {!resolvingSocial && promoLinkStatus === 'valid' && (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handlePastePromoFromClipboard()}
-                className="min-h-[44px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 border border-violet-600 text-xs font-semibold text-white hover:bg-violet-500 shadow-xs transition-colors"
-              >
-                <ClipboardPaste className="w-4 h-4 text-white" />
-                <span>Yapıştır</span>
-              </button>
-            </div>
-
-            {promoPasteHint && (
-              <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
-                {promoPasteHint}
-              </p>
-            )}
-
-            {promoLinkStatus === 'invalid' && (
-              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                Geçerli bir sosyal medya linki girin (Instagram, YouTube, Facebook veya web); isterseniz boş bırakabilirsiniz.
-              </p>
-            )}
-          </div>
-
           {/* İşletme / Mekân Türü */}
           <div className="space-y-2">
             <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
@@ -2326,27 +2142,247 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             )}
           </div>
 
-          <PhotoUploader
-            photos={photos}
-            onChange={(next) => {
-              photosTouchedRef.current = true;
-              setPhotos(next);
-            }}
-            label={
-              effectiveVisitStatus === 'wishlist'
-                ? `Mekân Fotoğrafı (İsteğe Bağlı · en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
-                : undefined
-            }
-          />
+          {/* Aşamalı Ek Detaylar: Harita Linki, Sosyal Medya, Fotoğraf & Fiş */}
+          <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowExtraDetails((prev) => !prev)}
+              aria-expanded={showExtraDetails}
+              className="w-full min-h-[46px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <span className="block text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                  Ek Detaylar (Harita Linki, Sosyal Medya, Fotoğraf{effectiveVisitStatus === 'visited' ? ', Fiş' : ''})
+                </span>
+                {!showExtraDetails && (
+                  <span className="block text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                    {[
+                      cleanMapsUrl ? 'Harita linki ✓' : '',
+                      parsedPromo.url ? 'Sosyal link ✓' : '',
+                      photos.length > 0 ? `${photos.length} fotoğraf ✓` : '',
+                      effectiveVisitStatus === 'visited' && (receiptImage || receiptNote.trim())
+                        ? 'Fiş ✓'
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'İsteğe bağlı — konum, fotoğraf veya fiş eklemek için açın'}
+                  </span>
+                )}
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 dark:text-zinc-400 shrink-0 transition-transform ${
+                  showExtraDetails ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
 
-          {effectiveVisitStatus === 'visited' && (
-            <ReceiptUploader
-              receiptImage={receiptImage}
-              receiptNote={receiptNote}
-              onImageChange={setReceiptImage}
-              onNoteChange={setReceiptNote}
-            />
-          )}
+            {showExtraDetails && (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-[var(--app-border)] space-y-3.5 bg-[var(--app-surface)]">
+                {/* Google Maps Share Link */}
+                <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="maps-share-link" className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                      Google Haritalar Linki{' '}
+                      <span className="font-normal text-slate-500 dark:text-zinc-400">
+                        ({effectiveVisitStatus === 'wishlist' ? 'Seç & Yapıştır' : 'İsteğe Bağlı'})
+                      </span>
+                    </label>
+                    <a
+                      href="https://www.google.com/maps"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[32px] shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 border border-sky-600 text-xs font-semibold text-white hover:bg-sky-500 shadow-xs transition-colors"
+                    >
+                      <span>Google&apos;da Seç</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Link2 className="w-4 h-4 text-slate-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={mapsInputRef}
+                        id="maps-share-link"
+                        type="text"
+                        inputMode="url"
+                        autoComplete="off"
+                        value={mapsInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          mapsTouchedRef.current = Boolean(val.trim());
+                          if (autoFilledMapsUrlRef.current && val !== autoFilledMapsUrlRef.current) {
+                            autoFilledMapsUrlRef.current = '';
+                          }
+                          setMapsInput(val);
+                        }}
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData?.getData('text');
+                          if (pasted) {
+                            e.preventDefault();
+                            mapsTouchedRef.current = true;
+                            autoFilledMapsUrlRef.current = '';
+                            setMapsInput(pasted.trim());
+                            setPasteHint(null);
+                          }
+                        }}
+                        placeholder="https://maps.app.goo.gl/..."
+                        className={`w-full min-h-[42px] pl-9 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
+                          !resolvingLink && previewMapsUrl ? 'pr-24' : 'pr-8'
+                        }`}
+                      />
+                      {resolvingLink && (
+                        <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      )}
+                      {!resolvingLink && previewMapsUrl && (
+                        <a
+                          href={previewMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Harita linkini yeni sekmede aç"
+                          aria-label="Google Haritalar linkini aç"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 border border-emerald-600 text-[11px] font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors whitespace-nowrap"
+                        >
+                          <span>Aç</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteFromClipboard()}
+                      className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 border border-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 shadow-xs transition-colors"
+                    >
+                      <ClipboardPaste className="w-4 h-4 text-white" />
+                      <span>Yapıştır</span>
+                    </button>
+                  </div>
+
+                  {pasteHint && (
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
+                      {pasteHint}
+                    </p>
+                  )}
+
+                  {linkStatus === 'invalid' && (
+                    <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      Geçerli bir Google Haritalar linki gibi görünmüyor; isterseniz alanı temizleyip linksiz kaydedebilirsiniz.
+                    </p>
+                  )}
+                </div>
+
+                {/* Sosyal Medya */}
+                <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="promo-share-link"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 shrink-0" />
+                      <span>Sosyal Medya / Web Linki</span>
+                    </label>
+                    {parsedPromo.url && (
+                      <a
+                        href={parsedPromo.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[28px] shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-fuchsia-600 text-[11px] font-semibold text-white hover:bg-fuchsia-500"
+                      >
+                        <span>{parsedPromo.platform ? `${parsedPromo.platform} Önizle` : 'Önizle'}</span>
+                        <ExternalLink className="w-3 h-3 text-white/90" />
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
+                        <PromoPlatformIcon kind={parsedPromo.kind} className="w-4 h-4" />
+                      </span>
+                      <input
+                        ref={promoInputRef}
+                        id="promo-share-link"
+                        type="text"
+                        inputMode="url"
+                        autoComplete="off"
+                        maxLength={STORAGE_LIMITS.PROMO_URL_MAX}
+                        value={promoInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          promoTouchedRef.current = Boolean(val.trim());
+                          if (autoFilledPromoUrlRef.current && val !== autoFilledPromoUrlRef.current) {
+                            autoFilledPromoUrlRef.current = '';
+                          }
+                          setPromoInput(val);
+                          setPromoPasteHint(null);
+                        }}
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData?.getData('text');
+                          if (pasted) {
+                            e.preventDefault();
+                            promoTouchedRef.current = true;
+                            autoFilledPromoUrlRef.current = '';
+                            setPromoInput(pasted.trim());
+                            setPromoPasteHint(null);
+                          }
+                        }}
+                        placeholder="https://... (Instagram, YouTube, Facebook veya web)"
+                        className="w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                      {resolvingSocial && (
+                        <Loader2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                      {!resolvingSocial && promoLinkStatus === 'valid' && (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handlePastePromoFromClipboard()}
+                      className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 border border-violet-600 text-xs font-semibold text-white hover:bg-violet-500 shadow-xs transition-colors"
+                    >
+                      <ClipboardPaste className="w-4 h-4 text-white" />
+                      <span>Yapıştır</span>
+                    </button>
+                  </div>
+
+                  {promoPasteHint && (
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
+                      {promoPasteHint}
+                    </p>
+                  )}
+
+                  {promoLinkStatus === 'invalid' && (
+                    <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      Geçerli bir sosyal medya linki girin (Instagram, YouTube, Facebook veya web); isterseniz boş bırakabilirsiniz.
+                    </p>
+                  )}
+                </div>
+
+                <PhotoUploader
+                  photos={photos}
+                  onChange={(next) => {
+                    photosTouchedRef.current = true;
+                    setPhotos(next);
+                  }}
+                  label={
+                    effectiveVisitStatus === 'wishlist'
+                      ? `Mekân Fotoğrafı (İsteğe Bağlı · en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
+                      : undefined
+                  }
+                />
+
+                {effectiveVisitStatus === 'visited' && (
+                  <ReceiptUploader
+                    receiptImage={receiptImage}
+                    receiptNote={receiptNote}
+                    onImageChange={setReceiptImage}
+                    onNoteChange={setReceiptNote}
+                  />
+                )}
+              </div>
+            )}
+          </div>
 
           {!hasExactMatch && hasStrongMatch && (
             <label className="flex items-start gap-2.5 rounded-xl border border-amber-200/90 dark:border-amber-400/35 bg-amber-50/80 dark:bg-amber-500/12 px-3.5 py-2.5 cursor-pointer">
@@ -2429,18 +2465,20 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             </div>
           )}
 
-          <div className="pt-2 pb-safe flex items-center gap-3">
+          </div>
+
+          <div className="shrink-0 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-4 sm:px-5 py-3 pb-safe flex items-center gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[46px] px-5 rounded-xl border border-slate-300 dark:border-zinc-600 bg-slate-100 dark:bg-zinc-800 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors"
+              className="min-h-[46px] px-5 rounded-xl border border-slate-300 dark:border-zinc-600 bg-slate-100 dark:bg-zinc-800 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               Vazgeç
             </button>
             <button
               type="submit"
               disabled={submitting || isDuplicateBlocked}
-              className={`flex-1 min-h-[46px] rounded-xl text-white text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed ${
+              className={`flex-1 min-h-[46px] rounded-xl text-white text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
                 effectiveVisitStatus === 'wishlist'
                   ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-lg shadow-orange-500/30'
                   : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-lg shadow-emerald-600/30'

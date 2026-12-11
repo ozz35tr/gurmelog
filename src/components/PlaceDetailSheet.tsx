@@ -138,9 +138,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 }) => {
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [loadingReviews, setLoadingReviews] = useState(true);
+  const [detailTab, setDetailTab] = useState<'overview' | 'media' | 'manage'>('overview');
   const [showReviewForm, setShowReviewForm] = useState(initialShowReviewForm);
   const reviewFormContainerRef = useRef<HTMLDivElement | null>(null);
   const reviewCommentRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const { backdropRef, sheetRef, headerRef, contentScrollRef } = useSheetPullToDismiss({
     onClose,
     mouseBreakpointPx: 1024,
@@ -280,6 +282,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setMergeSearchQuery('');
     setSelectedMergeTargetId('');
     setMergeError(null);
+    setDetailTab('overview');
   }, [place.id]);
 
   useEffect(() => {
@@ -330,6 +333,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
   const openReviewForm = (focusComment = true) => {
     setError(null);
+    setDetailTab('overview');
     setShowReviewForm(true);
     window.setTimeout(() => {
       reviewFormContainerRef.current?.scrollIntoView({
@@ -371,6 +375,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     return true;
   });
 
+  const receiptReviews = reviews.filter((r) => Boolean(r.receiptImage || r.receiptNote));
+  const mediaCount = allPhotos.length + receiptReviews.length;
   const hasAnyPhoto = allPhotos.length > 0 || Boolean(place.coverImage);
   const effectiveCoverOwnerId = place.coverImage
     ? place.coverImageOwnerId || place.ownerId
@@ -1564,142 +1570,332 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
             </div>
           </div>
 
-          <div ref={contentScrollRef} className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5">
-            {(allPhotos.length > 0 || canManageCoverPhoto || (!actor && !isLocalPlace && !hasAnyPhoto && onRequestSignIn)) && (
-              <div className="space-y-2.5">
-                {allPhotos.length > 0 && (
-                  <div className="grid grid-cols-3 gap-2">
-                    {allPhotos.slice(0, 6).map((src, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setLightboxImage(src)}
-                        className="aspect-[4/3] rounded-xl overflow-hidden bg-[var(--app-surface-subtle)] border border-[var(--app-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                      >
-                        <img
-                          src={src}
-                          alt={`${place.name} fotoğraf ${idx + 1}`}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
-                    ))}
-                  </div>
-                )}
+          <div
+            role="tablist"
+            aria-label="Mekân detay sekmeleri"
+            className="shrink-0 px-4 sm:px-5 py-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] grid grid-cols-3 gap-1.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'overview'}
+              onClick={() => {
+                setDetailTab('overview');
+                scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                detailTab === 'overview'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-[var(--app-surface-subtle)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              {`Genel (${place.reviewCount})`}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'media'}
+              onClick={() => {
+                setDetailTab('media');
+                scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                detailTab === 'media'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-[var(--app-surface-subtle)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              {`Foto & Fiş${mediaCount > 0 ? ` (${mediaCount})` : ''}`}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'manage'}
+              onClick={() => {
+                setDetailTab('manage');
+                scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                detailTab === 'manage'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-[var(--app-surface-subtle)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              Konum &amp; Düzenle
+            </button>
+          </div>
 
-                {canManageCoverPhoto ? (
-                  editingCoverPhoto ? (
-                    <div className="rounded-2xl bg-[var(--app-surface-soft)] border border-emerald-500/40 dark:border-emerald-400/35 p-3.5 space-y-3">
-                      <PhotoUploader
-                        maxPhotos={1}
-                        photos={coverPhotoDraft ? [coverPhotoDraft] : []}
-                        onChange={(next) => {
-                          setCoverPhotoDraft(next[0] || '');
-                          setCoverPhotoError(null);
-                        }}
-                        label={place.coverImage ? 'Mekân Fotoğrafını Güncelle' : 'Mekân Fotoğrafı Ekle'}
-                        enableGlobalPaste={true}
-                      />
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                        Mekâna henüz gitmemiş olsanız da puan veya yorum eklemeden fotoğraf kaydedebilirsiniz.
-                      </p>
-                      {coverPhotoError && (
-                        <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium break-words">
-                          {coverPhotoError}
-                        </p>
-                      )}
-                      <div className="flex items-center justify-end gap-2">
+          <div
+            ref={(node) => {
+              scrollContainerRef.current = node;
+              contentScrollRef(node);
+            }}
+            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5"
+          >
+            {!showReviewForm && error && (
+              <p
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/40 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-200 font-medium break-words"
+              >
+                {error}
+              </p>
+            )}
+
+            {detailTab === 'media' && (
+              <div className="space-y-5">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                      Fotoğraflar ({allPhotos.length})
+                    </h3>
+                  </div>
+
+                  {allPhotos.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {allPhotos.map((src, idx) => (
                         <button
+                          key={idx}
                           type="button"
-                          disabled={savingCoverPhoto}
-                          onClick={() => {
-                            setEditingCoverPhoto(false);
-                            setCoverPhotoDraft(place.coverImage || '');
+                          onClick={() => setLightboxImage(src)}
+                          className="aspect-[4/3] rounded-xl overflow-hidden bg-[var(--app-surface-subtle)] border border-[var(--app-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                        >
+                          <img
+                            src={src}
+                            alt={`${place.name} fotoğraf ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {canManageCoverPhoto ? (
+                    editingCoverPhoto ? (
+                      <div className="rounded-2xl bg-[var(--app-surface-soft)] border border-emerald-500/40 dark:border-emerald-400/35 p-3.5 space-y-3">
+                        <PhotoUploader
+                          maxPhotos={1}
+                          photos={coverPhotoDraft ? [coverPhotoDraft] : []}
+                          onChange={(next) => {
+                            setCoverPhotoDraft(next[0] || '');
                             setCoverPhotoError(null);
                           }}
-                          className="min-h-[38px] px-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] disabled:opacity-50"
-                        >
-                          İptal
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingCoverPhoto || coverPhotoDraft === (place.coverImage || '')}
-                          onClick={() => void handleSaveCoverPhoto()}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
-                        >
-                          {savingCoverPhoto && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          <span>{savingCoverPhoto ? 'Kaydediliyor...' : 'Kaydet'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : !hasAnyPhoto ? (
-                    <div className="rounded-xl bg-[var(--app-surface-soft)] border border-dashed border-[var(--app-border)] px-3 py-2.5 flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Camera className="w-4 h-4 text-slate-400 dark:text-zinc-400 shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-slate-700 dark:text-zinc-200 truncate">
-                            Mekân fotoğrafı eklenmemiş
+                          label={place.coverImage ? 'Mekân Fotoğrafını Güncelle' : 'Mekân Fotoğrafı Ekle'}
+                          enableGlobalPaste={true}
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          Mekâna henüz gitmemiş olsanız da puan veya yorum eklemeden fotoğraf kaydedebilirsiniz.
+                        </p>
+                        {coverPhotoError && (
+                          <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium break-words">
+                            {coverPhotoError}
                           </p>
-                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                            Puan veya yorum olmadan da ekleyebilirsiniz
-                          </p>
+                        )}
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={savingCoverPhoto}
+                            onClick={() => {
+                              setEditingCoverPhoto(false);
+                              setCoverPhotoDraft(place.coverImage || '');
+                              setCoverPhotoError(null);
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] disabled:opacity-50"
+                          >
+                            İptal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingCoverPhoto || coverPhotoDraft === (place.coverImage || '')}
+                            onClick={() => void handleSaveCoverPhoto()}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            {savingCoverPhoto && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>{savingCoverPhoto ? 'Kaydediliyor...' : 'Kaydet'}</span>
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCoverPhotoError(null);
-                          setCoverPhotoDraft(place.coverImage || '');
-                          setEditingCoverPhoto(true);
-                        }}
-                        className="min-h-[36px] shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>Fotoğraf Ekle</span>
-                      </button>
-                    </div>
-                  ) : canEditExistingCoverPhoto ? (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCoverPhotoError(null);
-                          setCoverPhotoDraft(place.coverImage || '');
-                          setEditingCoverPhoto(true);
-                        }}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--app-surface-soft)] border border-[var(--app-border)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>Mekân Fotoğrafını Güncelle</span>
-                      </button>
-                    </div>
-                  ) : null
-                ) : (
-                  !actor &&
-                  !isLocalPlace &&
-                  !hasAnyPhoto &&
-                  onRequestSignIn && (
-                    <div className="rounded-xl bg-[var(--app-surface-soft)] border border-dashed border-[var(--app-border)] px-3 py-2.5 flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Camera className="w-4 h-4 text-slate-400 dark:text-zinc-400 shrink-0" />
-                        <span className="text-xs text-slate-500 dark:text-zinc-400 truncate">
-                          Mekân fotoğrafı eklenmemiş
-                        </span>
+                    ) : !hasAnyPhoto ? (
+                      <div className="rounded-xl bg-[var(--app-surface-soft)] border border-dashed border-[var(--app-border)] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Camera className="w-4 h-4 text-slate-400 dark:text-zinc-400 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-700 dark:text-zinc-200 truncate">
+                              Mekân fotoğrafı eklenmemiş
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              Puan veya yorum olmadan da ekleyebilirsiniz
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverPhotoError(null);
+                            setCoverPhotoDraft(place.coverImage || '');
+                            setEditingCoverPhoto(true);
+                          }}
+                          className="min-h-[36px] shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Fotoğraf Ekle</span>
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={onRequestSignIn}
-                        className="min-h-[34px] shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
-                      >
-                        Eklemek için giriş yap
-                      </button>
+                    ) : canEditExistingCoverPhoto ? (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverPhotoError(null);
+                            setCoverPhotoDraft(place.coverImage || '');
+                            setEditingCoverPhoto(true);
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--app-surface-soft)] border border-[var(--app-border)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Mekân Fotoğrafını Güncelle</span>
+                        </button>
+                      </div>
+                    ) : null
+                  ) : (
+                    !actor &&
+                    !isLocalPlace &&
+                    !hasAnyPhoto &&
+                    onRequestSignIn && (
+                      <div className="rounded-xl bg-[var(--app-surface-soft)] border border-dashed border-[var(--app-border)] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Camera className="w-4 h-4 text-slate-400 dark:text-zinc-400 shrink-0" />
+                          <span className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                            Mekân fotoğrafı eklenmemiş
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRequestSignIn}
+                          className="min-h-[34px] shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
+                        >
+                          Eklemek için giriş yap
+                        </button>
+                      </div>
+                    )
+                  )}
+
+                  {allPhotos.length === 0 && !canManageCoverPhoto && (actor || isLocalPlace) && (
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 py-3 text-center rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)]">
+                      Henüz fotoğraf eklenmemiş. Yorum ekleyerek fotoğraf paylaşabilirsiniz.
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t border-[var(--app-border)] space-y-2.5">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                    Adisyon / Fiş / Fiyat Bilgileri ({receiptReviews.length})
+                  </h3>
+                  {receiptReviews.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 py-3 text-center rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)]">
+                      Henüz adisyon, fiş veya fiyat notu eklenmemiş.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {receiptReviews.map((rev) => (
+                        <div
+                          key={`receipt-${rev.id}`}
+                          className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3 flex items-center gap-3"
+                        >
+                          {rev.receiptImage && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImage(rev.receiptImage || null)}
+                              className="w-20 aspect-[4/3] rounded-lg overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                            >
+                              <img
+                                src={rev.receiptImage}
+                                alt="Adisyon veya ödeme belgesi"
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                                <Receipt className="w-3.5 h-3.5 shrink-0" />
+                                <span>{maskAuthorName(rev.authorName)}</span>
+                              </span>
+                              <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                {formatDate(rev.createdAt)}
+                              </span>
+                            </div>
+                            {rev.receiptNote && (
+                              <p className="text-xs text-slate-700 dark:text-zinc-200 break-words">
+                                {rev.receiptNote}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )
-                )}
+                  )}
+                </div>
               </div>
             )}
+
+            {detailTab === 'overview' && (
+              <>
+                {allPhotos.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      {allPhotos.slice(0, 3).map((src, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setLightboxImage(src)}
+                          className="aspect-[4/3] rounded-xl overflow-hidden bg-[var(--app-surface-subtle)] border border-[var(--app-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                        >
+                          <img
+                            src={src}
+                            alt={`${place.name} fotoğraf ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                    {(allPhotos.length > 3 || receiptReviews.length > 0) && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setDetailTab('media')}
+                          className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                        >
+                          {`Tüm fotoğraflar (${allPhotos.length})${receiptReviews.length > 0 ? ` ve ${receiptReviews.length} fiş` : ''} →`}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : canManageCoverPhoto ? (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCoverPhotoError(null);
+                        setCoverPhotoDraft(place.coverImage || '');
+                        setEditingCoverPhoto(true);
+                        setDetailTab('media');
+                      }}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--app-surface-soft)] border border-[var(--app-border)] text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Fotoğraf Ekle</span>
+                    </button>
+                  </div>
+                ) : null}
 
             {isWishlist && (
               actor ? (
@@ -1805,15 +2001,6 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
             {isWishlist && showReviewForm && renderReviewFormPanel()}
 
-            {!showReviewForm && error && (
-              <p
-                role="alert"
-                className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/40 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-200 font-medium break-words"
-              >
-                {error}
-              </p>
-            )}
-
             <div className="space-y-3 pb-4 border-b border-[var(--app-border)]">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {isWishlist ? (
@@ -1830,27 +2017,10 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     />
                   </div>
                 )}
-                {hasSavedMapsUrl ? (
-                  <a
-                    href={place.mapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
-                  >
-                    <MapPin className="w-4 h-4 shrink-0" />
-                    <span>Haritada Aç</span>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  </a>
-                ) : (
-                  <a
-                    href={fallbackSearchUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-700 dark:text-zinc-200 text-xs font-semibold hover:bg-[var(--app-surface-subtle)] transition-colors"
-                  >
-                    <span>Google&apos;da Ara</span>
-                    <ExternalLink className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                  </a>
+                {place.cuisineTypes.length > 0 && (
+                  <span className="text-xs text-slate-600 dark:text-zinc-300 truncate max-w-full">
+                    {place.cuisineTypes.join(' · ')}
+                  </span>
                 )}
               </div>
 
@@ -1865,57 +2035,14 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     </span>
                   </div>
                   {hasAnyReceipt && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border border-emerald-300/60 dark:border-emerald-400/35 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setDetailTab('media')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border border-emerald-300/60 dark:border-emerald-400/35 text-[11px] font-semibold hover:bg-emerald-500/20"
+                    >
                       <Receipt className="w-3 h-3 shrink-0" />
-                      <span>Adisyon / Fiş / Fiyat bilgisi mevcut</span>
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {canRevertToWishlist && (
-                <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                  {!confirmRevertWishlist ? (
-                    <>
-                      <span className="text-xs text-slate-600 dark:text-zinc-300">
-                        Bu mekânı tekrar planladığınız yerlere mi taşımak istiyorsunuz?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRevertWishlist(true)}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-amber-300 dark:border-orange-400/45 bg-amber-50/75 dark:bg-orange-500/15 text-amber-900 dark:text-orange-200 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-orange-500/25 transition-colors shrink-0"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                        <span>Gidilecek Olarak Güncelle</span>
-                      </button>
-                    </>
-                  ) : (
-                    <div className="w-full space-y-2">
-                      <p className="text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
-                        {actor && reviews.some((r) => r.ownerId !== actor.uid)
-                          ? 'Kendi değerlendirmeniz kaldırılacak ve bu mekân kişisel Gitmek İstiyorum listenize taşınacaktır.'
-                          : 'Ziyaret kaydı Gitmek İstiyorum durumuna güncellenecektir.'}
-                      </p>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={revertingToWishlist}
-                          onClick={() => setConfirmRevertWishlist(false)}
-                          className="min-h-[34px] px-3 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300"
-                        >
-                          Vazgeç
-                        </button>
-                        <button
-                          type="button"
-                          disabled={revertingToWishlist}
-                          onClick={() => void handleRevertToWishlist()}
-                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-orange-600 text-white text-xs font-semibold hover:bg-orange-700 disabled:opacity-50"
-                        >
-                          {revertingToWishlist && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          <span>Evet, Gidilecek Yap</span>
-                        </button>
-                      </div>
-                    </div>
+                      <span>Adisyon / Fiş / Fiyat →</span>
+                    </button>
                   )}
                 </div>
               )}
@@ -1949,6 +2076,121 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   )}
                 </div>
               )}
+
+              {isValidCoordinatePair(place.lat, place.lng) &&
+                (!isWithinTurkeyBounds(place.lat as number, place.lng as number) ||
+                  isKnownBogusGoogleCenter(place.lat as number, place.lng as number)) && (
+                  <div className="rounded-xl bg-amber-50/85 dark:bg-amber-500/12 border border-amber-200 dark:border-amber-400/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-2 text-xs text-amber-900 dark:text-amber-100 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+                      <span className="leading-snug">
+                        Kayıtlı harita koordinatı Türkiye dışında görünüyor.
+                      </span>
+                    </div>
+                    {(canManageMapsUrl || isAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (canManageMapsUrl) {
+                            setLinkDraft(place.mapsUrl || '');
+                            setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                            setCoordsHint(null);
+                            setLinkError(null);
+                            setEditingLink(true);
+                          } else {
+                            setAdminCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                            setAdminCoordsHint(null);
+                            setEditingAdminPlace(true);
+                          }
+                          setDetailTab('manage');
+                        }}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[var(--app-surface)] border border-amber-300 dark:border-amber-400/45 text-xs font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 shrink-0"
+                      >
+                        Konumu Düzelt
+                      </button>
+                    )}
+                  </div>
+                )}
+            </div>
+            </>
+            )}
+
+            {detailTab === 'manage' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                    Konum &amp; Bağlantılar
+                  </h3>
+                  {hasSavedMapsUrl ? (
+                    <a
+                      href={place.mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      <span>Haritada Aç</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                  ) : (
+                    <a
+                      href={fallbackSearchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-700 dark:text-zinc-200 text-xs font-semibold hover:bg-[var(--app-surface-subtle)] transition-colors"
+                    >
+                      <span>Google&apos;da Ara</span>
+                      <ExternalLink className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    </a>
+                  )}
+                </div>
+
+                {canRevertToWishlist && (
+                  <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    {!confirmRevertWishlist ? (
+                      <>
+                        <span className="text-xs text-slate-600 dark:text-zinc-300">
+                          Bu mekânı tekrar planladığınız yerlere mi taşımak istiyorsunuz?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevertWishlist(true)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-amber-300 dark:border-orange-400/45 bg-amber-50/75 dark:bg-orange-500/15 text-amber-900 dark:text-orange-200 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-orange-500/25 transition-colors shrink-0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>Gidilecek Olarak Güncelle</span>
+                        </button>
+                      </>
+                    ) : (
+                      <div className="w-full space-y-2">
+                        <p className="text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
+                          {actor && reviews.some((r) => r.ownerId !== actor.uid)
+                            ? 'Kendi değerlendirmeniz kaldırılacak ve bu mekân kişisel Gitmek İstiyorum listenize taşınacaktır.'
+                            : 'Ziyaret kaydı Gitmek İstiyorum durumuna güncellenecektir.'}
+                        </p>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={revertingToWishlist}
+                            onClick={() => setConfirmRevertWishlist(false)}
+                            className="min-h-[34px] px-3 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300"
+                          >
+                            Vazgeç
+                          </button>
+                          <button
+                            type="button"
+                            disabled={revertingToWishlist}
+                            onClick={() => void handleRevertToWishlist()}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-orange-600 text-white text-xs font-semibold hover:bg-orange-700 disabled:opacity-50"
+                          >
+                            {revertingToWishlist && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Evet, Gidilecek Yap</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {hasSavedMapsUrl && !editingLink ? (
                 <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] px-3 py-2 flex items-center justify-between gap-2">
@@ -3078,8 +3320,25 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   )}
                 </div>
               )}
+              {canManagePlace && (
+                <div className="pt-2 border-t border-[var(--app-border)] flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeletePlaceError(null);
+                      setConfirmDeletePlaceOpen(true);
+                    }}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Mekanı Listeden Sil</span>
+                  </button>
+                </div>
+              )}
             </div>
+            )}
 
+            {detailTab === 'overview' && (
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -3465,22 +3724,85 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 </div>
               )}
             </div>
-
-            {canManagePlace && (
-              <div className="pt-2 pb-safe border-t border-[var(--app-border)] flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeletePlaceError(null);
-                    setConfirmDeletePlaceOpen(true);
-                  }}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Mekanı Listeden Sil</span>
-                </button>
-              </div>
             )}
+          </div>
+
+          <div className="shrink-0 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-4 sm:px-5 py-2.5 pb-safe flex items-center gap-2">
+            <a
+              href={hasSavedMapsUrl ? place.mapsUrl : fallbackSearchUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] shrink-0"
+            >
+              <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline">
+                {hasSavedMapsUrl ? 'Haritada Aç' : "Google'da Ara"}
+              </span>
+              <span className="sm:hidden">Harita</span>
+              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
+            </a>
+
+            {actor && !isWishlist && onToggleFavorite && (
+              <button
+                type="button"
+                aria-pressed={isFavorited}
+                onClick={() => void onToggleFavorite(place)}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors active:scale-95 shrink-0 ${
+                  isFavorited
+                    ? 'bg-rose-500/12 dark:bg-rose-500/20 border-rose-300/90 dark:border-rose-400/50 text-rose-700 dark:text-rose-200'
+                    : 'bg-[var(--app-surface-soft)] border-[var(--app-border)] text-slate-700 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-600'
+                }`}
+              >
+                <Heart
+                  className={`w-4 h-4 shrink-0 ${
+                    isFavorited ? 'fill-rose-500 text-rose-500' : ''
+                  }`}
+                />
+                <span>{isFavorited ? 'Favorimde' : 'Favori'}</span>
+              </button>
+            )}
+
+            {actor && (isWishlist || !hasUserVisited) && onToggleUserWishlist && (
+              <button
+                type="button"
+                aria-pressed={isInUserWishlist}
+                onClick={() => void onToggleUserWishlist(place)}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors active:scale-95 shrink-0 ${
+                  isInUserWishlist
+                    ? 'bg-amber-100 dark:bg-orange-500/25 border-amber-300 dark:border-orange-400/45 text-amber-950 dark:text-orange-100'
+                    : 'bg-[var(--app-surface-soft)] border-[var(--app-border)] text-slate-700 dark:text-zinc-200 hover:bg-amber-50/70'
+                }`}
+              >
+                {isInUserWishlist ? (
+                  <BookmarkCheck className="w-4 h-4 text-amber-700 dark:text-orange-300 shrink-0" />
+                ) : (
+                  <BookmarkPlus className="w-4 h-4 text-amber-700 dark:text-orange-300 shrink-0" />
+                )}
+                <span className="hidden sm:inline">{isInUserWishlist ? 'Listemde' : 'Gideceğim'}</span>
+              </button>
+            )}
+
+            {canAddReview ? (
+              <button
+                type="button"
+                onClick={() => openReviewForm(true)}
+                className="flex-1 min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 shadow-xs transition-colors"
+              >
+                <MessageSquarePlus className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {isWishlist ? 'Gittim & Puanla' : 'Puanla / Yorum'}
+                </span>
+              </button>
+            ) : onRequestSignIn ? (
+              <button
+                type="button"
+                onClick={onRequestSignIn}
+                className="flex-1 min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 shadow-xs transition-colors"
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span className="truncate">{unverifiedEmail ? 'Doğrula' : 'Yorum için Giriş Yap'}</span>
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronRight,
   Coffee,
   Croissant,
   Flame,
@@ -34,6 +35,7 @@ export interface PlaceCardProps {
   isMyReviewed: boolean;
   isMarkedWishlist: boolean;
   isFavorited: boolean;
+  compact?: boolean;
   onOpenDetail: (place: PlaceItem, options?: { openReviewForm?: boolean }) => void;
   onToggleWishlist: (place: PlaceItem) => void;
   onToggleFavorite: (place: PlaceItem) => void;
@@ -108,6 +110,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   isMyReviewed,
   isMarkedWishlist,
   isFavorited,
+  compact = false,
   onOpenDetail,
   onToggleWishlist,
   onToggleFavorite,
@@ -145,9 +148,6 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   const hasPhoto = Boolean(place.coverImage && !imgError);
   const categoryLabel = getCategoryLabel(place.category);
 
-  // Neutral stone/slate surface when logged out OR when logged-in user has not claimed the place yet (Keşfet).
-  // Wishlist (Gideceklerim) -> Transparent Pastel Orange
-  // Visited (Gittiklerim / Favorilerim) -> Transparent Pastel Blue
   const visualTone: 'neutral' | 'wishlist' | 'visited' = !actor
     ? 'neutral'
     : activeFilter === 'wishlist' || (isMarkedWishlist && !isMyReviewed)
@@ -158,24 +158,24 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
   const cardSurfaceClass =
     visualTone === 'wishlist'
-      ? 'bg-orange-500/10 border-orange-300/75 hover:bg-orange-500/[0.15] hover:border-orange-400/85 dark:bg-orange-500/[0.13] dark:border-orange-400/35 dark:hover:bg-orange-500/[0.19] dark:hover:border-orange-400/55 theme-gray:bg-orange-400/[0.15] theme-gray:border-orange-300/40 theme-gray:hover:bg-orange-400/[0.21] theme-gray:hover:border-orange-300/60'
+      ? 'bg-[var(--app-surface)] border-orange-300/80 hover:border-orange-400 dark:border-orange-400/35 dark:hover:border-orange-400/60'
       : visualTone === 'visited'
-        ? 'bg-sky-500/10 border-sky-300/75 hover:bg-sky-500/[0.15] hover:border-sky-400/85 dark:bg-sky-500/[0.13] dark:border-sky-400/35 dark:hover:bg-sky-500/[0.19] dark:hover:border-sky-400/55 theme-gray:bg-sky-400/[0.15] theme-gray:border-sky-300/40 theme-gray:hover:bg-sky-400/[0.21] theme-gray:hover:border-sky-300/60'
-        : 'bg-stone-100/75 border-stone-200/95 hover:bg-stone-100 hover:border-stone-300 dark:bg-zinc-900/85 dark:border-zinc-800 dark:hover:bg-zinc-900 dark:hover:border-zinc-700 theme-gray:bg-white/[0.06] theme-gray:border-white/15 theme-gray:hover:bg-white/[0.1] theme-gray:hover:border-white/25';
+        ? 'bg-[var(--app-surface)] border-sky-300/80 hover:border-sky-400 dark:border-sky-400/35 dark:hover:border-sky-400/60'
+        : 'bg-[var(--app-surface)] border-[var(--app-border)] hover:border-[var(--app-border-strong)]';
 
   const placeholderSurfaceClass =
     visualTone === 'wishlist'
-      ? 'from-orange-100/75 via-amber-50/75 to-orange-200/45 text-orange-700 dark:from-orange-950/65 dark:via-amber-950/40 dark:to-orange-900/35 dark:text-orange-300'
+      ? 'from-orange-50/90 via-amber-50/60 to-orange-100/45 text-orange-700 dark:from-orange-950/45 dark:via-amber-950/25 dark:to-zinc-900/60 dark:text-orange-300'
       : visualTone === 'visited'
-        ? 'from-sky-100/75 via-cyan-50/70 to-sky-200/45 text-sky-700 dark:from-sky-950/65 dark:via-cyan-950/40 dark:to-sky-900/35 dark:text-sky-300'
-        : 'from-stone-200/75 via-stone-100/80 to-stone-200/45 text-stone-600 dark:from-zinc-800/80 dark:via-zinc-800/50 dark:to-zinc-900/75 dark:text-zinc-300 theme-gray:from-white/[0.09] theme-gray:via-white/[0.05] theme-gray:to-white/[0.02] theme-gray:text-zinc-200';
+        ? 'from-sky-50/90 via-cyan-50/60 to-sky-100/45 text-sky-700 dark:from-sky-950/45 dark:via-cyan-950/25 dark:to-zinc-900/60 dark:text-sky-300'
+        : 'from-stone-100/90 via-stone-50/75 to-stone-200/45 text-stone-600 dark:from-zinc-800/70 dark:via-zinc-800/45 dark:to-zinc-900/65 dark:text-zinc-300';
 
   const statusTextClass =
     visualTone === 'wishlist'
-      ? 'text-orange-800 dark:text-orange-300'
+      ? 'text-orange-700 dark:text-orange-300'
       : visualTone === 'visited'
-        ? 'text-sky-800 dark:text-sky-300'
-        : 'text-stone-700 dark:text-zinc-200';
+        ? 'text-sky-700 dark:text-sky-300'
+        : 'text-slate-600 dark:text-zinc-300';
 
   const statusLabel =
     visualTone === 'wishlist'
@@ -190,13 +190,168 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     year: '2-digit',
   });
 
+  if (compact) {
+    return (
+      <article
+        className={`group rounded-2xl border p-2.5 sm:p-3 flex items-center gap-3 transition-colors duration-150 shadow-2xs ${cardSurfaceClass}`}
+      >
+        <button
+          type="button"
+          onClick={() => onOpenDetail(place)}
+          aria-label={`${place.name} detaylarını aç`}
+          className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border border-[var(--app-border)] shrink-0 flex items-center justify-center bg-gradient-to-br cursor-pointer"
+        >
+          {hasPhoto ? (
+            <img
+              src={place.coverImage}
+              alt={place.name}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgError(true)}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className={`w-full h-full bg-gradient-to-br ${placeholderSurfaceClass} flex items-center justify-center`}>
+              <CategoryIllustration category={place.category} className="w-5 h-5" />
+            </div>
+          )}
+          {visualTone === 'visited' && (
+            <span
+              title="Gidildi"
+              className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-sky-600 text-white flex items-center justify-center shadow-xs"
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+          )}
+          {visualTone === 'wishlist' && (
+            <span
+              title="Gidilecek"
+              className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-orange-500 text-white flex items-center justify-center shadow-xs"
+            >
+              <Bookmark className="w-2.5 h-2.5 fill-white/30" />
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenDetail(place)}
+          className="flex-1 min-w-0 text-left space-y-1 cursor-pointer focus-visible:outline-none"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 dark:text-zinc-50 truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
+              {place.name}
+            </h3>
+            {isFavorited && (
+              <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" aria-label="Favorim" />
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-zinc-300 tabular-nums">
+            {!isWishlist && place.avgRating > 0 ? (
+              <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-900 dark:text-zinc-100">
+                <Star className="w-3 h-3 fill-amber-500 text-amber-500 shrink-0" />
+                {place.avgRating.toFixed(1)}
+              </span>
+            ) : (
+              <span className={`font-medium ${statusTextClass}`}>
+                {statusLabel || 'Keşfet'}
+              </span>
+            )}
+            {!isWishlist && (place.avgPriceRating ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                <PriceRatingDisplay rating={place.avgPriceRating || 0} size="sm" />
+              </>
+            )}
+            {place.cuisineTypes.length > 0 && (
+              <>
+                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                <span className="truncate max-w-[140px]">{place.cuisineTypes[0]}</span>
+              </>
+            )}
+            {(place.locationArea || distanceKm !== null) && (
+              <>
+                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                <span className="truncate max-w-[160px]">
+                  {place.locationArea || categoryLabel}
+                  {distanceKm !== null ? ` (${formatDistanceLabel(distanceKm)})` : ''}
+                </span>
+              </>
+            )}
+          </div>
+        </button>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {Boolean(actor) && !isWishlist && (
+            <button
+              type="button"
+              aria-pressed={isFavorited}
+              onClick={() => onToggleFavorite(place)}
+              title={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+              aria-label={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                isFavorited
+                  ? 'border-rose-300 dark:border-rose-400/50 bg-rose-500/10 text-rose-500'
+                  : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-rose-500'
+              }`}
+            >
+              <Heart className={`w-4 h-4 ${isFavorited ? 'fill-rose-500 text-rose-500' : ''}`} />
+            </button>
+          )}
+          {canToggleAsWishlist && (
+            <button
+              type="button"
+              aria-pressed={isMarkedWishlist}
+              onClick={() => onToggleWishlist(place)}
+              title={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
+              aria-label={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
+              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                isMarkedWishlist
+                  ? 'border-orange-300 dark:border-orange-400/50 bg-orange-500/12 text-orange-600 dark:text-orange-300'
+                  : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-orange-600'
+              }`}
+            >
+              {isMarkedWishlist ? (
+                <BookmarkCheck className="w-4 h-4 text-orange-600 dark:text-orange-300" />
+              ) : (
+                <BookmarkPlus className="w-4 h-4" />
+              )}
+            </button>
+          )}
+          {hasLink && (
+            <a
+              href={place.mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Haritada Aç"
+              aria-label={`${place.name} - Haritada Aç`}
+              className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] flex items-center justify-center transition-colors"
+            >
+              <MapPin className="w-4 h-4" />
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenDetail(place)}
+            aria-label={`${place.name} detaylarını aç`}
+            className="min-h-[40px] min-w-[32px] hidden sm:inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      </article>
+    );
+  }
+
   return (
     <article
-      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-200 shadow-2xs ${cardSurfaceClass}`}
+      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-150 shadow-2xs ${cardSurfaceClass}`}
     >
       {/* Corner Status Badges */}
       {!isWishlist && (Boolean(actor) || visualTone === 'visited') && (
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+        <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
           {Boolean(actor) && (
             <button
               type="button"
@@ -222,7 +377,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               }`}
             >
               <Heart
-                className={`w-5 h-5 transition-transform duration-150 ${
+                className={`w-4.5 h-4.5 transition-transform duration-150 ${
                   isFavorited ? 'fill-rose-500 text-rose-500 scale-110' : ''
                 }`}
               />
@@ -234,7 +389,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               aria-label="Durum: Gidildi"
               className="pointer-events-none w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center bg-sky-600/95 text-white border-white/60 dark:border-white/25"
             >
-              <Check className="w-5 h-5 stroke-[2.75]" />
+              <Check className="w-4.5 h-4.5 stroke-[2.75]" />
             </div>
           )}
         </div>
@@ -244,9 +399,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         <div
           title={statusLabel}
           aria-label={`Durum: ${statusLabel}`}
-          className="pointer-events-none absolute top-3 right-3 z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center bg-orange-500/95 text-white border-white/60 dark:border-white/25"
+          className="pointer-events-none absolute top-2.5 right-2.5 z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center bg-orange-500/95 text-white border-white/60 dark:border-white/25"
         >
-          <Bookmark className="w-5 h-5 fill-white/25" />
+          <Bookmark className="w-4.5 h-4.5 fill-white/25" />
         </div>
       )}
 
@@ -269,7 +424,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             />
             <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/55 via-slate-950/15 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
               aria-hidden="true"
             />
             <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-medium text-white/95">
@@ -285,28 +440,28 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           </div>
         ) : (
           <div
-            className={`relative min-h-[84px] py-3 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
+            className={`relative min-h-[60px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
               visualTone === 'visited'
                 ? 'pr-24'
                 : visualTone === 'wishlist' || (!isWishlist && Boolean(actor))
-                  ? 'pr-16'
+                  ? 'pr-14'
                   : 'pr-4'
-            } flex items-center border-b border-slate-900/5 dark:border-white/10`}
+            } flex items-center border-b border-[var(--app-border)]`}
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-white/75 dark:bg-white/10 border border-white/80 dark:border-white/15 shadow-2xs flex items-center justify-center shrink-0">
-                <CategoryIllustration category={place.category} className="w-5 h-5" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-white/10 border border-white/80 dark:border-white/15 shadow-2xs flex items-center justify-center shrink-0">
+                <CategoryIllustration category={place.category} className="w-4.5 h-4.5" />
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
                   {categoryLabel}
                 </p>
-                <p className="text-[11px] text-slate-600/90 dark:text-zinc-300/90 flex items-center gap-1 mt-0.5 min-w-0">
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 mt-0.5 min-w-0">
                   <Camera className="w-3 h-3 shrink-0" />
                   <span className="truncate">
                     {actor || canDeletePlace
                       ? 'Fotoğraf eklemek için dokunun'
-                      : 'Fotoğraflar ve detaylar için dokunun'}
+                      : 'Fotoğraflar ve detaylar'}
                   </span>
                 </p>
               </div>
@@ -316,7 +471,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       </button>
 
       {/* Card Content */}
-      <div className="p-4 flex-1 flex flex-col gap-2.5">
+      <div className="p-3.5 sm:p-4 flex-1 flex flex-col gap-2">
         {/* Quiet 1-line Status & Category Kicker */}
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className={`inline-flex items-center gap-1.5 font-semibold min-w-0 ${statusTextClass}`}>
@@ -344,7 +499,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 <span className="text-slate-400 dark:text-zinc-500 font-normal" aria-hidden="true">
                   ·
                 </span>
-                <span className="text-slate-600 dark:text-zinc-300 font-medium truncate">
+                <span className="text-slate-500 dark:text-zinc-400 font-medium truncate">
                   {categoryLabel}
                 </span>
               </>
@@ -367,7 +522,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               </>
             )}
           </div>
-          <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums shrink-0">
+          <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-400 tabular-nums shrink-0">
             {formattedDate}
           </span>
         </div>
@@ -376,9 +531,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
-          className="text-left focus-visible:outline-none group/title"
+          className="text-left focus-visible:outline-none group/title cursor-pointer"
         >
-          <h3 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-50 leading-snug line-clamp-1 group-hover/title:text-emerald-800 dark:group-hover/title:text-emerald-300 transition-colors">
+          <h3 className="font-display text-[17px] font-bold text-slate-900 dark:text-zinc-50 leading-snug line-clamp-1 group-hover/title:text-emerald-700 dark:group-hover/title:text-emerald-300 transition-colors">
             {place.name}
           </h3>
         </button>
@@ -390,16 +545,16 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenDetail(place, { openReviewForm: true })}
-                className={`text-xs font-medium hover:underline text-left ${
+                className={`text-xs font-medium hover:underline text-left cursor-pointer ${
                   visualTone === 'wishlist'
-                    ? 'text-orange-800 dark:text-orange-300'
-                    : 'text-stone-600 dark:text-zinc-300'
+                    ? 'text-orange-700 dark:text-orange-300'
+                    : 'text-slate-600 dark:text-zinc-300'
                 }`}
               >
                 Henüz puanlanmadı · Gidildi olarak işaretle
               </button>
             ) : (
-              <span className="text-xs text-stone-500 dark:text-zinc-400">
+              <span className="text-xs text-slate-500 dark:text-zinc-400">
                 Henüz değerlendirme paylaşılmadı
               </span>
             )
@@ -408,7 +563,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               <div className="inline-flex items-center gap-2 min-w-0">
                 {renderCardStars(place.avgRating)}
                 {place.reviewCount > 1 && (
-                  <span className="text-[11px] text-slate-600 dark:text-zinc-300 tabular-nums whitespace-nowrap shrink-0">
+                  <span className="text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap shrink-0">
                     ({place.reviewCount} yorum)
                   </span>
                 )}
@@ -432,7 +587,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenDetail(place)}
-                  className="text-xs font-medium text-emerald-800 dark:text-emerald-400 hover:underline"
+                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                 >
                   + Ürün çeşidi ekle
                 </button>
@@ -441,8 +596,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           )}
 
           {(place.locationArea || distanceKm !== null) && (
-            <div className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 min-w-0">
-              <MapPin className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 shrink-0" />
+            <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 min-w-0">
+              <MapPin className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
                 {place.locationArea || 'Konum'}
                 {distanceKm !== null ? ` · ${formatDistanceLabel(distanceKm)}` : ''}
@@ -455,9 +610,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
-          className="text-left focus-visible:outline-none"
+          className="text-left focus-visible:outline-none cursor-pointer"
         >
-          <p className="text-[13px] text-slate-700 dark:text-zinc-200 leading-relaxed line-clamp-2">
+          <p className="text-[13px] text-slate-600 dark:text-zinc-300 leading-relaxed line-clamp-2">
             {place.latestComment ||
               (actor
                 ? isWishlist
@@ -473,7 +628,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             Ekleyen: {maskAuthorName(place.authorName)}
             {actor && place.ownerId === actor.uid ? ' (Siz)' : ''}
             {actor && place.ownerId !== actor.uid && isMyReviewed && (
-              <span className="text-emerald-800 dark:text-emerald-400 font-semibold">
+              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
                 {' '}
                 · Değerlendirdiniz
               </span>
@@ -488,7 +643,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                     className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-zinc-300 tabular-nums whitespace-nowrap"
                   >
                     <Users className="w-3 h-3 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span>{visitorCount} tercih</span>
+                    <span>{visitorCount}</span>
                   </span>
                 )}
                 {(place.favoriteCount ?? 0) > 0 && (
@@ -513,97 +668,71 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
         </div>
 
-        {/* Action Bar */}
-        <div className="pt-2.5 mt-auto border-t border-slate-900/10 dark:border-white/10 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              {hasLink ? (
-                <a
-                  href={place.mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Lokasyonu Haritada Aç"
-                  aria-label={`${place.name} - Lokasyonu haritada aç`}
-                  className="h-10 w-10 sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-900/10 dark:border-white/12 bg-white/85 dark:bg-white/[0.08] text-emerald-800 dark:text-emerald-400 hover:bg-white dark:hover:bg-white/[0.15] transition-colors"
-                >
-                  <MapPin className="w-4 h-4 shrink-0" />
-                </a>
-              ) : (actor || canDeletePlace) ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenDetail(place)}
-                  className="h-10 sm:h-9 shrink-0 px-2.5 inline-flex items-center justify-center rounded-xl border border-slate-900/10 dark:border-white/12 bg-white/70 dark:bg-white/[0.08] text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-white/[0.15] hover:text-emerald-800 dark:hover:text-emerald-300 transition-colors whitespace-nowrap"
-                >
-                  + Harita
-                </button>
-              ) : null}
-
-              {hasPromoLink && primaryPromoUrl && (
-                <a
-                  href={primaryPromoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={
-                    extraPromoCount > 0
-                      ? `${promoPlatform ? promoPlatform : 'Web'} bağlantısını aç (toplam ${validPromoUrls.length} sosyal medya linki)`
-                      : promoPlatform
-                        ? `${promoPlatform} bağlantısını aç`
-                        : 'Web bağlantısını aç'
-                  }
-                  aria-label={
-                    promoPlatform
-                      ? `${place.name} - ${promoPlatform} bağlantısını aç`
-                      : `${place.name} - bağlantıyı aç`
-                  }
-                  className={`relative h-10 sm:h-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-900/10 dark:border-white/12 bg-white/85 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.15] transition-colors ${
-                    extraPromoCount > 0 ? 'px-2 gap-1' : 'w-10 sm:w-9'
-                  }`}
-                >
-                  <PromoPlatformIcon url={primaryPromoUrl} className="w-4 h-4 shrink-0" />
-                  {extraPromoCount > 0 && (
-                    <span className="text-[10px] font-semibold tabular-nums text-slate-600 dark:text-zinc-300">
-                      +{extraPromoCount}
-                    </span>
-                  )}
-                </a>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onShare(place)}
-                title="Paylaş"
-                aria-label={`${place.name} mekânını paylaş`}
-                className="h-10 w-10 sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-900/10 dark:border-white/12 bg-white/85 dark:bg-white/[0.08] text-slate-600 dark:text-zinc-300 hover:text-emerald-800 dark:hover:text-emerald-300 hover:bg-white dark:hover:bg-white/[0.15] transition-colors"
+        {/* Unified Single-Row Action Bar */}
+        <div className="pt-2.5 mt-auto border-t border-[var(--app-border)] flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1 min-w-0">
+            {hasLink ? (
+              <a
+                href={place.mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Lokasyonu Haritada Aç"
+                aria-label={`${place.name} - Lokasyonu haritada aç`}
+                className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] transition-colors"
               >
-                <Share2 className="w-4 h-4 shrink-0" />
-              </button>
-            </div>
-
-            <div className="ml-auto flex items-center gap-1.5 shrink-0">
-              {canDeletePlace && (
-                <button
-                  type="button"
-                  onClick={() => onDelete(place.id, isWishlist)}
-                  aria-label={`${place.name} kaydını sil`}
-                  title="Kaydı Sil"
-                  className="h-10 w-10 sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15 transition-colors"
-                >
-                  <Trash2 className="w-4 h-4 shrink-0" />
-                </button>
-              )}
-
+                <MapPin className="w-4 h-4 shrink-0" />
+              </a>
+            ) : (actor || canDeletePlace) ? (
               <button
                 type="button"
                 onClick={() => onOpenDetail(place)}
-                className="h-10 sm:h-9 shrink-0 px-3 inline-flex items-center justify-center rounded-xl border border-slate-900/10 dark:border-white/12 bg-white/90 dark:bg-white/[0.1] text-xs font-semibold text-slate-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/[0.18] hover:text-emerald-800 dark:hover:text-emerald-300 transition-colors whitespace-nowrap"
+                className="h-9 shrink-0 px-2 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
               >
-                {actor && isWishlist ? 'Detay / Puanla' : 'Detay'}
+                + Harita
               </button>
-            </div>
-          </div>
+            ) : null}
 
-          {canToggleAsWishlist && (
-            <div className="flex items-center gap-1.5">
+            {hasPromoLink && primaryPromoUrl && (
+              <a
+                href={primaryPromoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  extraPromoCount > 0
+                    ? `${promoPlatform ? promoPlatform : 'Web'} bağlantısını aç (toplam ${validPromoUrls.length} sosyal medya linki)`
+                    : promoPlatform
+                      ? `${promoPlatform} bağlantısını aç`
+                      : 'Web bağlantısını aç'
+                }
+                aria-label={
+                  promoPlatform
+                    ? `${place.name} - ${promoPlatform} bağlantısını aç`
+                    : `${place.name} - bağlantıyı aç`
+                }
+                className={`relative h-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] hover:bg-[var(--app-surface-subtle)] transition-colors ${
+                  extraPromoCount > 0 ? 'px-2 gap-1' : 'w-9'
+                }`}
+              >
+                <PromoPlatformIcon url={primaryPromoUrl} className="w-4 h-4 shrink-0" />
+                {extraPromoCount > 0 && (
+                  <span className="text-[10px] font-semibold tabular-nums text-slate-600 dark:text-zinc-300">
+                    +{extraPromoCount}
+                  </span>
+                )}
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onShare(place)}
+              title="Paylaş"
+              aria-label={`${place.name} mekânını paylaş`}
+              className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
+            >
+              <Share2 className="w-4 h-4 shrink-0" />
+            </button>
+
+            {canToggleAsWishlist && (
               <button
                 type="button"
                 onClick={() => onToggleWishlist(place)}
@@ -617,21 +746,43 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                     ? `${place.name} kaydını Gitmek İstiyorum listemden çıkar`
                     : `${place.name} kaydını Gitmek İstiyorum olarak işaretle`
                 }
-                className={`flex-1 h-10 sm:h-9 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-xl text-xs font-semibold border transition-colors active:scale-[0.98] whitespace-nowrap ${
+                className={`h-9 shrink-0 inline-flex items-center justify-center gap-1 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors active:scale-[0.98] whitespace-nowrap cursor-pointer ${
                   isMarkedWishlist
-                    ? 'bg-orange-500/15 dark:bg-orange-500/20 text-orange-900 dark:text-orange-200 border-orange-300 dark:border-orange-400/45 hover:bg-orange-500/25 dark:hover:bg-orange-500/30'
-                    : 'bg-white/85 dark:bg-white/[0.08] text-slate-700 dark:text-zinc-100 border-slate-900/10 dark:border-white/12 hover:text-orange-800 dark:hover:text-orange-300 hover:bg-white dark:hover:bg-white/[0.15]'
+                    ? 'bg-orange-500/12 dark:bg-orange-500/20 text-orange-800 dark:text-orange-200 border-orange-300 dark:border-orange-400/45 hover:bg-orange-500/20'
+                    : 'bg-[var(--app-surface-soft)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:text-orange-700 dark:hover:text-orange-300 hover:border-orange-300'
                 }`}
               >
                 {isMarkedWishlist ? (
-                  <BookmarkCheck className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300 shrink-0" />
+                  <BookmarkCheck className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
                 ) : (
-                  <BookmarkPlus className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300 shrink-0" />
+                  <BookmarkPlus className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
                 )}
                 <span>{isMarkedWishlist ? 'Listemde' : 'Gideceğim'}</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
+
+          <div className="ml-auto flex items-center gap-1 shrink-0">
+            {canDeletePlace && (
+              <button
+                type="button"
+                onClick={() => onDelete(place.id, isWishlist)}
+                aria-label={`${place.name} kaydını sil`}
+                title="Kaydı Sil"
+                className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onOpenDetail(place)}
+              className="h-9 shrink-0 px-3 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-xs font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {actor && isWishlist ? 'Puanla' : 'Detay'}
+            </button>
+          </div>
         </div>
       </div>
     </article>

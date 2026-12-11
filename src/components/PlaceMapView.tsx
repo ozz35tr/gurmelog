@@ -206,6 +206,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [selectedClusterIds, setSelectedClusterIds] = useState<string[] | null>(null);
   const [previewImgError, setPreviewImgError] = useState(false);
+  const [showCarousel, setShowCarousel] = useState(true);
   const [showMissingPanel, setShowMissingPanel] = useState(false);
   const [showSuspiciousPanel, setShowSuspiciousPanel] = useState(false);
   const [resolvingOutlierId, setResolvingOutlierId] = useState<string | null>(null);
@@ -1382,6 +1383,116 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
               ))}
             </div>
           </div>
+        )}
+
+        {/* Bottom Horizontal Mini-Card Carousel (when no preview/cluster picker is active) */}
+        {mappedEntries.length > 0 && !selectedEntry && selectedClusterEntries.length === 0 && (
+          showCarousel ? (
+            <div
+              role="region"
+              aria-label="Haritadaki mekanlar şeridi"
+              className="pointer-events-none absolute bottom-2.5 inset-x-2.5 sm:inset-x-3.5 z-20 flex flex-col gap-1.5"
+            >
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowCarousel(false)}
+                  aria-label="Mekan şeridini gizle"
+                  className="pointer-events-auto min-h-[28px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-translucent)] backdrop-blur-md text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 shadow-sm cursor-pointer"
+                >
+                  <span>Şeridi Gizle</span>
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="pointer-events-auto flex items-stretch gap-2.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5">
+                {mappedEntries.slice(0, 40).map((item) => {
+                  const toneDot =
+                    item.tone === 'favorite'
+                      ? 'bg-rose-500'
+                      : item.tone === 'wishlist'
+                        ? 'bg-orange-500'
+                        : item.tone === 'visited'
+                          ? 'bg-sky-500'
+                          : 'bg-emerald-600';
+                  return (
+                    <button
+                      key={item.place.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedClusterIds(null);
+                        setSelectedPlaceId(item.place.id);
+                        cameraRef.current?.focusEntry(item);
+                      }}
+                      className="snap-start w-[235px] sm:w-[255px] shrink-0 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)]/95 backdrop-blur-md shadow-lg p-2.5 flex items-center gap-2.5 text-left hover:border-emerald-500/60 active:scale-[0.99] transition-all cursor-pointer"
+                    >
+                      <div className="w-12 h-12 rounded-lg overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface-subtle)] shrink-0 flex items-center justify-center">
+                        {item.place.coverImage ? (
+                          <img
+                            src={item.place.coverImage}
+                            alt=""
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <CategoryThumbIcon
+                            category={item.place.category}
+                            className="w-5 h-5 text-slate-400 dark:text-zinc-500"
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${toneDot}`} aria-hidden="true" />
+                          <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                            {item.place.name}
+                          </p>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                          {[
+                            item.place.locationArea || getCategoryLabel(item.place.category),
+                            item.distanceKm !== null ? formatDistanceLabel(item.distanceKm) : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+
+                        <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
+                          {item.place.reviewCount > 0 && item.place.avgRating > 0 ? (
+                            <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-slate-900 dark:text-zinc-100">
+                              <Star className="w-3 h-3 fill-amber-500 text-amber-500 shrink-0" />
+                              <span>{item.place.avgRating.toFixed(1)}</span>
+                              <span className="font-sans font-normal text-slate-400">
+                                ({item.place.reviewCount})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="font-medium text-orange-700 dark:text-orange-300">
+                              Gidilecek
+                            </span>
+                          )}
+                          {item.isFavorited && (
+                            <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0 ml-auto" />
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowCarousel(true)}
+              className="absolute bottom-3 left-3 z-20 min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-translucent)] backdrop-blur-md shadow-md text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-zinc-100 cursor-pointer"
+            >
+              <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span>Mekan Şeridi ({mappedEntries.length})</span>
+            </button>
+          )
         )}
       </div>
     </div>
