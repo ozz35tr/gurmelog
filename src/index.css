@@ -104,4 +104,5 @@ html.dark.theme-gray {
 .gis-button-host iframe {
   color-scheme: light !important;
   background: transparent !important;
+  max-width: 100% !important;
 }

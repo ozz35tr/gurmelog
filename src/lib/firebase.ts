@@ -23,8 +23,7 @@ export const OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';
 
 function isSameOriginAuthProxyHost(host: string): boolean {
   if (!host) return false;
-  if (import.meta.env.VITE_SAME_ORIGIN_AUTH === 'true') return true;
-  if (import.meta.env.VITE_SAME_ORIGIN_AUTH === 'false') return false;
+  if (import.meta.env.VITE_SAME_ORIGIN_AUTH !== 'true') return false;
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||
@@ -38,7 +37,7 @@ function isSameOriginAuthProxyHost(host: string): boolean {
   ) {
     return false;
   }
-  return host.endsWith('.vercel.app') || window.location.protocol === 'https:';
+  return window.location.protocol === 'https:';
 }
 
 function resolveAuthDomain(): string {

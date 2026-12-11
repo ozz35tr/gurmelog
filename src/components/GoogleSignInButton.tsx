@@ -82,17 +82,17 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
         const availableWidth = container.parentElement?.clientWidth || container.clientWidth || 320;
         const buttonWidth =
           variant === 'full'
-            ? Math.max(240, Math.min(390, availableWidth))
-            : 190;
+            ? Math.max(220, Math.min(390, availableWidth))
+            : undefined;
 
         api.renderButton(container, {
           type: 'standard',
           theme: theme === 'light' ? 'outline' : 'filled_black',
           size: 'large',
-          text: variant === 'full' ? 'continue_with' : 'signin_with',
+          text: variant === 'full' ? 'continue_with' : 'signin',
           shape: variant === 'full' ? 'rectangular' : 'pill',
           logo_alignment: variant === 'full' ? 'center' : 'left',
-          width: buttonWidth,
+          ...(buttonWidth ? { width: buttonWidth } : {}),
           locale: 'tr',
         });
         setGisReady(true);
@@ -140,8 +140,8 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       style={{ colorScheme: 'light' }}
       className={
         variant === 'full'
-          ? 'relative w-full min-h-[44px] flex items-center justify-center'
-          : 'relative inline-flex items-center justify-center min-h-[40px] shrink-0'
+          ? 'relative w-full max-w-full min-h-[44px] flex items-center justify-center overflow-hidden'
+          : 'relative inline-flex items-center justify-center min-h-[40px] max-w-full overflow-hidden shrink-0'
       }
     >
       {showFallback && (
@@ -167,9 +167,9 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       <div
         ref={containerRef}
         style={{ colorScheme: 'light' }}
-        className={`gis-button-host ${gisReady ? 'flex items-center justify-center' : 'hidden'} ${
-          disabled || loading ? 'pointer-events-none opacity-50' : ''
-        }`}
+        className={`gis-button-host max-w-full overflow-hidden ${
+          gisReady ? 'flex items-center justify-center' : 'hidden'
+        } ${disabled || loading ? 'pointer-events-none opacity-50' : ''}`}
       />
 
       {loading && gisReady && (

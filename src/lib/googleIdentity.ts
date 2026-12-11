@@ -54,8 +54,7 @@ export function isInAppBrowser(): boolean {
 
 export function isGisEnabledHost(): boolean {
   if (typeof window === 'undefined') return false;
-  if (import.meta.env.VITE_ENABLE_GIS === 'false') return false;
-  if (import.meta.env.VITE_ENABLE_GIS === 'true') return true;
+  if (import.meta.env.VITE_ENABLE_GIS !== 'true') return false;
   const host = window.location.hostname.toLowerCase();
   if (
     !host ||
@@ -65,13 +64,11 @@ export function isGisEnabledHost(): boolean {
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
     host.endsWith('.local') ||
     host.endsWith('.run.app') ||
-    host.endsWith('.usercontent.goog') ||
-    host.endsWith('.firebaseapp.com') ||
-    host.endsWith('.web.app')
+    host.endsWith('.usercontent.goog')
   ) {
     return false;
   }
-  return host.endsWith('.vercel.app') || window.location.protocol === 'https:';
+  return window.location.protocol === 'https:';
 }
 
 export function loadGoogleIdentityApi(): Promise<GoogleAccountsIdApi> {
