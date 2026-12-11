@@ -27,6 +27,8 @@ import { compressImageDataUrl } from '../lib/imageUtils';
 import {
   extractPromoLinkInput,
   extractSharedMapsInput,
+  isKnownBogusGoogleCenter,
+  isValidCoordinatePair,
   maskAuthorName,
   resolveGoogleMapsLink,
   toTurkishTitleCase,
@@ -383,11 +385,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
 
     if (
-      typeof data.lat === 'number' &&
-      typeof data.lng === 'number' &&
+      isValidCoordinatePair(data.lat, data.lng) &&
+      !isKnownBogusGoogleCenter(data.lat as number, data.lng as number) &&
       (force || (current.coords.lat === null && current.coords.lng === null))
     ) {
-      setCoords({ lat: data.lat, lng: data.lng });
+      setCoords({ lat: data.lat as number, lng: data.lng as number });
     }
 
     const snippet = data.noteSnippet?.trim() || '';
@@ -554,7 +556,13 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       setSearchCandidates(result.candidates);
       setSearchProvider(result.provider);
 
-      if (result.candidates.length > 1 && params.source === 'name') {
+      if (
+        result.candidates.length > 1 &&
+        (params.source === 'name' ||
+          (params.source === 'maps' &&
+            !latestFormRef.current.locationArea.trim() &&
+            !params.locationHint?.trim()))
+      ) {
         setAutoFillInfo(null);
         setShowCandidatesList(true);
         return;
@@ -1106,13 +1114,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           });
           if (
             resolved &&
-            typeof resolved.lat === 'number' &&
-            typeof resolved.lng === 'number' &&
-            Number.isFinite(resolved.lat) &&
-            Number.isFinite(resolved.lng)
+            isValidCoordinatePair(resolved.lat, resolved.lng) &&
+            !isKnownBogusGoogleCenter(resolved.lat as number, resolved.lng as number)
           ) {
-            finalLat = resolved.lat;
-            finalLng = resolved.lng;
+            finalLat = resolved.lat as number;
+            finalLng = resolved.lng as number;
           }
           if (!finalLocationArea && resolved?.locationArea) {
             finalLocationArea = resolved.locationArea.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);

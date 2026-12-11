@@ -140,6 +140,48 @@ export function formatDistanceLabel(km: number): string {
   return `${Math.round(km)} km`;
 }
 
+export function isWithinTurkeyBounds(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 35.7 &&
+    lat <= 42.3 &&
+    lng >= 25.5 &&
+    lng <= 45.1
+  );
+}
+
+const KNOWN_BOGUS_GOOGLE_CENTERS: ReadonlyArray<{ lat: number; lng: number; tol: number }> = [
+  { lat: 50.501038, lng: 4.46609995, tol: 0.03 }, // Belgium Geo-IP fallback
+  { lat: 37.09024, lng: -95.712891, tol: 0.08 }, // USA geographic center fallback
+  { lat: 39.0437567, lng: -77.4874416, tol: 0.08 }, // Ashburn VA (iad1) datacenter
+  { lat: 51.165691, lng: 10.451526, tol: 0.05 }, // Germany centroid
+  { lat: 53.1424, lng: -7.6921, tol: 0.05 }, // Ireland centroid
+  { lat: 53.3498, lng: -6.2603, tol: 0.05 }, // Dublin datacenter
+  { lat: 46.227638, lng: 2.213749, tol: 0.05 }, // France centroid
+  { lat: 52.132633, lng: 5.291266, tol: 0.05 }, // Netherlands centroid
+  { lat: 55.378051, lng: -3.435973, tol: 0.05 }, // UK centroid
+];
+
+export function isKnownBogusGoogleCenter(lat: number, lng: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+  if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) return true;
+  return KNOWN_BOGUS_GOOGLE_CENTERS.some(
+    (c) => Math.abs(lat - c.lat) <= c.tol && Math.abs(lng - c.lng) <= c.tol
+  );
+}
+
+export function isValidCoordinatePair(
+  lat: number | null | undefined,
+  lng: number | null | undefined
+): boolean {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) return false;
+  return true;
+}
+
 export function matchesDetectedArea(
   placeLocationArea: string | undefined | null,
   detectedArea: string | null
@@ -271,24 +313,18 @@ export function parseGoogleMapsUrlLocally(urlString: string, depth = 0): Partial
 
     const qParam = parsed.searchParams.get('q') || parsed.searchParams.get('query') || '';
     const llParam = parsed.searchParams.get('ll') || parsed.searchParams.get('sll') || '';
+    // Pin coordinates (!8m2!3dLAT!4dLNG or !3dLAT!4dLNG) take strict priority over camera viewport (@LAT,LNG)
     const coordMatch =
-      urlString.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+      urlString.match(/!8m2!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
       urlString.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
-      qParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/) ||
-      llParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/);
+      qParam.match(/^(?:loc:)?(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)(?:\s*\(.*\))?$/i) ||
+      llParam.match(/^(?:loc:)?(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)(?:\s*\(.*\))?$/i) ||
+      urlString.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
 
     if (coordMatch) {
       const parsedLat = Number(coordMatch[1]);
       const parsedLng = Number(coordMatch[2]);
-      if (
-        Number.isFinite(parsedLat) &&
-        Number.isFinite(parsedLng) &&
-        parsedLat >= -90 &&
-        parsedLat <= 90 &&
-        parsedLng >= -180 &&
-        parsedLng <= 180 &&
-        (parsedLat !== 0 || parsedLng !== 0)
-      ) {
+      if (isValidCoordinatePair(parsedLat, parsedLng)) {
         lat = parsedLat;
         lng = parsedLng;
       }
@@ -300,6 +336,28 @@ export function parseGoogleMapsUrlLocally(urlString: string, depth = 0): Partial
   } catch {
     return {};
   }
+}
+
+export function parseCoordinatePairInput(rawInput: string): { lat: number; lng: number } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const parsed = parseGoogleMapsUrlLocally(trimmed);
+    if (isValidCoordinatePair(parsed.lat, parsed.lng)) {
+      return { lat: parsed.lat as number, lng: parsed.lng as number };
+    }
+    return null;
+  }
+
+  const pairMatch = trimmed.match(
+    /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/
+  );
+  if (!pairMatch) return null;
+  const lat = Number(pairMatch[1]);
+  const lng = Number(pairMatch[2]);
+  if (!isValidCoordinatePair(lat, lng)) return null;
+  return { lat, lng };
 }
 
 export async function resolveGoogleMapsLink(

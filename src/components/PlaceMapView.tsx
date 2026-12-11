@@ -3,6 +3,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   AlertCircle,
+  AlertTriangle,
   Bookmark,
   Check,
   ChevronRight,
@@ -17,9 +18,11 @@ import {
   Minus,
   Navigation,
   Plus,
+  RefreshCw,
   Sparkles,
   Star,
   Store,
+  Trash2,
   Utensils,
   Wine,
   X,
@@ -27,6 +30,10 @@ import {
 import { PriceRatingDisplay } from './PriceRating';
 import {
   formatDistanceLabel,
+  haversineDistanceKm,
+  isKnownBogusGoogleCenter,
+  isValidCoordinatePair,
+  isWithinTurkeyBounds,
   parseGoogleMapsUrlLocally,
   resolveGoogleMapsLink,
 } from '../lib/mapsLink';
@@ -81,7 +88,7 @@ const ARCGIS_FALLBACK_TILE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 const ARCGIS_ATTRIBUTION = '&copy; Esri &amp; OpenStreetMap';
 
-const RESOLVED_COORDS_CACHE_KEY = 'gurme_resolved_map_coords_v1';
+const RESOLVED_COORDS_CACHE_KEY = 'gurme_resolved_map_coords_v2';
 const RESOLVED_COORDS_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESOLVED_COORDS_MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RESOLVED_COORDS_CACHE_MAX = 500;
@@ -92,12 +99,14 @@ interface CachedResolvedCoord {
   ts: number;
 }
 
-function isValidCoordPair(lat: number | null | undefined, lng: number | null | undefined): boolean {
-  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
-  if (lat === 0 && lng === 0) return false;
-  return true;
+function isUsableMapCoordPair(
+  lat: number | null | undefined,
+  lng: number | null | undefined
+): boolean {
+  return (
+    isValidCoordinatePair(lat, lng) &&
+    !isKnownBogusGoogleCenter(lat as number, lng as number)
+  );
 }
 
 function readResolvedCoordsCache(): Record<string, CachedResolvedCoord> {
@@ -111,7 +120,7 @@ function readResolvedCoordsCache(): Record<string, CachedResolvedCoord> {
     const clean: Record<string, CachedResolvedCoord> = {};
     for (const [key, val] of Object.entries(parsed)) {
       if (!val || typeof val.ts !== 'number') continue;
-      if (isValidCoordPair(val.lat, val.lng)) {
+      if (isUsableMapCoordPair(val.lat, val.lng)) {
         if (now - val.ts < RESOLVED_COORDS_CACHE_TTL_MS) {
           clean[key] = val;
         }
@@ -127,7 +136,7 @@ function readResolvedCoordsCache(): Record<string, CachedResolvedCoord> {
 
 function writeResolvedCoordsCacheEntry(mapsUrl: string, lat: number | null, lng: number | null): void {
   if (typeof window === 'undefined' || !mapsUrl) return;
-  const isHit = isValidCoordPair(lat, lng);
+  const isHit = isUsableMapCoordPair(lat, lng);
   const isMiss = lat === null && lng === null;
   if (!isHit && !isMiss) return;
   try {
@@ -322,6 +331,10 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   const [selectedClusterIds, setSelectedClusterIds] = useState<string[] | null>(null);
   const [previewImgError, setPreviewImgError] = useState(false);
   const [showMissingPanel, setShowMissingPanel] = useState(false);
+  const [showSuspiciousPanel, setShowSuspiciousPanel] = useState(false);
+  const [resolvingOutlierId, setResolvingOutlierId] = useState<string | null>(null);
+  const [outlierStatusMsg, setOutlierStatusMsg] = useState<string | null>(null);
+  const healedLocalMismatchRef = useRef<Set<string>>(new Set());
   const [backfillingCoords, setBackfillingCoords] = useState(false);
   const [backfillProgress, setBackfillProgress] = useState<{ done: number; total: number } | null>(
     null
@@ -337,7 +350,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
       const cached = readResolvedCoordsCache();
       const out: Record<string, { lat: number; lng: number }> = {};
       for (const [url, item] of Object.entries(cached)) {
-        if (isValidCoordPair(item.lat, item.lng)) {
+        if (isUsableMapCoordPair(item.lat, item.lng)) {
           out[url] = { lat: item.lat as number, lng: item.lng as number };
         }
       }
@@ -347,30 +360,54 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
 
   const isDarkMap = theme === 'black' || theme === 'gray';
 
-  const { mappedEntries, unmappedEntries } = useMemo(() => {
+  const { mappedEntries, unmappedEntries, localHealTargets } = useMemo(() => {
     const mapped: MappedEntry[] = [];
     const unmapped: PlaceMapEntry[] = [];
+    const healTargets: Array<{ place: PlaceItem; lat: number; lng: number }> = [];
 
     for (const entry of entries) {
       const { place } = entry;
-      let resolvedLat = place.lat;
-      let resolvedLng = place.lng;
+      const dbHasCoords = isValidCoordinatePair(place.lat, place.lng);
+      const dbIsBogusCenter =
+        dbHasCoords && isKnownBogusGoogleCenter(place.lat as number, place.lng as number);
+      const parsedLocal = place.mapsUrl ? parseGoogleMapsUrlLocally(place.mapsUrl) : {};
+      const localHasCoords = isUsableMapCoordPair(parsedLocal.lat, parsedLocal.lng);
 
-      if (!isValidCoordPair(resolvedLat, resolvedLng) && place.mapsUrl) {
-        const cached = resolvedUrlCoords[place.mapsUrl];
-        if (cached && isValidCoordPair(cached.lat, cached.lng)) {
-          resolvedLat = cached.lat;
-          resolvedLng = cached.lng;
+      let resolvedLat: number | null | undefined = dbIsBogusCenter ? null : place.lat;
+      let resolvedLng: number | null | undefined = dbIsBogusCenter ? null : place.lng;
+
+      if (
+        localHasCoords &&
+        isUsableMapCoordPair(resolvedLat, resolvedLng) &&
+        haversineDistanceKm(
+          resolvedLat as number,
+          resolvedLng as number,
+          parsedLocal.lat as number,
+          parsedLocal.lng as number
+        ) > 2
+      ) {
+        resolvedLat = parsedLocal.lat as number;
+        resolvedLng = parsedLocal.lng as number;
+        healTargets.push({ place, lat: resolvedLat, lng: resolvedLng });
+      }
+
+      if (!isUsableMapCoordPair(resolvedLat, resolvedLng) && place.mapsUrl) {
+        if (localHasCoords) {
+          resolvedLat = parsedLocal.lat as number;
+          resolvedLng = parsedLocal.lng as number;
+          if (dbIsBogusCenter) {
+            healTargets.push({ place, lat: resolvedLat, lng: resolvedLng });
+          }
         } else {
-          const parsedLocal = parseGoogleMapsUrlLocally(place.mapsUrl);
-          if (isValidCoordPair(parsedLocal.lat, parsedLocal.lng)) {
-            resolvedLat = parsedLocal.lat as number;
-            resolvedLng = parsedLocal.lng as number;
+          const cached = resolvedUrlCoords[place.mapsUrl];
+          if (cached && isUsableMapCoordPair(cached.lat, cached.lng)) {
+            resolvedLat = cached.lat;
+            resolvedLng = cached.lng;
           }
         }
       }
 
-      if (!isValidCoordPair(resolvedLat, resolvedLng)) {
+      if (!isUsableMapCoordPair(resolvedLat, resolvedLng)) {
         unmapped.push(entry);
         continue;
       }
@@ -404,7 +441,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
       });
     }
 
-    return { mappedEntries: mapped, unmappedEntries: unmapped };
+    return { mappedEntries: mapped, unmappedEntries: unmapped, localHealTargets: healTargets };
   }, [
     entries,
     resolvedUrlCoords,
@@ -414,6 +451,16 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
     myWishlistPlaceIds,
     favoritePlaceIdSet,
   ]);
+
+  const outOfTurkeyEntries = useMemo(
+    () => mappedEntries.filter((entry) => !isWithinTurkeyBounds(entry.lat, entry.lng)),
+    [mappedEntries]
+  );
+
+  const turkeyEntries = useMemo(
+    () => mappedEntries.filter((entry) => isWithinTurkeyBounds(entry.lat, entry.lng)),
+    [mappedEntries]
+  );
 
   const mappedById = useMemo(() => {
     const map = new Map<string, MappedEntry>();
@@ -468,6 +515,28 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   canPersistRecordRef.current = canPersistRecord;
 
   useEffect(() => {
+    if (localHealTargets.length === 0) return;
+    for (const target of localHealTargets) {
+      if (!canPersistRecord(target.place)) continue;
+      const key = `${target.place.id}:${target.lat.toFixed(5)}:${target.lng.toFixed(5)}`;
+      if (healedLocalMismatchRef.current.has(key)) continue;
+      healedLocalMismatchRef.current.add(key);
+      const isWishlist =
+        target.place.visitStatus === 'wishlist' && target.place.reviewCount === 0;
+      void updatePlaceMetadata(
+        actor,
+        target.place.id,
+        {
+          lat: target.lat,
+          lng: target.lng,
+          preserveUpdatedAt: true,
+        },
+        isWishlist
+      ).catch(() => {});
+    }
+  }, [localHealTargets, canPersistRecord, actor]);
+
+  useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
@@ -520,7 +589,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
           });
           if (!isMountedRef.current || controller.signal.aborted) break;
 
-          if (resolved && isValidCoordPair(resolved.lat, resolved.lng)) {
+          if (resolved && isUsableMapCoordPair(resolved.lat, resolved.lng)) {
             const lat = resolved.lat as number;
             const lng = resolved.lng as number;
             writeResolvedCoordsCacheEntry(place.mapsUrl, lat, lng);
@@ -548,6 +617,23 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
             }
           } else {
             writeResolvedCoordsCacheEntry(place.mapsUrl, null, null);
+            if (
+              canPersistRecordRef.current(place) &&
+              isValidCoordinatePair(place.lat, place.lng) &&
+              isKnownBogusGoogleCenter(place.lat as number, place.lng as number)
+            ) {
+              const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+              void updatePlaceMetadata(
+                actorRef.current,
+                place.id,
+                {
+                  lat: null,
+                  lng: null,
+                  preserveUpdatedAt: true,
+                },
+                isWishlist
+              ).catch(() => {});
+            }
           }
         } catch {
           // Ignore transient lookup failures
@@ -653,6 +739,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
           setSelectedClusterIds(null);
           setSelectedPlaceId(entry.place.id);
           setShowMissingPanel(false);
+          setShowSuspiciousPanel(false);
         });
 
         marker.addTo(layer);
@@ -674,6 +761,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
         clusterMarker.on('click', (ev) => {
           L.DomEvent.stopPropagation(ev);
           setShowMissingPanel(false);
+          setShowSuspiciousPanel(false);
           const bounds = L.latLngBounds(items.map((item) => [item.lat, item.lng] as [number, number]));
           const latSpan = Math.abs(bounds.getNorth() - bounds.getSouth());
           const lngSpan = Math.abs(bounds.getEast() - bounds.getWest());
@@ -749,6 +837,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
       setSelectedPlaceId(null);
       setSelectedClusterIds(null);
       setShowMissingPanel(false);
+      setShowSuspiciousPanel(false);
     });
 
     mapInstanceRef.current = map;
@@ -785,15 +874,18 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    const signature = mappedEntries.map((item) => item.place.id).join('|');
+    const fitTargets = turkeyEntries.length > 0 ? turkeyEntries : mappedEntries;
+    const signature = fitTargets
+      .map((item) => `${item.place.id}:${item.lat.toFixed(4)},${item.lng.toFixed(4)}`)
+      .join('|');
     if (lastFittedSignatureRef.current === signature) return;
     const hadNoneBefore = lastFittedSignatureRef.current === '';
     lastFittedSignatureRef.current = signature;
 
     if (!userMovedMapRef.current || hadNoneBefore) {
-      fitMapToEntries(map, mappedEntries, Boolean(userCoords));
+      fitMapToEntries(map, fitTargets, Boolean(userCoords));
     }
-  }, [mappedEntries, userCoords, fitMapToEntries]);
+  }, [mappedEntries, turkeyEntries, userCoords, fitMapToEntries]);
 
   useEffect(() => {
     const userLayer = userLayerRef.current;
@@ -824,7 +916,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
     const map = mapInstanceRef.current;
     if (!map) return;
     userMovedMapRef.current = false;
-    fitMapToEntries(map, mappedEntries, Boolean(userCoords));
+    fitMapToEntries(map, turkeyEntries.length > 0 ? turkeyEntries : mappedEntries, Boolean(userCoords));
   };
 
   const handleCenterOnUser = () => {
@@ -835,6 +927,126 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
       return;
     }
     onRequestUserLocation();
+  };
+
+  const handleFocusOutlierOnMap = (entry: MappedEntry) => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    userMovedMapRef.current = true;
+    setShowSuspiciousPanel(false);
+    setSelectedClusterIds(null);
+    setSelectedPlaceId(entry.place.id);
+    map.flyTo([entry.lat, entry.lng], 14, { duration: 0.55 });
+  };
+
+  const handleResolveOutlier = async (entry: MappedEntry) => {
+    const { place } = entry;
+    if (resolvingOutlierId) return;
+    setResolvingOutlierId(place.id);
+    setOutlierStatusMsg(null);
+    const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+    try {
+      let nextLat: number | null = null;
+      let nextLng: number | null = null;
+      let nextArea = '';
+
+      if (place.mapsUrl && /^https?:\/\//i.test(place.mapsUrl)) {
+        const resolved = await resolveGoogleMapsLink(place.mapsUrl, undefined, {
+          name: place.name,
+          locationArea: place.locationArea,
+        });
+        if (
+          resolved &&
+          isUsableMapCoordPair(resolved.lat, resolved.lng) &&
+          isWithinTurkeyBounds(resolved.lat as number, resolved.lng as number)
+        ) {
+          nextLat = resolved.lat as number;
+          nextLng = resolved.lng as number;
+          nextArea = resolved.locationArea || '';
+        }
+      }
+
+      if (nextLat !== null && nextLng !== null) {
+        if (place.mapsUrl) {
+          writeResolvedCoordsCacheEntry(place.mapsUrl, nextLat, nextLng);
+          setResolvedUrlCoords((prev) => ({
+            ...prev,
+            [place.mapsUrl]: { lat: nextLat as number, lng: nextLng as number },
+          }));
+        }
+        if (canPersistRecord(place)) {
+          await updatePlaceMetadata(
+            actor,
+            place.id,
+            {
+              lat: nextLat,
+              lng: nextLng,
+              ...(!place.locationArea && nextArea ? { locationArea: nextArea } : {}),
+              preserveUpdatedAt: true,
+            },
+            isWishlist
+          );
+        }
+        setOutlierStatusMsg(`${place.name} için doğru Türkiye konumu güncellendi.`);
+      } else {
+        if (place.mapsUrl) {
+          writeResolvedCoordsCacheEntry(place.mapsUrl, null, null);
+        }
+        if (canPersistRecord(place)) {
+          await updatePlaceMetadata(
+            actor,
+            place.id,
+            {
+              lat: null,
+              lng: null,
+              preserveUpdatedAt: true,
+            },
+            isWishlist
+          );
+          setOutlierStatusMsg(
+            `${place.name} için hatalı dış konum temizlendi; karttan doğru linki veya koordinatı girebilirsiniz.`
+          );
+        } else {
+          setOutlierStatusMsg(
+            `${place.name} için bağlantıdan kesin Türkiye koordinatı alınamadı.`
+          );
+        }
+      }
+    } catch {
+      setOutlierStatusMsg('Konum yeniden taranırken bir sorun oluştu.');
+    } finally {
+      setResolvingOutlierId(null);
+    }
+  };
+
+  const handleClearOutlierCoords = async (entry: MappedEntry) => {
+    const { place } = entry;
+    if (resolvingOutlierId || !canPersistRecord(place)) return;
+    setResolvingOutlierId(place.id);
+    setOutlierStatusMsg(null);
+    const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+    try {
+      if (place.mapsUrl) {
+        writeResolvedCoordsCacheEntry(place.mapsUrl, null, null);
+      }
+      await updatePlaceMetadata(
+        actor,
+        place.id,
+        {
+          lat: null,
+          lng: null,
+          preserveUpdatedAt: true,
+        },
+        isWishlist
+      );
+      setOutlierStatusMsg(
+        `${place.name} kaydının hatalı koordinatı temizlendi.`
+      );
+    } catch {
+      setOutlierStatusMsg('Koordinat temizlenemedi.');
+    } finally {
+      setResolvingOutlierId(null);
+    }
   };
 
   const handleBackfillMissingCoords = async () => {
@@ -852,7 +1064,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
           name: place.name,
           locationArea: place.locationArea,
         });
-        if (resolved && isValidCoordPair(resolved.lat, resolved.lng)) {
+        if (resolved && isUsableMapCoordPair(resolved.lat, resolved.lng)) {
           const lat = resolved.lat as number;
           const lng = resolved.lng as number;
           writeResolvedCoordsCacheEntry(place.mapsUrl, lat, lng);
@@ -917,7 +1129,10 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setShowMissingPanel((prev) => !prev)}
+                onClick={() => {
+                  setShowMissingPanel((prev) => !prev);
+                  setShowSuspiciousPanel(false);
+                }}
                 className={`min-h-[30px] px-2 py-1 rounded-lg inline-flex items-center gap-1 font-medium transition-colors cursor-pointer ${
                   showMissingPanel
                     ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -926,6 +1141,28 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
               >
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>Konumu eksik ({unmappedEntries.length})</span>
+              </button>
+            </>
+          )}
+          {outOfTurkeyEntries.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSuspiciousPanel((prev) => !prev);
+                  setShowMissingPanel(false);
+                }}
+                className={`min-h-[30px] px-2 py-1 rounded-lg inline-flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                  showSuspiciousPanel
+                    ? 'bg-rose-500/15 text-rose-800 dark:text-rose-200'
+                    : 'text-rose-700 dark:text-rose-300 hover:bg-rose-500/10'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Türkiye dışı konum ({outOfTurkeyEntries.length})</span>
               </button>
             </>
           )}
@@ -1022,6 +1259,102 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
               Ve {unmappedEntries.length - 30} kayıt daha… Arama veya bölge filtresiyle daraltabilirsiniz.
             </p>
           )}
+        </div>
+      )}
+
+      {/* Expandable Out-of-Turkey Suspicious Coordinates Panel */}
+      {showSuspiciousPanel && outOfTurkeyEntries.length > 0 && (
+        <div className="border-b border-[var(--app-border)] bg-[var(--app-surface-soft)] px-3.5 py-3 space-y-2.5 max-h-72 overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+              Bu kayıtların koordinatı Türkiye sınırları dışında görünüyor. Bağlantıyı yeniden tarayabilir, hatalı pini temizleyebilir veya detaydan doğru konumu girebilirsiniz.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowSuspiciousPanel(false)}
+              aria-label="Türkiye dışı konum listesini kapat"
+              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-500 dark:text-zinc-400 hover:bg-[var(--app-surface-subtle)] shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {outlierStatusMsg && (
+            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              {outlierStatusMsg}
+            </p>
+          )}
+
+          <div className="space-y-1.5">
+            {outOfTurkeyEntries.map((entry) => {
+              const { place } = entry;
+              const isBusy = resolvingOutlierId === place.id;
+              const canEdit = canPersistRecord(place);
+              return (
+                <div
+                  key={place.id}
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                      {place.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate font-mono tabular-nums">
+                      {[getCategoryLabel(place.category), place.locationArea]
+                        .filter(Boolean)
+                        .join(' · ')}
+                      {(place.locationArea || place.category) ? ' · ' : ''}
+                      {entry.lat.toFixed(4)}, {entry.lng.toFixed(4)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleFocusOutlierOnMap(entry)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] cursor-pointer"
+                    >
+                      Haritada Göster
+                    </button>
+                    {canEdit && place.mapsUrl && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveOutlier(entry)}
+                        className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3 h-3" />
+                        )}
+                        <span>Yeniden Tara</span>
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleClearOutlierCoords(entry)}
+                        title="Hatalı koordinatı temizle"
+                        aria-label={`${place.name} koordinatını temizle`}
+                        className="min-h-[32px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-400/35 bg-rose-50/70 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px] font-medium hover:bg-rose-100 dark:hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Temizle</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(place)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 cursor-pointer"
+                    >
+                      Düzelt
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1241,6 +1574,25 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Out-of-Turkey Warning */}
+            {!isWithinTurkeyBounds(selectedEntry.lat, selectedEntry.lng) && (
+              <div className="rounded-xl bg-amber-50/90 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-100">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+                  <span className="truncate">
+                    Konum Türkiye dışında ({selectedEntry.lat.toFixed(3)}, {selectedEntry.lng.toFixed(3)})
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenDetail(selectedEntry.place)}
+                  className="font-semibold text-amber-950 dark:text-amber-200 underline shrink-0 cursor-pointer"
+                >
+                  Düzelt
+                </button>
+              </div>
+            )}
 
             {/* Preview Actions */}
             <div className="flex items-center gap-2">

@@ -41,6 +41,37 @@ function isAllowedMapsRedirectHopUrl(rawUrl: string): URL | null {
   }
 }
 
+function isWithinTurkeyBounds(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 35.7 &&
+    lat <= 42.3 &&
+    lng >= 25.5 &&
+    lng <= 45.1
+  );
+}
+
+const KNOWN_BOGUS_GOOGLE_CENTERS: ReadonlyArray<{ lat: number; lng: number; tol: number }> = [
+  { lat: 50.501038, lng: 4.46609995, tol: 0.03 }, // Belgium Geo-IP fallback
+  { lat: 37.09024, lng: -95.712891, tol: 0.08 }, // USA geographic center fallback
+  { lat: 39.0437567, lng: -77.4874416, tol: 0.08 }, // Ashburn VA (iad1) datacenter
+  { lat: 51.165691, lng: 10.451526, tol: 0.05 }, // Germany centroid
+  { lat: 53.1424, lng: -7.6921, tol: 0.05 }, // Ireland centroid
+  { lat: 53.3498, lng: -6.2603, tol: 0.05 }, // Dublin datacenter
+  { lat: 46.227638, lng: 2.213749, tol: 0.05 }, // France centroid
+  { lat: 52.132633, lng: 5.291266, tol: 0.05 }, // Netherlands centroid
+  { lat: 55.378051, lng: -3.435973, tol: 0.05 }, // UK centroid
+];
+
+function isKnownBogusGoogleCenter(lat: number, lng: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+  if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) return true;
+  return KNOWN_BOGUS_GOOGLE_CENTERS.some(
+    (c) => Math.abs(lat - c.lat) <= c.tol && Math.abs(lng - c.lng) <= c.tol
+  );
+}
+
 function isValidResolvedCoordPair(lat: number, lng: number): boolean {
   return (
     Number.isFinite(lat) &&
@@ -49,8 +80,15 @@ function isValidResolvedCoordPair(lat: number, lng: number): boolean {
     lat <= 90 &&
     lng >= -180 &&
     lng <= 180 &&
-    (lat !== 0 || lng !== 0)
+    !(Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05)
   );
+}
+
+function extractCanonicalUrlFromHtml(html: string): string {
+  const match =
+    html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
+    html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
+  return match?.[1] ? decodeHtmlEntities(match[1].trim()) : '';
 }
 
 function extractCoordsFromGoogleHtml(html: string): { lat: number; lng: number } | null {
@@ -60,48 +98,75 @@ function extractCoordsFromGoogleHtml(html: string): { lat: number; lng: number }
     if (!latRaw || !lngRaw) return null;
     const lat = Number(latRaw);
     const lng = Number(lngRaw);
-    return isValidResolvedCoordPair(lat, lng) ? { lat, lng } : null;
+    if (!isValidResolvedCoordPair(lat, lng)) return null;
+    if (isKnownBogusGoogleCenter(lat, lng)) return null;
+    return { lat, lng };
   };
 
-  // 1) og:url / canonical URL often contains @lat,lng or !3dLAT!4dLNG
-  const ogUrl = extractMetaTag(html, 'og:url');
-  if (ogUrl) {
-    const fromOg = parseDetailsFromUrl(ogUrl);
-    if (typeof fromOg.lat === 'number' && typeof fromOg.lng === 'number') {
-      return { lat: fromOg.lat, lng: fromOg.lng };
+  const ogTitle = extractMetaTag(html, 'og:title');
+  const ogDesc = extractMetaTag(html, 'og:description');
+  const cleanOgTitle = ogTitle.replace(/\s*[-·]\s*Google\s*(Maps|Haritalar)\s*$/i, '').trim();
+  const isGenericMapsShell =
+    (!cleanOgTitle || /^Google\s*(Maps|Haritalar)$/i.test(cleanOgTitle)) &&
+    (!ogDesc || /Find local businesses|Yerel işletmeleri/i.test(ogDesc));
+
+  // 1) og:url / canonical URL often contains !3dLAT!4dLNG or @lat,lng
+  for (const candidateUrl of [extractMetaTag(html, 'og:url'), extractCanonicalUrlFromHtml(html)]) {
+    if (!candidateUrl) continue;
+    const fromMeta = parseDetailsFromUrl(candidateUrl);
+    if (
+      typeof fromMeta.lat === 'number' &&
+      typeof fromMeta.lng === 'number' &&
+      !isKnownBogusGoogleCenter(fromMeta.lat, fromMeta.lng)
+    ) {
+      return { lat: fromMeta.lat, lng: fromMeta.lng };
     }
   }
 
-  // 2) og:image / staticmap URL contains center=LAT,LNG or markers=LAT,LNG or ll=LAT,LNG
+  // 2) og:image / staticmap URL: prioritize explicit pin markers; NEVER trust generic zoom<=11 Geo-IP center
   const ogImage = extractMetaTag(html, 'og:image');
   if (ogImage) {
     try {
       const imgUrl = new URL(ogImage);
-      for (const key of ['center', 'll', 'markers']) {
-        const val = imgUrl.searchParams.get(key) || '';
-        const match = val.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-        const pair = tryPair(match?.[1], match?.[2]);
-        if (pair) return pair;
+      const markersVal = imgUrl.searchParams.get('markers') || '';
+      if (markersVal) {
+        const markerMatch = markersVal.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+        const markerPair = tryPair(markerMatch?.[1], markerMatch?.[2]);
+        if (markerPair) return markerPair;
+      }
+      const zoomNum = Number(imgUrl.searchParams.get('zoom') || '0');
+      if (!isGenericMapsShell && Number.isFinite(zoomNum) && zoomNum >= 12) {
+        for (const key of ['center', 'll']) {
+          const val = imgUrl.searchParams.get(key) || '';
+          const match = val.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+          const pair = tryPair(match?.[1], match?.[2]);
+          if (pair) return pair;
+        }
       }
     } catch {
-      const staticMatch = ogImage.match(/(?:center|ll|markers)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
-      const pair = tryPair(staticMatch?.[1], staticMatch?.[2]);
-      if (pair) return pair;
+      const markersMatch = ogImage.match(/markers=[^&]*?(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
+      const markerPair = tryPair(markersMatch?.[1], markersMatch?.[2]);
+      if (markerPair) return markerPair;
     }
   }
 
-  // 3) Embedded protobuf / URL markers in Google Maps HTML (!3dLAT!4dLNG, @LAT,LNG, [null,null,LAT,LNG])
-  const d3Match = html.match(/!3d(-?\d+\.\d{4,})!4d(-?\d+\.\d{4,})/);
-  const d3Pair = tryPair(d3Match?.[1], d3Match?.[2]);
-  if (d3Pair) return d3Pair;
+  // 3) Embedded protobuf / URL pin markers in Google Maps HTML (!8m2!3dLAT!4dLNG, !3dLAT!4dLNG)
+  const pinMatch =
+    html.match(/!8m2!3d(-?\d+\.\d{4,})!4d(-?\d+\.\d{4,})/) ||
+    html.match(/!3d(-?\d+\.\d{4,})!4d(-?\d+\.\d{4,})/);
+  const pinPair = tryPair(pinMatch?.[1], pinMatch?.[2]);
+  if (pinPair) return pinPair;
 
-  const atMatch = html.match(/@(-?\d+\.\d{4,}),(-?\d+\.\d{4,})/);
-  const atPair = tryPair(atMatch?.[1], atMatch?.[2]);
-  if (atPair) return atPair;
+  // Viewport fallbacks (@ and [null,null,lat,lng]) are only safe when Google served an actual place page
+  if (!isGenericMapsShell) {
+    const atMatch = html.match(/@(-?\d+\.\d{4,}),(-?\d+\.\d{4,})/);
+    const atPair = tryPair(atMatch?.[1], atMatch?.[2]);
+    if (atPair) return atPair;
 
-  const initMatch = html.match(/\[null,null,(-?\d+\.\d{4,}),(-?\d+\.\d{4,})\]/);
-  const initPair = tryPair(initMatch?.[1], initMatch?.[2]);
-  if (initPair) return initPair;
+    const initMatch = html.match(/\[null,null,(-?\d+\.\d{4,}),(-?\d+\.\d{4,})\]/);
+    const initPair = tryPair(initMatch?.[1], initMatch?.[2]);
+    if (initPair) return initPair;
+  }
 
   return null;
 }
@@ -173,11 +238,13 @@ function parseDetailsFromUrl(
 
     const qParam = parsed.searchParams.get('q') || parsed.searchParams.get('query') || '';
     const llParam = parsed.searchParams.get('ll') || parsed.searchParams.get('sll') || '';
+    // Pin coordinates (!8m2!3dLAT!4dLNG or !3dLAT!4dLNG) take priority over camera viewport (@LAT,LNG)
     const coordMatch =
-      urlStr.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+      urlStr.match(/!8m2!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
       urlStr.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
-      qParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/) ||
-      llParam.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/);
+      qParam.match(/^(?:loc:)?(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)(?:\s*\(.*\))?$/i) ||
+      llParam.match(/^(?:loc:)?(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)(?:\s*\(.*\))?$/i) ||
+      urlStr.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
 
     let lat: number | undefined;
     let lng: number | undefined;
@@ -486,32 +553,88 @@ export async function reverseGeocodeAreaFromCoords(
   }
 }
 
-async function geocodePlaceCoords(query: string): Promise<{ lat: number; lng: number } | null> {
-  const trimmed = query.trim();
-  if (trimmed.length < 3) return null;
-  try {
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
-      trimmed
-    )}&countrycodes=tr&limit=1&accept-language=tr`;
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'MekanNotu/1.0',
-        Accept: 'application/json',
-        'Accept-Language': 'tr-TR,tr;q=0.9',
-      },
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!response.ok) return null;
-    const rows = (await response.json()) as Array<{ lat?: string; lon?: string }>;
-    const first = rows?.[0];
-    if (!first?.lat || !first?.lon) return null;
-    const lat = Number(first.lat);
-    const lng = Number(first.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return { lat, lng };
-  } catch {
-    return null;
+const TEXT_FALLBACK_STOPWORDS = new Set([
+  'turkiye',
+  'turkey',
+  'mahalle',
+  'mahallesi',
+  'mah',
+  'cadde',
+  'caddesi',
+  'cad',
+  'sokak',
+  'sokagi',
+  'sok',
+  'bulvar',
+  'bulvari',
+  'blv',
+  'merkez',
+  'no',
+  'kat',
+  'daire',
+  'restoran',
+  'restaurant',
+  'lokanta',
+  'lokantasi',
+  'kafe',
+  'cafe',
+  'sube',
+  'subesi',
+]);
+
+function hasExplicitForeignLocationHint(text: string): boolean {
+  const folded = foldTurkishText(text || '');
+  if (!folded) return false;
+  return /\b(almanya|germany|berlin|munih|frankfurt|hamburg|koln|stuttgart|dusseldorf|fransa|france|paris|lyon|nice|marsilya|italya|italy|roma|rome|milano|milan|venedik|floransa|napoli|ispanya|spain|madrid|barcelona|sevilla|ingiltere|england|uk|britain|londra|london|manchester|edinburgh|hollanda|netherlands|amsterdam|rotterdam|utrecht|belcika|belgium|bruksel|brussels|antwerp|yunanistan|greece|atina|athens|selanik|thessaloniki|avusturya|austria|viyana|vienna|salzburg|isvicre|switzerland|zurih|zurich|cenevre|geneva|abd|usa|united states|america|new york|manhattan|brooklyn|los angeles|chicago|san francisco|miami|boston|kanada|canada|toronto|vancouver|montreal|japonya|japan|tokyo|osaka|kyoto|korea|seoul|seul|dubai|abu dhabi|uae|qatar|doha|rusya|russia|moscow|moskova|azerbaycan|azerbaijan|baku|gurcistan|georgia|tbilisi|tiflis|batum|batumi|kibris|cyprus|lefkosa|girne|magosa|portekiz|portugal|lizbon|lisbon|porto|prag|prague|budapeste|budapest|varsova|krakov|saraybosna|belgrad|sofya|bukres|uskup|tiran|kahire|cairo|marakes|bangkok|bali|singapur|singapore|sydney|melbourne)\b/i.test(
+    folded
+  );
+}
+
+function extractSignificantTokens(text: string): string[] {
+  const folded = foldTurkishText(text || '');
+  if (!folded) return [];
+  return Array.from(
+    new Set(
+      folded
+        .split(/[^a-z0-9]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 3 && !TEXT_FALLBACK_STOPWORDS.has(t))
+    )
+  );
+}
+
+function isReasonableTextFallbackMatch(params: {
+  candidate: AutoFillPlaceCandidate;
+  expectedName: string;
+  expectedArea: string;
+}): boolean {
+  const { candidate, expectedName, expectedArea } = params;
+  if (typeof candidate.lat !== 'number' || typeof candidate.lng !== 'number') return false;
+  if (!isValidResolvedCoordPair(candidate.lat, candidate.lng)) return false;
+  if (isKnownBogusGoogleCenter(candidate.lat, candidate.lng)) return false;
+
+  const allowForeign = hasExplicitForeignLocationHint(`${expectedName} ${expectedArea}`);
+  if (!allowForeign && !isWithinTurkeyBounds(candidate.lat, candidate.lng)) {
+    return false;
   }
+
+  const candidateNameFolded = foldTurkishText(`${candidate.name} ${candidate.address || ''}`);
+  const nameTokens = extractSignificantTokens(expectedName);
+  if (nameTokens.length > 0 && !nameTokens.some((token) => candidateNameFolded.includes(token))) {
+    return false;
+  }
+
+  const areaTokens = extractSignificantTokens(expectedArea);
+  if (areaTokens.length > 0) {
+    const candidateAreaFolded = foldTurkishText(
+      `${candidate.locationArea} ${candidate.address || ''}`
+    );
+    if (!areaTokens.some((token) => candidateAreaFolded.includes(token))) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export async function handleResolveMapsLink(
@@ -537,7 +660,9 @@ export async function handleResolveMapsLink(
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; MekanNotu/1.0)',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Cookie: 'CONSENT=YES+cb; SOCS=CAESHAgBEhJnd3NfMjAyNDAyMjEtMF9SQzIaAmVuIAEaBgiA_LquBg',
           Accept: 'text/html,application/xhtml+xml',
           'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
         },
@@ -556,7 +681,7 @@ export async function handleResolveMapsLink(
 
       if (response.ok) {
         const text = await response.text();
-        finalHtml = text.slice(0, 180000);
+        finalHtml = text.slice(0, 350000);
       }
       break;
     }
@@ -645,21 +770,36 @@ export async function handleResolveMapsLink(
               typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number'
                 ? { lat: urlInfo.lat, lng: urlInfo.lng }
                 : undefined,
-            pageSize: 1,
+            pageSize: missingCoords ? 5 : 1,
           });
-          if (placesLookup.ok && placesLookup.candidates[0]) {
-            const top = placesLookup.candidates[0];
-            if (!photoDataUrl && top.photoDataUrl) {
-              photoDataUrl = top.photoDataUrl;
-            }
-            if (missingCoords && typeof top.lat === 'number' && typeof top.lng === 'number') {
-              urlInfo = { ...urlInfo, lat: top.lat, lng: top.lng };
-            }
-            if (!address && (top.locationArea || top.address)) {
-              address = top.locationArea || top.address || '';
-            }
-            if (!name && top.name) {
-              name = top.name;
+          if (placesLookup.ok && placesLookup.candidates.length > 0) {
+            const matchedCandidate = missingCoords
+              ? placesLookup.candidates.find((cand) =>
+                  isReasonableTextFallbackMatch({
+                    candidate: cand,
+                    expectedName: effectiveName,
+                    expectedArea: effectiveAreaHint,
+                  })
+                )
+              : placesLookup.candidates[0];
+
+            if (matchedCandidate) {
+              if (!photoDataUrl && matchedCandidate.photoDataUrl) {
+                photoDataUrl = matchedCandidate.photoDataUrl;
+              }
+              if (
+                missingCoords &&
+                typeof matchedCandidate.lat === 'number' &&
+                typeof matchedCandidate.lng === 'number'
+              ) {
+                urlInfo = { ...urlInfo, lat: matchedCandidate.lat, lng: matchedCandidate.lng };
+              }
+              if (!address && (matchedCandidate.locationArea || matchedCandidate.address)) {
+                address = matchedCandidate.locationArea || matchedCandidate.address || '';
+              }
+              if (!name && matchedCandidate.name) {
+                name = matchedCandidate.name;
+              }
             }
           } else if (!placesLookup.ok && placesLookup.status === 429) {
             googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
@@ -671,20 +811,37 @@ export async function handleResolveMapsLink(
     }
 
     // Free OpenStreetMap Nominatim coordinate fallback if URL/HTML/Places did not yield coords
-    if ((typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number') && effectiveName) {
+    if (
+      (typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number') &&
+      effectiveName &&
+      !hasExplicitForeignLocationHint(`${effectiveName} ${effectiveAreaHint}`)
+    ) {
       const queries = Array.from(
         new Set(
-          [
-            [effectiveName, effectiveAreaHint].filter(Boolean).join(', '),
-            hintArea ? `${effectiveName} ${hintArea}` : '',
-            effectiveName,
-          ].filter((q) => q.trim().length >= 3)
+          (effectiveAreaHint
+            ? [
+                [effectiveName, effectiveAreaHint].filter(Boolean).join(', '),
+                hintArea ? `${effectiveName} ${hintArea}` : '',
+              ]
+            : [effectiveName]
+          ).filter((q) => q.trim().length >= 3)
         )
       );
       for (const q of queries) {
-        const geo = await geocodePlaceCoords(q);
-        if (geo && isValidResolvedCoordPair(geo.lat, geo.lng)) {
-          urlInfo = { ...urlInfo, lat: geo.lat, lng: geo.lng };
+        const osmRes = await searchPlacesWithNominatim(q);
+        if (!osmRes.ok) continue;
+        const matchedOsm = osmRes.candidates.find((cand) =>
+          isReasonableTextFallbackMatch({
+            candidate: cand,
+            expectedName: effectiveName,
+            expectedArea: effectiveAreaHint,
+          })
+        );
+        if (matchedOsm && typeof matchedOsm.lat === 'number' && typeof matchedOsm.lng === 'number') {
+          urlInfo = { ...urlInfo, lat: matchedOsm.lat, lng: matchedOsm.lng };
+          if (!address && (matchedOsm.locationArea || matchedOsm.address)) {
+            address = matchedOsm.locationArea || matchedOsm.address || '';
+          }
           break;
         }
       }
@@ -1722,12 +1879,24 @@ export async function handleAutofillPlace(
       });
 
       if (placesResult.ok) {
-        if (placesResult.candidates.length > 0) {
-          const primary = placesResult.candidates[0];
+        const allowForeign = hasExplicitForeignLocationHint(`${nameHint} ${locationHint}`);
+        const scopedCandidates = allowForeign
+          ? placesResult.candidates
+          : placesResult.candidates.filter(
+              (c) =>
+                typeof c.lat !== 'number' ||
+                typeof c.lng !== 'number' ||
+                isWithinTurkeyBounds(c.lat, c.lng)
+            );
+        const finalCandidates =
+          scopedCandidates.length > 0 ? scopedCandidates : placesResult.candidates;
+
+        if (finalCandidates.length > 0) {
+          const primary = finalCandidates[0];
           const okPayload = {
             found: true,
             provider: 'google_places',
-            candidates: placesResult.candidates,
+            candidates: finalCandidates,
             ...primary,
           };
           writeServerAutoFillCache(cacheKey, okPayload);
@@ -1889,11 +2058,20 @@ export async function handleAutofillPlace(
 
             let lat: number | undefined;
             let lng: number | undefined;
-            if (!mapsUrl && i === 0 && cleanLocationArea) {
-              const geo = await geocodePlaceCoords(`${cleanName} ${cleanLocationArea}`);
-              if (geo) {
-                lat = geo.lat;
-                lng = geo.lng;
+            if (!mapsUrl && i === 0 && cleanLocationArea && !hasExplicitForeignLocationHint(`${cleanName} ${cleanLocationArea}`)) {
+              const osmGeo = await searchPlacesWithNominatim(`${cleanName} ${cleanLocationArea}`);
+              const matchedGeo = osmGeo.ok
+                ? osmGeo.candidates.find((cand) =>
+                    isReasonableTextFallbackMatch({
+                      candidate: cand,
+                      expectedName: cleanName,
+                      expectedArea: cleanLocationArea,
+                    })
+                  )
+                : undefined;
+              if (matchedGeo && typeof matchedGeo.lat === 'number' && typeof matchedGeo.lng === 'number') {
+                lat = matchedGeo.lat;
+                lng = matchedGeo.lng;
               }
             }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BadgeTurkishLira,
   Bookmark,
   BookmarkCheck,
@@ -19,6 +20,7 @@ import {
   Pencil,
   Plus,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
@@ -35,9 +37,13 @@ import {
   extractSharedMapsInput,
   getPlaceExternalMapsUrl,
   getPromoPlatformLabel,
+  isKnownBogusGoogleCenter,
+  isValidCoordinatePair,
+  isWithinTurkeyBounds,
   maskAuthorName,
   normalizeLinkDedupeKey,
   normalizeTurkishSearchText,
+  parseCoordinatePairInput,
   resolveGoogleMapsLink,
   toTurkishTitleCase,
 } from '../lib/mapsLink';
@@ -106,6 +112,11 @@ function formatDate(ts: number): string {
   });
 }
 
+function formatCoordsDraft(lat?: number | null, lng?: number | null): string {
+  if (!isValidCoordinatePair(lat, lng)) return '';
+  return `${Number((lat as number).toFixed(6))}, ${Number((lng as number).toFixed(6))}`;
+}
+
 export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   actor,
   unverifiedEmail = null,
@@ -166,6 +177,9 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
   const [editingLink, setEditingLink] = useState(false);
   const [linkDraft, setLinkDraft] = useState(place.mapsUrl || '');
+  const [coordsDraft, setCoordsDraft] = useState(() => formatCoordsDraft(place.lat, place.lng));
+  const [coordsHint, setCoordsHint] = useState<string | null>(null);
+  const [resolvingCoords, setResolvingCoords] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
   const [savingLink, setSavingLink] = useState(false);
 
@@ -201,6 +215,9 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [adminCuisinesDraft, setAdminCuisinesDraft] = useState<string[]>(place.cuisineTypes || []);
   const [adminCustomCuisine, setAdminCustomCuisine] = useState('');
   const [adminMapsUrlDraft, setAdminMapsUrlDraft] = useState(place.mapsUrl || '');
+  const [adminCoordsDraft, setAdminCoordsDraft] = useState(() => formatCoordsDraft(place.lat, place.lng));
+  const [adminCoordsHint, setAdminCoordsHint] = useState<string | null>(null);
+  const [resolvingAdminCoords, setResolvingAdminCoords] = useState(false);
   const [adminPromoUrlDraft, setAdminPromoUrlDraft] = useState(place.promoUrl || '');
   const [savingAdminPlace, setSavingAdminPlace] = useState(false);
   const [adminPlaceError, setAdminPlaceError] = useState<string | null>(null);
@@ -242,9 +259,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
   useEffect(() => {
     setLinkDraft(place.mapsUrl || '');
+    setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+    setCoordsHint(null);
     setEditingLink(false);
     setLinkError(null);
-  }, [place.id, place.mapsUrl]);
+  }, [place.id, place.mapsUrl, place.lat, place.lng]);
 
   useEffect(() => {
     setEditingPromoLinkId(null);
@@ -278,6 +297,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setAdminLocationDraft(place.locationArea || '');
     setAdminCuisinesDraft(place.cuisineTypes || []);
     setAdminMapsUrlDraft(place.mapsUrl || '');
+    setAdminCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+    setAdminCoordsHint(null);
     setAdminPromoUrlDraft(place.promoUrl || '');
   }, [
     place.name,
@@ -285,6 +306,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     place.locationArea,
     place.category,
     place.mapsUrl,
+    place.lat,
+    place.lng,
     place.promoUrl,
   ]);
 
@@ -550,10 +573,68 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     }
   };
 
+  const handleRefreshLinkCoords = async () => {
+    const rawUrl = (linkDraft || place.mapsUrl || '').trim();
+    const { url } = extractSharedMapsInput(rawUrl);
+    if (!url) {
+      setLinkError('Konumu yenilemek için geçerli bir Google Haritalar bağlantısı girin.');
+      return;
+    }
+    setResolvingCoords(true);
+    setLinkError(null);
+    setCoordsHint(null);
+    try {
+      const resolved = await resolveGoogleMapsLink(url, undefined, {
+        name: place.name,
+        locationArea: place.locationArea,
+      });
+      if (
+        resolved &&
+        isValidCoordinatePair(resolved.lat, resolved.lng) &&
+        !isKnownBogusGoogleCenter(resolved.lat as number, resolved.lng as number)
+      ) {
+        const nextStr = formatCoordsDraft(resolved.lat, resolved.lng);
+        setCoordsDraft(nextStr);
+        setCoordsHint(
+          isWithinTurkeyBounds(resolved.lat as number, resolved.lng as number)
+            ? `Yeni konum bulundu (${nextStr}). Kaydet düğmesine basın.`
+            : `Bulunan konum Türkiye dışında (${nextStr}); emin değilseniz temizleyip manuel koordinat girebilirsiniz.`
+        );
+      } else {
+        setCoordsDraft('');
+        setCoordsHint(
+          'Bağlantıdan kesin koordinat alınamadı. Google Haritalar’dan enlem, boylam kopyalayıp yapıştırabilir veya boş bırakarak hatalı pini temizleyebilirsiniz.'
+        );
+      }
+    } catch {
+      setLinkError('Bağlantı şu anda çözümlenemedi.');
+    } finally {
+      setResolvingCoords(false);
+    }
+  };
+
   const handleSaveLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageMapsUrl || savingLink) return;
     const trimmed = linkDraft.trim();
+    const trimmedCoords = coordsDraft.trim();
+    const initialCoordsStr = formatCoordsDraft(place.lat, place.lng);
+    const coordsWereEdited = trimmedCoords !== initialCoordsStr;
+
+    let parsedManualCoords: { lat: number; lng: number } | null = null;
+    if (trimmedCoords) {
+      parsedManualCoords = parseCoordinatePairInput(trimmedCoords);
+      if (
+        !parsedManualCoords ||
+        isKnownBogusGoogleCenter(parsedManualCoords.lat, parsedManualCoords.lng)
+      ) {
+        setLinkError(
+          'Koordinat formatı geçersiz. Örn: 38.465934, 27.223154 veya @lat,lng içeren Google Haritalar linki yapıştırın.'
+        );
+        return;
+      }
+    }
+
     if (!trimmed) {
       if (!hasSavedMapsUrl) {
         setLinkError('Lütfen eklemek için geçerli bir Google Haritalar bağlantısı girin.');
@@ -563,6 +644,15 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       setLinkError(null);
       try {
         await updateMapsUrl(actor, place.id, '', isWishlist);
+        await updatePlaceMetadata(
+          actor,
+          place.id,
+          {
+            lat: parsedManualCoords ? parsedManualCoords.lat : null,
+            lng: parsedManualCoords ? parsedManualCoords.lng : null,
+          },
+          isWishlist
+        );
         setEditingLink(false);
       } catch (err) {
         setLinkError(formatFriendlyFirestoreError(err, 'Bağlantı güncellenemedi.'));
@@ -579,29 +669,65 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setSavingLink(true);
     setLinkError(null);
     try {
-      await updateMapsUrl(actor, place.id, url, isWishlist);
-      const resolved = await resolveGoogleMapsLink(url, undefined, {
-        name: place.name,
-        locationArea: place.locationArea,
-      });
-      if (resolved) {
-        const nextArea = place.locationArea || resolved.locationArea || undefined;
-        const nextLat = resolved.lat ?? place.lat ?? null;
-        const nextLng = resolved.lng ?? place.lng ?? null;
-        if (nextArea || (nextLat !== null && nextLng !== null)) {
-          await updatePlaceMetadata(
-            actor,
-            place.id,
-            {
-              locationArea: nextArea,
-              lat: nextLat,
-              lng: nextLng,
-            },
-            isWishlist
-          );
+      const urlChanged = url !== (place.mapsUrl || '');
+      if (urlChanged) {
+        await updateMapsUrl(actor, place.id, url, isWishlist);
+      }
+
+      let nextLat: number | null = place.lat ?? null;
+      let nextLng: number | null = place.lng ?? null;
+      let nextArea = place.locationArea || '';
+
+      if (coordsWereEdited) {
+        nextLat = parsedManualCoords ? parsedManualCoords.lat : null;
+        nextLng = parsedManualCoords ? parsedManualCoords.lng : null;
+      } else {
+        const resolved = await resolveGoogleMapsLink(url, undefined, {
+          name: place.name,
+          locationArea: place.locationArea,
+        });
+        if (!place.locationArea && resolved?.locationArea) {
+          nextArea = resolved.locationArea;
+        }
+        const resolvedHasGoodCoords = Boolean(
+          resolved &&
+            isValidCoordinatePair(resolved.lat, resolved.lng) &&
+            !isKnownBogusGoogleCenter(resolved.lat as number, resolved.lng as number)
+        );
+        if (urlChanged) {
+          nextLat = resolvedHasGoodCoords ? (resolved!.lat as number) : null;
+          nextLng = resolvedHasGoodCoords ? (resolved!.lng as number) : null;
+        } else if (resolvedHasGoodCoords) {
+          nextLat = resolved!.lat as number;
+          nextLng = resolved!.lng as number;
+        } else if (
+          isValidCoordinatePair(place.lat, place.lng) &&
+          isKnownBogusGoogleCenter(place.lat as number, place.lng as number)
+        ) {
+          nextLat = null;
+          nextLng = null;
         }
       }
+
+      const coordsChanged =
+        (nextLat ?? null) !== (place.lat ?? null) || (nextLng ?? null) !== (place.lng ?? null);
+      const areaAdded = !place.locationArea && Boolean(nextArea);
+
+      if (coordsChanged || areaAdded || urlChanged) {
+        await updatePlaceMetadata(
+          actor,
+          place.id,
+          {
+            ...(areaAdded ? { locationArea: nextArea } : {}),
+            lat: nextLat,
+            lng: nextLng,
+          },
+          isWishlist
+        );
+      }
       setLinkDraft(url);
+      setCoordsDraft(formatCoordsDraft(nextLat, nextLng));
+      setCoordsHint(null);
       setEditingLink(false);
     } catch (err) {
       setLinkError(formatFriendlyFirestoreError(err, 'Bağlantı güncellenemedi.'));
@@ -918,6 +1044,49 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setAdminCustomCuisine('');
   };
 
+  const handleRefreshAdminCoords = async () => {
+    const rawUrl = (adminMapsUrlDraft || place.mapsUrl || '').trim();
+    const { url } = extractSharedMapsInput(rawUrl);
+    if (!url) {
+      setAdminPlaceError('Konumu yenilemek için geçerli bir Google Haritalar bağlantısı girin.');
+      return;
+    }
+    setResolvingAdminCoords(true);
+    setAdminPlaceError(null);
+    setAdminCoordsHint(null);
+    try {
+      const resolved = await resolveGoogleMapsLink(url, undefined, {
+        name: adminNameDraft.trim() || place.name,
+        locationArea: adminLocationDraft.trim() || place.locationArea,
+      });
+      if (
+        resolved &&
+        isValidCoordinatePair(resolved.lat, resolved.lng) &&
+        !isKnownBogusGoogleCenter(resolved.lat as number, resolved.lng as number)
+      ) {
+        const nextStr = formatCoordsDraft(resolved.lat, resolved.lng);
+        setAdminCoordsDraft(nextStr);
+        if (!adminLocationDraft.trim() && resolved.locationArea) {
+          setAdminLocationDraft(resolved.locationArea.slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX));
+        }
+        setAdminCoordsHint(
+          isWithinTurkeyBounds(resolved.lat as number, resolved.lng as number)
+            ? `Yeni konum bulundu (${nextStr}).`
+            : `Bulunan konum Türkiye dışında (${nextStr}); temizleyip manuel koordinat girebilirsiniz.`
+        );
+      } else {
+        setAdminCoordsDraft('');
+        setAdminCoordsHint(
+          'Bağlantıdan kesin koordinat alınamadı. Manuel enlem, boylam girebilir veya boş bırakarak pini temizleyebilirsiniz.'
+        );
+      }
+    } catch {
+      setAdminPlaceError('Bağlantı şu anda çözümlenemedi.');
+    } finally {
+      setResolvingAdminCoords(false);
+    }
+  };
+
   const handleSaveAdminPlace = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin || savingAdminPlace) return;
@@ -937,6 +1106,23 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
         return;
       }
       cleanMapsUrl = parsed.url;
+    }
+
+    const trimmedAdminCoords = adminCoordsDraft.trim();
+    const initialAdminCoordsStr = formatCoordsDraft(place.lat, place.lng);
+    const adminCoordsWereEdited = trimmedAdminCoords !== initialAdminCoordsStr;
+    let parsedAdminCoords: { lat: number; lng: number } | null = null;
+    if (trimmedAdminCoords) {
+      parsedAdminCoords = parseCoordinatePairInput(trimmedAdminCoords);
+      if (
+        !parsedAdminCoords ||
+        isKnownBogusGoogleCenter(parsedAdminCoords.lat, parsedAdminCoords.lng)
+      ) {
+        setAdminPlaceError(
+          'Koordinat formatı geçersiz. Örn: 38.465934, 27.223154 veya @lat,lng içeren Google Haritalar linki yapıştırın.'
+        );
+        return;
+      }
     }
 
     const rawPromo = adminPromoUrlDraft.trim();
@@ -978,16 +1164,27 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       let nextLat: number | null = place.lat ?? null;
       let nextLng: number | null = place.lng ?? null;
 
-      if (cleanMapsUrl && cleanMapsUrl !== (place.mapsUrl || '')) {
-        const resolved = await resolveGoogleMapsLink(cleanMapsUrl).catch(() => null);
-        if (resolved) {
-          if (resolved.lat != null && resolved.lng != null) {
-            nextLat = resolved.lat;
-            nextLng = resolved.lng;
-          }
-          if (!nextArea && resolved.locationArea) {
-            nextArea = resolved.locationArea.slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
-          }
+      if (adminCoordsWereEdited) {
+        nextLat = parsedAdminCoords ? parsedAdminCoords.lat : null;
+        nextLng = parsedAdminCoords ? parsedAdminCoords.lng : null;
+      } else if (cleanMapsUrl && cleanMapsUrl !== (place.mapsUrl || '')) {
+        const resolved = await resolveGoogleMapsLink(cleanMapsUrl, undefined, {
+          name: formattedName,
+          locationArea: nextArea,
+        }).catch(() => null);
+        if (
+          resolved &&
+          isValidCoordinatePair(resolved.lat, resolved.lng) &&
+          !isKnownBogusGoogleCenter(resolved.lat as number, resolved.lng as number)
+        ) {
+          nextLat = resolved.lat as number;
+          nextLng = resolved.lng as number;
+        } else {
+          nextLat = null;
+          nextLng = null;
+        }
+        if (!nextArea && resolved?.locationArea) {
+          nextArea = resolved.locationArea.slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
         }
       } else if (!cleanMapsUrl) {
         nextLat = null;
@@ -1018,6 +1215,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       setAdminCustomCuisine('');
       setAdminLocationDraft(nextArea);
       setAdminMapsUrlDraft(cleanMapsUrl);
+      setAdminCoordsDraft(formatCoordsDraft(nextLat, nextLng));
+      setAdminCoordsHint(null);
       setAdminPromoUrlDraft(cleanPromoUrl);
       setEditingAdminPlace(false);
     } catch (err) {
@@ -1783,6 +1982,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         type="button"
                         onClick={() => {
                           setLinkDraft(place.mapsUrl || '');
+                          setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                          setCoordsHint(null);
                           setLinkError(null);
                           setEditingLink(true);
                         }}
@@ -1794,19 +1995,22 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   </div>
                 </div>
               ) : editingLink && canManageMapsUrl ? (
-                <form onSubmit={(e) => void handleSaveLink(e)} className="space-y-2">
+                <form
+                  onSubmit={(e) => void handleSaveLink(e)}
+                  className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-2.5 space-y-2"
+                >
                   <div className="flex flex-wrap sm:flex-nowrap gap-2">
                     <input
                       type="text"
                       value={linkDraft}
                       onChange={(e) => setLinkDraft(e.target.value)}
                       placeholder="https://maps.app.goo.gl/..."
-                      className="flex-1 min-w-0 min-h-[44px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                     />
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="submit"
-                        disabled={savingLink}
+                        disabled={savingLink || resolvingCoords}
                         className="min-h-[40px] px-3.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center gap-1"
                       >
                         {savingLink && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -1817,6 +2021,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         onClick={() => {
                           setEditingLink(false);
                           setLinkDraft(place.mapsUrl || '');
+                          setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                          setCoordsHint(null);
                           setLinkError(null);
                         }}
                         className="min-h-[40px] px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300"
@@ -1825,6 +2031,58 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       </button>
                     </div>
                   </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="detail-maps-coords"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-zinc-300"
+                    >
+                      Harita Koordinatı (Enlem, Boylam — isteğe bağlı)
+                    </label>
+                    <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
+                      <input
+                        id="detail-maps-coords"
+                        type="text"
+                        value={coordsDraft}
+                        onChange={(e) => {
+                          setCoordsDraft(e.target.value);
+                          setCoordsHint(null);
+                        }}
+                        placeholder="Örn: 38.465934, 27.223154 veya @lat,lng linki"
+                        className="flex-1 min-w-0 min-h-[36px] px-2.5 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] font-mono text-xs text-slate-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={resolvingCoords || savingLink || !linkDraft.trim()}
+                        onClick={() => void handleRefreshLinkCoords()}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 disabled:opacity-45 shrink-0"
+                      >
+                        {resolvingCoords ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Linkten Yenile</span>
+                      </button>
+                      {coordsDraft.trim() && (
+                        <button
+                          type="button"
+                          disabled={resolvingCoords || savingLink}
+                          onClick={() => {
+                            setCoordsDraft('');
+                            setCoordsHint('Kaydettiğinizde harita koordinatı temizlenecektir.');
+                          }}
+                          className="min-h-[36px] px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] shrink-0"
+                        >
+                          Temizle
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {coordsHint && (
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                      {coordsHint}
+                    </p>
+                  )}
                   {linkError && <p className="text-xs text-rose-600 dark:text-rose-400">{linkError}</p>}
                 </form>
               ) : (
@@ -1835,6 +2093,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       type="button"
                       onClick={() => {
                         setLinkDraft('');
+                        setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                        setCoordsHint(null);
                         setLinkError(null);
                         setEditingLink(true);
                       }}
@@ -1856,6 +2116,45 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   )}
                 </div>
               )}
+
+              {!editingLink &&
+                isValidCoordinatePair(place.lat, place.lng) &&
+                (!isWithinTurkeyBounds(place.lat as number, place.lng as number) ||
+                  isKnownBogusGoogleCenter(place.lat as number, place.lng as number)) && (
+                  <div className="rounded-xl bg-amber-50/85 dark:bg-amber-500/12 border border-amber-200 dark:border-amber-400/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-2 text-xs text-amber-900 dark:text-amber-100 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+                      <span className="leading-snug">
+                        Kayıtlı harita koordinatı Türkiye dışında görünüyor (
+                        <span className="font-mono tabular-nums">
+                          {place.lat!.toFixed(4)}, {place.lng!.toFixed(4)}
+                        </span>
+                        ).
+                      </span>
+                    </div>
+                    {(canManageMapsUrl || isAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (canManageMapsUrl) {
+                            setLinkDraft(place.mapsUrl || '');
+                            setCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                            setCoordsHint(null);
+                            setLinkError(null);
+                            setEditingLink(true);
+                          } else {
+                            setAdminCoordsDraft(formatCoordsDraft(place.lat, place.lng));
+                            setAdminCoordsHint(null);
+                            setEditingAdminPlace(true);
+                          }
+                        }}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[var(--app-surface)] border border-amber-300 dark:border-amber-400/45 text-xs font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 shrink-0"
+                      >
+                        Konumu Düzelt
+                      </button>
+                    )}
+                  </div>
+                )}
 
               {/* Sosyal Medya Linkleri */}
               <div className="space-y-2">
@@ -2592,6 +2891,59 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           placeholder="https://maps.app.goo.gl/..."
                           className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-xs text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                         />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="admin-place-coords"
+                          className="block text-xs font-semibold text-slate-700 dark:text-zinc-200"
+                        >
+                          Harita Koordinatı (Enlem, Boylam — isteğe bağlı)
+                        </label>
+                        <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
+                          <input
+                            id="admin-place-coords"
+                            type="text"
+                            value={adminCoordsDraft}
+                            onChange={(e) => {
+                              setAdminCoordsDraft(e.target.value);
+                              setAdminCoordsHint(null);
+                            }}
+                            placeholder="Örn: 38.465934, 27.223154"
+                            className="flex-1 min-w-0 min-h-[36px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] font-mono text-xs text-slate-900 dark:text-zinc-100 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                          <button
+                            type="button"
+                            disabled={resolvingAdminCoords || savingAdminPlace || !adminMapsUrlDraft.trim()}
+                            onClick={() => void handleRefreshAdminCoords()}
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 disabled:opacity-45 shrink-0"
+                          >
+                            {resolvingAdminCoords ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            <span>Linkten Yenile</span>
+                          </button>
+                          {adminCoordsDraft.trim() && (
+                            <button
+                              type="button"
+                              disabled={resolvingAdminCoords || savingAdminPlace}
+                              onClick={() => {
+                                setAdminCoordsDraft('');
+                                setAdminCoordsHint('Kaydettiğinizde koordinat temizlenecektir.');
+                              }}
+                              className="min-h-[36px] px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] shrink-0"
+                            >
+                              Temizle
+                            </button>
+                          )}
+                        </div>
+                        {adminCoordsHint && (
+                          <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                            {adminCoordsHint}
+                          </p>
+                        )}
                       </div>
 
                       <div className="space-y-1">
