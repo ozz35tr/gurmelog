@@ -284,6 +284,22 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [showAllProductPills, setShowAllProductPills] = useState(false);
+  const [mobileSplashVisible, setMobileSplashVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (hasFreshGoogleRedirectPending()) return false;
+    return window.matchMedia('(max-width: 767px)').matches;
+  });
+  const [mobileSplashFading, setMobileSplashFading] = useState(false);
+
+  useEffect(() => {
+    if (!mobileSplashVisible) return;
+    const fadeTimer = window.setTimeout(() => setMobileSplashFading(true), 800);
+    const hideTimer = window.setTimeout(() => setMobileSplashVisible(false), 1050);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [mobileSplashVisible]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3265,6 +3281,27 @@ export default function App() {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {mobileSplashVisible && (
+        <div
+          aria-hidden="true"
+          onClick={() => {
+            setMobileSplashFading(true);
+            window.setTimeout(() => setMobileSplashVisible(false), 200);
+          }}
+          className={`fixed inset-0 z-[90] md:hidden bg-[#f8f7f1] flex items-center justify-center p-6 pt-safe pb-safe transition-opacity duration-250 ease-out ${
+            mobileSplashFading ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <img
+            src={`${import.meta.env.BASE_URL}assets/aistudio/image_4354695b.png`}
+            alt="GurmeLog"
+            decoding="sync"
+            fetchPriority="high"
+            className="w-[min(78vw,340px)] max-h-[72dvh] h-auto aspect-square object-contain select-none pointer-events-none"
+          />
         </div>
       )}
 
