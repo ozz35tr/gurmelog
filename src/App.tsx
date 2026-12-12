@@ -3129,6 +3129,9 @@ export default function App() {
         <AddPlaceModal
           actor={actor}
           unverifiedEmail={unverifiedUser?.email ?? null}
+          theme={theme}
+          userCoords={userCoords}
+          onUserCoordsDetected={setUserCoords}
           defaultVisitStatus={
             actor && listFilter === 'wishlist' ? 'wishlist' : 'visited'
           }

@@ -53,12 +53,14 @@ import {
   type PlaceItem,
   type VisitStatus,
 } from '../types/place';
+import { MapLocationPicker } from './MapLocationPicker';
 import { PhotoUploader } from './PhotoUploader';
 import { PriceRatingInput } from './PriceRating';
 import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ReceiptUploader } from './ReceiptUploader';
 import { StarRatingInput } from './StarRating';
 import { useSheetPullToDismiss } from '../hooks/useSheetPullToDismiss';
+import type { AppTheme } from '../lib/theme';
 
 export interface SelectExistingPlaceOptions {
   openReviewForm?: boolean;
@@ -70,6 +72,9 @@ export interface SelectExistingPlaceOptions {
 interface AddPlaceModalProps {
   actor?: CloudActor | null;
   unverifiedEmail?: string | null;
+  theme?: AppTheme;
+  userCoords?: { lat: number; lng: number } | null;
+  onUserCoordsDetected?: (coords: { lat: number; lng: number }) => void;
   defaultVisitStatus?: VisitStatus;
   defaultFavorite?: boolean;
   initialPrefill?: SharedPlacePrefill | null;
@@ -87,6 +92,9 @@ interface AddPlaceModalProps {
 export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   actor,
   unverifiedEmail = null,
+  theme = 'black',
+  userCoords = null,
+  onUserCoordsDetected,
   defaultVisitStatus = 'visited',
   defaultFavorite = false,
   initialPrefill = null,
@@ -100,6 +108,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   onClose,
   onCreated,
 }) => {
+  const [modalMode, setModalMode] = useState<'form' | 'map_picker'>('form');
   const [visitStatus, setVisitStatus] = useState<VisitStatus>(
     actor ? (initialPrefill ? 'wishlist' : defaultVisitStatus) : 'visited'
   );
@@ -473,6 +482,85 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       allowNameOverwrite: true,
       forceCandidateOverwrite: true,
     });
+  };
+
+  const handleConfirmMapCandidate = async (
+    candidate: AutoFillPlaceCandidate,
+    options?: { quickAddToWishlist?: boolean }
+  ) => {
+    setError(null);
+
+    if (options?.quickAddToWishlist && actor) {
+      const dupes = findPotentialDuplicatePlaces(existingPlaces, {
+        name: candidate.name,
+        locationArea: candidate.locationArea,
+        mapsUrl: candidate.mapsUrl,
+        promoUrl: candidate.promoUrl,
+        lat: candidate.lat,
+        lng: candidate.lng,
+      });
+      const exactDupe = dupes.find((d) => d.strength === 'exact');
+      if (exactDupe && onSelectExistingPlace) {
+        onSelectExistingPlace(exactDupe.place);
+        return;
+      }
+
+      if (!dupes.some((d) => d.strength === 'exact' || d.strength === 'strong')) {
+        try {
+          const cleanName = toTurkishTitleCase(candidate.name).slice(0, STORAGE_LIMITS.NAME_MAX);
+          const cleanCuisines = (candidate.cuisineTypes || []).slice(
+            0,
+            STORAGE_LIMITS.MAX_CUISINE_TYPES
+          );
+          const placeId = await createPlace(actor, {
+            name: cleanName,
+            category: candidate.category || 'restaurant',
+            visitStatus: 'wishlist',
+            isFavorite: false,
+            cuisineTypes: cleanCuisines,
+            cuisineType: cleanCuisines.join(', '),
+            locationArea: (candidate.locationArea || '').slice(
+              0,
+              STORAGE_LIMITS.LOCATION_AREA_MAX
+            ),
+            lat:
+              isValidCoordinatePair(candidate.lat, candidate.lng) &&
+              !isKnownBogusGoogleCenter(candidate.lat as number, candidate.lng as number)
+                ? (candidate.lat as number)
+                : null,
+            lng:
+              isValidCoordinatePair(candidate.lat, candidate.lng) &&
+              !isKnownBogusGoogleCenter(candidate.lat as number, candidate.lng as number)
+                ? (candidate.lng as number)
+                : null,
+            mapsUrl: (candidate.mapsUrl || '').slice(0, STORAGE_LIMITS.MAPS_URL_MAX),
+            promoUrl: (candidate.promoUrl || '').slice(0, STORAGE_LIMITS.PROMO_URL_MAX),
+            initialComment: '',
+            photos: [],
+          });
+          onCreated(placeId, 'wishlist', false);
+          return;
+        } catch (err) {
+          setError(formatFriendlyFirestoreError(err, 'Mekân listeye eklenemedi.'));
+        }
+      }
+    }
+
+    autoFilledMapsUrlRef.current = candidate.mapsUrl?.trim() || '';
+    autoFilledPromoUrlRef.current = candidate.promoUrl?.trim() || '';
+    lastLookupKeyRef.current = JSON.stringify([
+      candidate.name.trim().toLocaleLowerCase('tr'),
+      candidate.mapsUrl?.trim() || '',
+      candidate.promoUrl?.trim() || '',
+    ]);
+
+    applyAutoFillData(candidate, {
+      source: 'maps',
+      sourceLabel: 'Haritadan Seçim',
+      allowNameOverwrite: true,
+      forceCandidateOverwrite: true,
+    });
+    setModalMode('form');
   };
 
   const runSmartAutoFill = async (params: {
@@ -1192,7 +1280,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
           <div className="px-5 py-3.5 border-b border-[var(--app-border)] flex items-center justify-between">
             <h2 id="add-place-title" className="text-lg font-semibold text-slate-900 dark:text-zinc-100">
-              Yeni Mekan Ekle
+              {modalMode === 'map_picker' ? 'Haritadan Konum Bul' : 'Yeni Mekan Ekle'}
             </h2>
             <button
               type="button"
@@ -1205,6 +1293,24 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           </div>
         </div>
 
+        {modalMode === 'map_picker' ? (
+          <div
+            ref={contentScrollRef}
+            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5"
+          >
+            <MapLocationPicker
+              theme={theme}
+              initialUserCoords={userCoords}
+              onUserCoordsDetected={onUserCoordsDetected}
+              existingPlaces={existingPlaces}
+              actor={actor}
+              visitStatus={effectiveVisitStatus}
+              onConfirmPlace={handleConfirmMapCandidate}
+              onSelectExistingPlace={(place) => onSelectExistingPlace?.(place)}
+              onBackToForm={() => setModalMode('form')}
+            />
+          </div>
+        ) : (
         <form
           onSubmit={(e) => void handleSubmit(e)}
           className="flex-1 flex flex-col min-h-0 overflow-hidden"
@@ -1249,60 +1355,78 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             </div>
           )}
 
-          {!initialPrefill && !mapsInput && !promoInput && !name && (
-            <div className="rounded-xl bg-[var(--app-surface-subtle)] border border-dashed border-[var(--app-border-strong)] px-3.5 py-2.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-600 dark:text-zinc-300 leading-snug">
-                  Instagram veya Google Haritalar’dan link kopyaladıysanız tek dokunuşla (veya <strong>Ctrl+V</strong> ile) aktarın:
-                </span>
+          {/* Haritadan Konum Bul + Hızlı Pano Link Aktarımı */}
+          <div className="rounded-xl bg-[var(--app-surface-subtle)] border border-dashed border-[var(--app-border-strong)] px-3.5 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setModalMode('map_picker');
+                }}
+                className="min-h-[40px] flex-1 min-w-[190px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 shadow-xs transition-colors cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5 text-white shrink-0" />
+                <span>Haritadan Konum Ekle (Yakınımda Bul)</span>
+              </button>
+
+              {!initialPrefill && !mapsInput && !promoInput && !name && (
                 <button
                   type="button"
                   onClick={() => void handleSmartQuickPasteFromClipboard()}
-                  className="min-h-[36px] shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pink-600 text-white text-xs font-semibold hover:bg-pink-500 shadow-xs transition-colors"
+                  className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-pink-600 text-white text-xs font-semibold hover:bg-pink-500 shadow-xs transition-colors cursor-pointer"
                 >
                   <ClipboardPaste className="w-3.5 h-3.5 text-white" />
                   <span>Panodaki Linki Getir</span>
                 </button>
-              </div>
-              {quickClipboardHint && (
-                <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
-                  {quickClipboardHint}
-                </p>
-              )}
-              {quickPasteBoxOpen && (
-                <input
-                  ref={quickPasteInputRef}
-                  type="text"
-                  value={quickPasteInputValue}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setQuickPasteInputValue(val);
-                    if (val.trim() && extractLinkPrefillFromClipboardText(val)) {
-                      applySmartQuickPasteText(val);
-                    }
-                  }}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData('text') || '';
-                    if (pasted.trim()) {
-                      e.preventDefault();
-                      setQuickPasteInputValue(pasted);
-                      applySmartQuickPasteText(pasted);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      if (quickPasteInputValue.trim()) {
-                        applySmartQuickPasteText(quickPasteInputValue);
-                      }
-                    }
-                  }}
-                  placeholder="Bağlantıyı buraya Ctrl+V / Cmd+V ile yapıştırın..."
-                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-pink-400/70 dark:border-pink-400/50 bg-[var(--app-surface)] text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-pink-500"
-                />
               )}
             </div>
-          )}
+
+            {!initialPrefill && !mapsInput && !promoInput && !name && (
+              <>
+                <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-snug">
+                  Bulunduğunuz konumdan yakındaki mekânları haritada bulup önizleyebilir veya kopyaladığınız linki (<strong>Ctrl+V</strong>) aktarabilirsiniz.
+                </p>
+                {quickClipboardHint && (
+                  <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
+                    {quickClipboardHint}
+                  </p>
+                )}
+                {quickPasteBoxOpen && (
+                  <input
+                    ref={quickPasteInputRef}
+                    type="text"
+                    value={quickPasteInputValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuickPasteInputValue(val);
+                      if (val.trim() && extractLinkPrefillFromClipboardText(val)) {
+                        applySmartQuickPasteText(val);
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text') || '';
+                      if (pasted.trim()) {
+                        e.preventDefault();
+                        setQuickPasteInputValue(pasted);
+                        applySmartQuickPasteText(pasted);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (quickPasteInputValue.trim()) {
+                          applySmartQuickPasteText(quickPasteInputValue);
+                        }
+                      }
+                    }}
+                    placeholder="Bağlantıyı buraya Ctrl+V / Cmd+V ile yapıştırın..."
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-pink-400/70 dark:border-pink-400/50 bg-[var(--app-surface)] text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-pink-500"
+                  />
+                )}
+              </>
+            )}
+          </div>
 
           {/* Liste Durumu: Gidilenler vs Gidilecekler (Gidilecekler yalnızca giriş yapan kullanıcılara özeldir) */}
           {actor && (
@@ -2187,15 +2311,25 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                         ({effectiveVisitStatus === 'wishlist' ? 'Seç & Yapıştır' : 'İsteğe Bağlı'})
                       </span>
                     </label>
-                    <a
-                      href="https://www.google.com/maps"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[32px] shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 border border-sky-600 text-xs font-semibold text-white hover:bg-sky-500 shadow-xs transition-colors"
-                    >
-                      <span>Google&apos;da Seç</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setModalMode('map_picker')}
+                        className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 border border-emerald-600 text-xs font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-3 h-3" />
+                        <span>Haritadan Seç</span>
+                      </button>
+                      <a
+                        href="https://www.google.com/maps"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 border border-sky-600 text-xs font-semibold text-white hover:bg-sky-500 shadow-xs transition-colors"
+                      >
+                        <span>Google&apos;da Seç</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
                   </div>
 
                   <div className="flex gap-2">
@@ -2499,6 +2633,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

@@ -515,7 +515,7 @@ export const GooglePlaceMapCanvas = forwardRef<MapCameraHandle, GooglePlaceMapCa
       <div className="h-full w-full relative isolate z-0" aria-label="Google Maps harita görünümü">
         <APIProvider
           apiKey={apiKey}
-          libraries={['marker']}
+          libraries={['marker', 'places']}
           language="tr"
           region="TR"
           onError={handleLoadFailed}

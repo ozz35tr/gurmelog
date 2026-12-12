@@ -1,5 +1,6 @@
 import type { PlaceCategory } from '../types/place';
 import { toTurkishTitleCase } from './mapsLink';
+import { inferPlaceMetadataFromText } from './socialLinkResolver';
 
 export interface AutoFillPlaceInput {
   name?: string;
@@ -24,11 +25,28 @@ export interface AutoFillPlaceCandidate {
   photoDataUrl?: string;
   lat: number | null;
   lng: number | null;
+  rating?: number;
+  userRatingCount?: number;
+  distanceMeters?: number;
 }
 
 export type AutoFillProvider = 'google_places' | 'gemini' | 'gemini_lite' | 'openstreetmap';
 
 export interface AutoFillPlaceResult extends AutoFillPlaceCandidate {
+  found: boolean;
+  provider?: AutoFillProvider;
+  candidates: AutoFillPlaceCandidate[];
+  error?: string;
+}
+
+export interface NearbyPlaceQueryInput {
+  lat: number;
+  lng: number;
+  radiusMeters?: number;
+  query?: string;
+}
+
+export interface NearbyPlacesResult {
   found: boolean;
   provider?: AutoFillProvider;
   candidates: AutoFillPlaceCandidate[];
@@ -88,6 +106,73 @@ function normalizeCandidate(raw: Record<string, unknown>): AutoFillPlaceCandidat
         : undefined,
     lat: typeof raw.lat === 'number' && Number.isFinite(raw.lat) ? raw.lat : null,
     lng: typeof raw.lng === 'number' && Number.isFinite(raw.lng) ? raw.lng : null,
+    rating:
+      typeof raw.rating === 'number' && Number.isFinite(raw.rating) && raw.rating > 0
+        ? raw.rating
+        : undefined,
+    userRatingCount:
+      typeof raw.userRatingCount === 'number' && Number.isFinite(raw.userRatingCount) && raw.userRatingCount >= 0
+        ? raw.userRatingCount
+        : undefined,
+    distanceMeters:
+      typeof raw.distanceMeters === 'number' && Number.isFinite(raw.distanceMeters) && raw.distanceMeters >= 0
+        ? raw.distanceMeters
+        : undefined,
+  };
+}
+
+export function inferCategoryAndCuisinesFromGoogleSignals(params: {
+  name: string;
+  primaryType?: string | null;
+  primaryTypeDisplayName?: string | null;
+  types?: string[];
+}): { category: PlaceCategory; cuisineTypes: string[] } {
+  const primary = (params.primaryType || '').trim().toLowerCase();
+  const types = (params.types || []).map((t) => t.trim().toLowerCase());
+  const inferred = inferPlaceMetadataFromText([
+    params.name,
+    params.primaryTypeDisplayName || undefined,
+    primary,
+    ...types,
+  ]);
+
+  let category: PlaceCategory | null = null;
+  if (primary === 'hamburger_restaurant' || types.includes('hamburger_restaurant')) {
+    category = 'hamburger';
+  } else if (primary === 'butcher_shop' || types.includes('butcher_shop')) {
+    category = 'kasap';
+  } else if (primary === 'deli' || primary === 'gourmet_grocery_store' || types.includes('deli')) {
+    category = 'sarkuteri';
+  } else if (
+    primary === 'dessert_shop' ||
+    primary === 'ice_cream_shop' ||
+    primary === 'confectionery' ||
+    primary === 'chocolate_shop' ||
+    primary === 'pastry_shop'
+  ) {
+    category = 'pastane';
+  } else if (primary === 'bakery' || types.includes('bakery')) {
+    category = 'bakery';
+  } else if (
+    primary === 'cafe' ||
+    primary === 'coffee_shop' ||
+    primary === 'tea_house' ||
+    primary === 'internet_cafe'
+  ) {
+    category = 'cafe';
+  } else if (primary === 'bar' || primary === 'pub' || primary === 'wine_bar' || primary === 'night_club') {
+    category = 'bar';
+  } else if (primary === 'bistro' || primary === 'brunch_restaurant' || primary === 'steak_house') {
+    category = 'bistro';
+  } else if (primary === 'fast_food_restaurant' || primary === 'sandwich_shop' || primary === 'meal_takeaway') {
+    category = 'bufe';
+  } else if (primary === 'diner') {
+    category = 'esnaf';
+  }
+
+  return {
+    category: category || inferred.category || 'restaurant',
+    cuisineTypes: inferred.cuisineTypes,
   };
 }
 
@@ -96,6 +181,13 @@ const CLIENT_AUTOFILL_CACHE_MAX = 100;
 const clientAutoFillCache = new Map<
   string,
   { expiresAt: number; result: AutoFillPlaceResult }
+>();
+
+const CLIENT_NEARBY_CACHE_TTL_MS = 5 * 60 * 1000;
+const CLIENT_NEARBY_CACHE_MAX = 60;
+const clientNearbyCache = new Map<
+  string,
+  { expiresAt: number; result: NearbyPlacesResult }
 >();
 
 function buildClientCacheKey(input: AutoFillPlaceInput): string {
@@ -212,6 +304,91 @@ export async function fetchPlaceAutoFill(
     return {
       ...empty,
       error: err instanceof Error ? err.message : 'Mekân araması sırasında bağlantı hatası oluştu.',
+    };
+  }
+}
+
+export async function fetchNearbyPlaces(
+  input: NearbyPlaceQueryInput,
+  signal?: AbortSignal
+): Promise<NearbyPlacesResult> {
+  const empty: NearbyPlacesResult = {
+    found: false,
+    candidates: [],
+  };
+
+  const radius = Math.min(Math.max(Math.round(input.radiusMeters ?? 500), 150), 5000);
+  const query = (input.query || '').trim().slice(0, 80);
+  const cacheKey = `${input.lat.toFixed(4)}:${input.lng.toFixed(4)}:${radius}:${query.toLocaleLowerCase('tr')}`;
+
+  const cached = clientNearbyCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      return cached.result;
+    }
+    clientNearbyCache.delete(cacheKey);
+  }
+
+  try {
+    const params = new URLSearchParams({
+      fn: 'nearby',
+      lat: String(input.lat),
+      lng: String(input.lng),
+      radius: String(radius),
+    });
+    if (query) {
+      params.set('q', query);
+    }
+
+    const response = await fetch(`/api/resolve?${params.toString()}`, { signal });
+    if (signal?.aborted) return empty;
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      found?: boolean;
+      provider?: AutoFillProvider;
+      candidates?: unknown;
+      error?: unknown;
+    };
+
+    if (!response.ok) {
+      return {
+        ...empty,
+        error:
+          typeof payload.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : 'Yakındaki mekânlar getirilemedi.',
+      };
+    }
+
+    const rawCandidates = Array.isArray(payload.candidates)
+      ? payload.candidates.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+      : [];
+    const candidates = rawCandidates
+      .map(normalizeCandidate)
+      .filter((c) => Boolean(c.name))
+      .sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
+
+    const result: NearbyPlacesResult = {
+      found: candidates.length > 0,
+      provider: payload.provider,
+      candidates,
+    };
+
+    if (clientNearbyCache.size >= CLIENT_NEARBY_CACHE_MAX) {
+      const oldest = clientNearbyCache.keys().next().value;
+      if (oldest !== undefined) clientNearbyCache.delete(oldest);
+    }
+    clientNearbyCache.set(cacheKey, {
+      expiresAt: Date.now() + CLIENT_NEARBY_CACHE_TTL_MS,
+      result,
+    });
+
+    return result;
+  } catch (err) {
+    if (signal?.aborted) return empty;
+    return {
+      ...empty,
+      error: err instanceof Error ? err.message : 'Yakındaki mekânlar aranırken bağlantı hatası oluştu.',
     };
   }
 }

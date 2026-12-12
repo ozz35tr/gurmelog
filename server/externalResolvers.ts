@@ -1002,6 +1002,9 @@ export interface AutoFillPlaceCandidate {
   photoDataUrl?: string;
   lat?: number;
   lng?: number;
+  rating?: number;
+  userRatingCount?: number;
+  distanceMeters?: number;
 }
 
 interface GooglePlaceAddressComponent {
@@ -1029,6 +1032,8 @@ interface GooglePlacesTextSearchPlace {
   types?: string[];
   websiteUri?: string;
   photos?: GooglePlacesPhoto[];
+  rating?: number;
+  userRatingCount?: number;
 }
 
 function isAllowedGooglePhotoHost(hostname: string): boolean {
@@ -1306,7 +1311,10 @@ async function searchPlacesWithGooglePlacesApi(params: {
   apiKey: string;
   textQuery: string;
   locationBias?: { lat: number; lng: number };
+  radiusMeters?: number;
   pageSize?: number;
+  includeRatings?: boolean;
+  skipPhotos?: boolean;
 }): Promise<{
   ok: boolean;
   status: number;
@@ -1314,7 +1322,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
   errorMessage?: string;
 }> {
   const endpoint = 'https://places.googleapis.com/v1/places:searchText';
-  const fieldMask = [
+  const fieldMaskParts = [
     'places.id',
     'places.displayName',
     'places.formattedAddress',
@@ -1326,8 +1334,14 @@ async function searchPlacesWithGooglePlacesApi(params: {
     'places.primaryTypeDisplayName',
     'places.types',
     'places.websiteUri',
-    'places.photos',
-  ].join(',');
+  ];
+  if (!params.skipPhotos) {
+    fieldMaskParts.push('places.photos');
+  }
+  if (params.includeRatings) {
+    fieldMaskParts.push('places.rating', 'places.userRatingCount');
+  }
+  const fieldMask = fieldMaskParts.join(',');
 
   const requestBody: Record<string, unknown> = {
     textQuery: params.textQuery,
@@ -1346,7 +1360,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
           latitude: params.locationBias.lat,
           longitude: params.locationBias.lng,
         },
-        radius: 600.0,
+        radius: params.radiusMeters ?? 600.0,
       },
     };
   }
@@ -1416,12 +1430,17 @@ async function searchPlacesWithGooglePlacesApi(params: {
         : undefined;
 
     let photoDataUrl: string | undefined;
-    if (i === 0 && Array.isArray(place.photos) && place.photos[0]?.name) {
+    if (!params.skipPhotos && i === 0 && Array.isArray(place.photos) && place.photos[0]?.name) {
       const encoded = await fetchGooglePlacePhotoDataUrl(place.photos[0].name, params.apiKey);
       if (encoded) {
         photoDataUrl = encoded;
       }
     }
+
+    const distanceMeters =
+      params.locationBias && typeof lat === 'number' && typeof lng === 'number'
+        ? computeServerDistanceMeters(params.locationBias.lat, params.locationBias.lng, lat, lng)
+        : undefined;
 
     candidates.push({
       placeId: place.id,
@@ -1437,6 +1456,13 @@ async function searchPlacesWithGooglePlacesApi(params: {
       ...(photoDataUrl ? { photoDataUrl } : {}),
       lat,
       lng,
+      ...(typeof place.rating === 'number' && Number.isFinite(place.rating)
+        ? { rating: place.rating }
+        : {}),
+      ...(typeof place.userRatingCount === 'number' && Number.isFinite(place.userRatingCount)
+        ? { userRatingCount: place.userRatingCount }
+        : {}),
+      ...(typeof distanceMeters === 'number' ? { distanceMeters } : {}),
     });
   }
 
@@ -2229,6 +2255,428 @@ export async function handleAutofillPlace(
   sendJson(res, 200, { found: false, provider: 'openstreetmap', candidates: [] });
 }
 
+function computeServerDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
+const NEARBY_FOOD_PRIMARY_TYPES = [
+  'restaurant',
+  'cafe',
+  'bakery',
+  'bar',
+  'bistro',
+  'fast_food_restaurant',
+  'hamburger_restaurant',
+  'ice_cream_shop',
+  'dessert_shop',
+  'coffee_shop',
+  'pastry_shop',
+  'sandwich_shop',
+  'steak_house',
+  'seafood_restaurant',
+  'kebab_shop',
+  'turkish_restaurant',
+  'breakfast_restaurant',
+  'pub',
+  'butcher_shop',
+  'deli',
+  'pizza_restaurant',
+  'tea_house',
+];
+
+const NEARBY_CACHE_TTL_MS = 5 * 60 * 1000;
+const NEARBY_CACHE_MAX_ENTRIES = 120;
+const nearbyServerCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
+async function searchNearbyWithGooglePlacesApi(params: {
+  apiKey: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  maxResultCount?: number;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  candidates: AutoFillPlaceCandidate[];
+  errorMessage?: string;
+}> {
+  const endpoint = 'https://places.googleapis.com/v1/places:searchNearby';
+  const fieldMask = [
+    'places.id',
+    'places.displayName',
+    'places.formattedAddress',
+    'places.shortFormattedAddress',
+    'places.addressComponents',
+    'places.location',
+    'places.googleMapsUri',
+    'places.primaryType',
+    'places.primaryTypeDisplayName',
+    'places.types',
+    'places.websiteUri',
+    'places.rating',
+    'places.userRatingCount',
+  ].join(',');
+
+  // Do not automatically retry 429/403/400 responses from Places API (New)
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': params.apiKey,
+      'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+      'X-Goog-FieldMask': fieldMask,
+    },
+    body: JSON.stringify({
+      includedPrimaryTypes: NEARBY_FOOD_PRIMARY_TYPES,
+      maxResultCount: params.maxResultCount ?? 15,
+      rankPreference: 'DISTANCE',
+      languageCode: 'tr',
+      regionCode: 'TR',
+      locationRestriction: {
+        circle: {
+          center: {
+            latitude: params.lat,
+            longitude: params.lng,
+          },
+          radius: params.radiusMeters,
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (!response.ok) {
+    let message = `Google Places yakın arama başarısız oldu (${response.status}).`;
+    try {
+      const errJson = (await response.json()) as { error?: { message?: string } };
+      if (response.status === 429) {
+        message = 'Google Places arama kotası aşıldı.';
+      } else if (errJson?.error?.message) {
+        message = errJson.error.message;
+      }
+    } catch {
+      // keep default message
+    }
+    return { ok: false, status: response.status, candidates: [], errorMessage: message };
+  }
+
+  const data = (await response.json()) as { places?: GooglePlacesTextSearchPlace[] };
+  const rawPlaces = Array.isArray(data.places) ? data.places : [];
+  const candidates: AutoFillPlaceCandidate[] = [];
+
+  for (const place of rawPlaces) {
+    const cleanName = (place.displayName?.text || '').trim().slice(0, 100);
+    if (!cleanName) continue;
+    const lat =
+      typeof place.location?.latitude === 'number' && Number.isFinite(place.location.latitude)
+        ? place.location.latitude
+        : undefined;
+    const lng =
+      typeof place.location?.longitude === 'number' && Number.isFinite(place.location.longitude)
+        ? place.location.longitude
+        : undefined;
+    const distanceMeters =
+      typeof lat === 'number' && typeof lng === 'number'
+        ? computeServerDistanceMeters(params.lat, params.lng, lat, lng)
+        : undefined;
+    const locationArea = extractLocationAreaFromGooglePlace(place);
+    const { category, cuisineTypes } = inferCategoryAndCuisinesFromGooglePlace(place);
+    const address = (place.shortFormattedAddress || place.formattedAddress || '')
+      .replace(/,\s*(Türkiye|Turkey)$/i, '')
+      .trim()
+      .slice(0, 140);
+    const mapsUri =
+      place.googleMapsUri && isAllowedGoogleMapsUrl(place.googleMapsUri)
+        ? place.googleMapsUri.trim()
+        : typeof lat === 'number' && typeof lng === 'number'
+          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+          : '';
+    const promoUrl = place.websiteUri ? sanitizePublicHttpUrl(place.websiteUri) : '';
+
+    candidates.push({
+      placeId: place.id,
+      name: cleanName,
+      category,
+      categoryLabel: (place.primaryTypeDisplayName?.text || '').trim().slice(0, 50) || undefined,
+      address: address || undefined,
+      locationArea,
+      cuisineTypes,
+      mapsUrl: mapsUri,
+      promoUrl,
+      noteSnippet: '',
+      lat,
+      lng,
+      ...(typeof place.rating === 'number' && Number.isFinite(place.rating)
+        ? { rating: place.rating }
+        : {}),
+      ...(typeof place.userRatingCount === 'number' && Number.isFinite(place.userRatingCount)
+        ? { userRatingCount: place.userRatingCount }
+        : {}),
+      ...(typeof distanceMeters === 'number' ? { distanceMeters } : {}),
+    });
+  }
+
+  candidates.sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
+  return { ok: true, status: 200, candidates };
+}
+
+interface OverpassElement {
+  type?: string;
+  id?: number;
+  lat?: number;
+  lon?: number;
+  center?: { lat?: number; lon?: number };
+  tags?: Record<string, string | undefined>;
+}
+
+async function searchNearbyWithOverpass(params: {
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  query: string;
+}): Promise<{
+  ok: boolean;
+  candidates: AutoFillPlaceCandidate[];
+}> {
+  const clampedRadius = Math.min(Math.max(Math.round(params.radiusMeters), 150), 2500);
+  const overpassQuery = `
+[out:json][timeout:8];
+(
+  node["amenity"~"^(restaurant|cafe|fast_food|bakery|bar|pub|ice_cream|biergarten)$"]["name"](around:${clampedRadius},${params.lat},${params.lng});
+  way["amenity"~"^(restaurant|cafe|fast_food|bakery|bar|pub|ice_cream|biergarten)$"]["name"](around:${clampedRadius},${params.lat},${params.lng});
+  node["shop"~"^(bakery|pastry|confectionery|butcher|deli|coffee|tea)$"]["name"](around:${clampedRadius},${params.lat},${params.lng});
+  way["shop"~"^(bakery|pastry|confectionery|butcher|deli|coffee|tea)$"]["name"](around:${clampedRadius},${params.lat},${params.lng});
+);
+out center 40;
+`.trim();
+
+  try {
+    const response = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'User-Agent': 'MekanNotu/1.0',
+      },
+      body: `data=${encodeURIComponent(overpassQuery)}`,
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) return { ok: false, candidates: [] };
+    const data = (await response.json()) as { elements?: OverpassElement[] };
+    const elements = Array.isArray(data.elements) ? data.elements : [];
+
+    const qFolded = foldTurkishText(params.query || '');
+    const areaGeo = await reverseGeocodeAreaFromCoords(params.lat, params.lng);
+    const defaultArea =
+      areaGeo.area && areaGeo.city && foldTurkishText(areaGeo.area) !== foldTurkishText(areaGeo.city)
+        ? `${areaGeo.area}, ${areaGeo.city}`.slice(0, 80)
+        : (areaGeo.area || areaGeo.city || '').slice(0, 80);
+
+    const seen = new Set<string>();
+    const candidates: AutoFillPlaceCandidate[] = [];
+
+    for (const el of elements) {
+      const tags = el.tags || {};
+      const rawName = (tags['name:tr'] || tags.name || '').trim().slice(0, 100);
+      if (!rawName) continue;
+
+      const cLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+      const cLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+      if (typeof cLat !== 'number' || typeof cLng !== 'number') continue;
+      if (!isValidResolvedCoordPair(cLat, cLng)) continue;
+
+      const osmType = (tags.amenity || tags.shop || '').toLowerCase();
+      const osmCuisine = tags.cuisine || '';
+      const { category, cuisineTypes } = inferCategoryAndCuisinesFromSignals({
+        primaryType: osmType,
+        types: [osmType, ...osmCuisine.split(';').map((s) => s.trim())].filter(Boolean),
+        textParts: [rawName, osmCuisine, tags.description],
+      });
+
+      const subArea = (tags['addr:suburb'] || tags['addr:neighbourhood'] || '').trim();
+      const cityArea = (tags['addr:district'] || tags['addr:city'] || tags['addr:province'] || '').trim();
+      const locationArea =
+        subArea && cityArea && foldTurkishText(subArea) !== foldTurkishText(cityArea)
+          ? `${subArea}, ${cityArea}`.slice(0, 80)
+          : defaultArea || cityArea || subArea;
+
+      const street = [tags['addr:street'], tags['addr:housenumber']].filter(Boolean).join(' ').trim();
+      const address = [street, locationArea].filter(Boolean).join(', ').slice(0, 140);
+
+      if (qFolded.length >= 2) {
+        const haystack = foldTurkishText(
+          `${rawName} ${osmCuisine} ${cuisineTypes.join(' ')} ${address} ${OSM_CATEGORY_LABELS_TR[osmType] || ''}`
+        );
+        if (!qFolded.split(' ').filter(Boolean).every((tok) => haystack.includes(tok))) {
+          continue;
+        }
+      }
+
+      const dedupeKey = `${foldTurkishText(rawName)}|${cLat.toFixed(4)}|${cLng.toFixed(4)}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      let promoUrl = '';
+      const igTag = tags['contact:instagram'] || tags.instagram || '';
+      if (igTag) {
+        const cleanIg = igTag.trim();
+        promoUrl = /^@?[A-Za-z0-9._]{2,60}$/.test(cleanIg)
+          ? `https://www.instagram.com/${cleanIg.replace(/^@/, '')}/`
+          : sanitizePublicHttpUrl(cleanIg);
+      }
+      if (!promoUrl) {
+        promoUrl = sanitizePublicHttpUrl(tags['contact:website'] || tags.website || '');
+      }
+
+      candidates.push({
+        placeId: el.type && el.id !== undefined ? `osm:${el.type}:${el.id}` : undefined,
+        name: rawName,
+        category: category || 'restaurant',
+        categoryLabel: OSM_CATEGORY_LABELS_TR[osmType] || undefined,
+        address: address || undefined,
+        locationArea,
+        cuisineTypes,
+        mapsUrl: `https://www.google.com/maps/search/?api=1&query=${cLat},${cLng}`,
+        promoUrl,
+        noteSnippet: '',
+        lat: cLat,
+        lng: cLng,
+        distanceMeters: computeServerDistanceMeters(params.lat, params.lng, cLat, cLng),
+      });
+    }
+
+    candidates.sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
+    return { ok: true, candidates: candidates.slice(0, 18) };
+  } catch {
+    return { ok: false, candidates: [] };
+  }
+}
+
+export async function handleNearbyPlaces(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const lat = Number(getQueryParam(req, 'lat'));
+  const lng = Number(getQueryParam(req, 'lng'));
+  const rawRadius = Number(getQueryParam(req, 'radius') || '500');
+  const query = getQueryParam(req, 'q').trim().slice(0, 80);
+
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    sendJson(res, 400, { error: 'Geçerli bir koordinat giriniz.' });
+    return;
+  }
+
+  const radiusMeters = Number.isFinite(rawRadius)
+    ? Math.min(Math.max(Math.round(rawRadius), 150), 5000)
+    : 500;
+
+  const cacheKey = `${lat.toFixed(4)}:${lng.toFixed(4)}:${radiusMeters}:${foldTurkishText(query)}`;
+  const cached = nearbyServerCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    sendJson(res, 200, cached.payload);
+    return;
+  }
+
+  const googleMapsApiKey =
+    process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+
+  if (googleMapsApiKey && Date.now() >= googlePlacesCooldownUntil) {
+    try {
+      const placesRes =
+        query.length >= 2
+          ? await searchPlacesWithGooglePlacesApi({
+              apiKey: googleMapsApiKey,
+              textQuery: query,
+              locationBias: { lat, lng },
+              radiusMeters,
+              pageSize: 15,
+              includeRatings: true,
+              skipPhotos: true,
+            })
+          : await searchNearbyWithGooglePlacesApi({
+              apiKey: googleMapsApiKey,
+              lat,
+              lng,
+              radiusMeters,
+              maxResultCount: 15,
+            });
+
+      if (placesRes.ok) {
+        const sorted = [...placesRes.candidates].sort(
+          (a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999)
+        );
+        const payload = {
+          found: sorted.length > 0,
+          provider: 'google_places',
+          candidates: sorted,
+        };
+        if (nearbyServerCache.size >= NEARBY_CACHE_MAX_ENTRIES) {
+          const oldest = nearbyServerCache.keys().next().value;
+          if (oldest !== undefined) nearbyServerCache.delete(oldest);
+        }
+        nearbyServerCache.set(cacheKey, {
+          expiresAt: Date.now() + NEARBY_CACHE_TTL_MS,
+          payload,
+        });
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (placesRes.status === 429) {
+        googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+      }
+    } catch {
+      // Fall through to OpenStreetMap Overpass
+    }
+  }
+
+  const overpassRes = await searchNearbyWithOverpass({
+    lat,
+    lng,
+    radiusMeters,
+    query,
+  });
+
+  if (overpassRes.ok) {
+    const payload = {
+      found: overpassRes.candidates.length > 0,
+      provider: 'openstreetmap',
+      candidates: overpassRes.candidates,
+    };
+    if (nearbyServerCache.size >= NEARBY_CACHE_MAX_ENTRIES) {
+      const oldest = nearbyServerCache.keys().next().value;
+      if (oldest !== undefined) nearbyServerCache.delete(oldest);
+    }
+    nearbyServerCache.set(cacheKey, {
+      expiresAt: Date.now() + NEARBY_CACHE_TTL_MS,
+      payload,
+    });
+    sendJson(res, 200, payload);
+    return;
+  }
+
+  sendJson(res, 200, { found: false, provider: 'openstreetmap', candidates: [] });
+}
+
 export async function handleResolveDispatch(
   req: UnifiedRequest,
   res: UnifiedResponse
@@ -2256,6 +2704,14 @@ export async function handleResolveDispatch(
       return;
     }
     await handleReverseGeocode(req, res);
+    return;
+  }
+  if (fn === 'nearby') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleNearbyPlaces(req, res);
     return;
   }
   if (fn === 'autofill') {
