@@ -52,19 +52,19 @@ export default defineConfig(() => {
           },
           icons: [
             {
-              src: `${basePath}pwa-192x192-2.png?v=7`,
+              src: `${basePath}pwa-192x192-2.png?v=8`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-512x512-2.png?v=7`,
+              src: `${basePath}pwa-512x512-2.png?v=8`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-maskable-512x512-2.png?v=7`,
+              src: `${basePath}pwa-maskable-512x512-2.png?v=8`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
