@@ -284,22 +284,6 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [showAllProductPills, setShowAllProductPills] = useState(false);
-  const [mobileSplashVisible, setMobileSplashVisible] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    if (hasFreshGoogleRedirectPending()) return false;
-    return window.matchMedia('(max-width: 767px)').matches;
-  });
-  const [mobileSplashFading, setMobileSplashFading] = useState(false);
-
-  useEffect(() => {
-    if (!mobileSplashVisible) return;
-    const fadeTimer = window.setTimeout(() => setMobileSplashFading(true), 800);
-    const hideTimer = window.setTimeout(() => setMobileSplashVisible(false), 1050);
-    return () => {
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(hideTimer);
-    };
-  }, [mobileSplashVisible]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1634,9 +1618,14 @@ export default function App() {
               className="min-h-[44px] inline-flex items-center gap-2 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
             >
               <GourmandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
-              <span className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap inline-flex items-baseline">
-                Gurme&nbsp;
-                <span className="text-amber-600 dark:text-amber-400">Log</span>
+              <span className="inline-flex flex-col leading-none">
+                <span className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap inline-flex items-baseline leading-none">
+                  Gurme&nbsp;
+                  <span className="text-amber-600 dark:text-amber-400">Log</span>
+                </span>
+                <span className="mt-1 font-sans text-[8px] sm:text-[9.5px] font-medium uppercase tracking-[0.16em] sm:tracking-[0.18em] text-slate-600 dark:text-zinc-300/90 whitespace-nowrap leading-none">
+                  GOURMET GUIDE
+                </span>
               </span>
             </button>
           </div>
@@ -3281,27 +3270,6 @@ export default function App() {
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {mobileSplashVisible && (
-        <div
-          aria-hidden="true"
-          onClick={() => {
-            setMobileSplashFading(true);
-            window.setTimeout(() => setMobileSplashVisible(false), 200);
-          }}
-          className={`fixed inset-0 z-[90] md:hidden bg-[#f8f7f1] flex items-center justify-center p-6 pt-safe pb-safe transition-opacity duration-250 ease-out ${
-            mobileSplashFading ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-        >
-          <img
-            src={`${import.meta.env.BASE_URL}assets/aistudio/image_4354695b.png`}
-            alt="GurmeLog"
-            decoding="sync"
-            fetchPriority="high"
-            className="w-[min(78vw,340px)] max-h-[72dvh] h-auto aspect-square object-contain select-none pointer-events-none"
-          />
         </div>
       )}
 
