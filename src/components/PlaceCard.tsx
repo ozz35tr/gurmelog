@@ -668,9 +668,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
         </div>
 
-        {/* Unified Single-Row Action Bar */}
-        <div className="pt-2.5 mt-auto border-t border-[var(--app-border)] flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1 min-w-0">
+        {/* Unified Single-Row Icon-First Action Bar */}
+        <div className="pt-2.5 mt-auto border-t border-[var(--app-border)] flex items-center justify-between gap-1.5 flex-nowrap">
+          <div className="flex items-center gap-1 shrink-0">
             {hasLink ? (
               <a
                 href={place.mapsUrl}
@@ -678,7 +678,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 rel="noopener noreferrer"
                 title="Lokasyonu Haritada Aç"
                 aria-label={`${place.name} - Lokasyonu haritada aç`}
-                className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] transition-colors"
+                className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] transition-colors"
               >
                 <MapPin className="w-4 h-4 shrink-0" />
               </a>
@@ -686,9 +686,11 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenDetail(place)}
-                className="h-9 shrink-0 px-2 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
+                title="Harita linki ekle"
+                aria-label={`${place.name} - Harita linki ekle`}
+                className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:border-emerald-400/60 transition-colors cursor-pointer"
               >
-                + Harita
+                <MapPin className="w-4 h-4 shrink-0" />
               </button>
             ) : null}
 
@@ -709,8 +711,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                     ? `${place.name} - ${promoPlatform} bağlantısını aç`
                     : `${place.name} - bağlantıyı aç`
                 }
-                className={`relative h-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] hover:bg-[var(--app-surface-subtle)] transition-colors ${
-                  extraPromoCount > 0 ? 'px-2 gap-1' : 'w-9'
+                className={`relative h-[34px] sm:h-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] hover:bg-[var(--app-surface-subtle)] transition-colors ${
+                  extraPromoCount > 0 ? 'px-1.5 gap-0.5' : 'w-[34px] sm:w-9'
                 }`}
               >
                 <PromoPlatformIcon url={primaryPromoUrl} className="w-4 h-4 shrink-0" />
@@ -727,7 +729,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               onClick={() => onShare(place)}
               title="Paylaş"
               aria-label={`${place.name} mekânını paylaş`}
-              className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
+              className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
             >
               <Share2 className="w-4 h-4 shrink-0" />
             </button>
@@ -735,29 +737,29 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             {canToggleAsWishlist && (
               <button
                 type="button"
+                aria-pressed={isMarkedWishlist}
                 onClick={() => onToggleWishlist(place)}
                 title={
                   isMarkedWishlist
                     ? 'Gitmek İstiyorum listemde — kaldırmak için tıklayın'
-                    : 'Bu mekanı Gitmek İstiyorum listeme ekle'
+                    : 'Gitmek İstiyorum listeme ekle'
                 }
                 aria-label={
                   isMarkedWishlist
                     ? `${place.name} kaydını Gitmek İstiyorum listemden çıkar`
                     : `${place.name} kaydını Gitmek İstiyorum olarak işaretle`
                 }
-                className={`h-9 shrink-0 inline-flex items-center justify-center gap-1 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors active:scale-[0.98] whitespace-nowrap cursor-pointer ${
+                className={`h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors active:scale-[0.96] cursor-pointer ${
                   isMarkedWishlist
-                    ? 'bg-orange-500/12 dark:bg-orange-500/20 text-orange-800 dark:text-orange-200 border-orange-300 dark:border-orange-400/45 hover:bg-orange-500/20'
-                    : 'bg-[var(--app-surface-soft)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:text-orange-700 dark:hover:text-orange-300 hover:border-orange-300'
+                    ? 'bg-orange-500/15 dark:bg-orange-500/20 text-orange-600 dark:text-orange-300 border-orange-300 dark:border-orange-400/45 hover:bg-orange-500/25'
+                    : 'bg-[var(--app-surface-soft)] text-slate-600 dark:text-zinc-300 border-[var(--app-border)] hover:text-orange-600 dark:hover:text-orange-300 hover:border-orange-300'
                 }`}
               >
                 {isMarkedWishlist ? (
-                  <BookmarkCheck className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
+                  <BookmarkCheck className="w-4 h-4 shrink-0" />
                 ) : (
-                  <BookmarkPlus className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
+                  <BookmarkPlus className="w-4 h-4 shrink-0" />
                 )}
-                <span>{isMarkedWishlist ? 'Listemde' : 'Gideceğim'}</span>
               </button>
             )}
           </div>
@@ -769,7 +771,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 onClick={() => onDelete(place.id, isWishlist)}
                 aria-label={`${place.name} kaydını sil`}
                 title="Kaydı Sil"
-                className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4 shrink-0" />
               </button>
@@ -778,9 +780,14 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             <button
               type="button"
               onClick={() => onOpenDetail(place)}
-              className="h-9 shrink-0 px-3 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-xs font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
+              className={`h-[34px] sm:h-9 shrink-0 px-2.5 sm:px-3 inline-flex items-center justify-center gap-0.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                actor && isWishlist
+                  ? 'border-emerald-600/35 bg-emerald-700 text-white hover:bg-emerald-800'
+                  : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300'
+              }`}
             >
-              {actor && isWishlist ? 'Puanla' : 'Detay'}
+              <span>{actor && isWishlist ? 'Puanla' : 'Detay'}</span>
+              <ChevronRight className="w-3.5 h-3.5 opacity-75 shrink-0" />
             </button>
           </div>
         </div>

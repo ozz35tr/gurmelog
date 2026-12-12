@@ -51,7 +51,7 @@ import { AddPlaceModal, type SelectExistingPlaceOptions } from './components/Add
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
-import { ChefHatWordmark, GourmandLogo } from './components/GourmandLogo';
+import { GourmandLogo } from './components/GourmandLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlaceCard } from './components/PlaceCard';
 import { PlaceDetailSheet } from './components/PlaceDetailSheet';
@@ -1617,17 +1617,10 @@ export default function App() {
               aria-label="Gurme Log - Sayfayı yenile"
               className="min-h-[44px] inline-flex items-center gap-2 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
             >
-              <GourmandLogo className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+              <GourmandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
               <span className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap inline-flex items-baseline">
                 Gurme&nbsp;
-                <span className="text-amber-600 dark:text-amber-400 inline-flex items-baseline">
-                  L
-                  <span className="relative inline-block leading-none">
-                    <ChefHatWordmark className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-[-0.54em] w-[1.3em] h-[0.9em]" />
-                    o
-                  </span>
-                  g
-                </span>
+                <span className="text-amber-600 dark:text-amber-400">Log</span>
               </span>
             </button>
           </div>

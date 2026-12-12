@@ -18,6 +18,8 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
+          'gurme-icon-solid.png',
+          'gurme-app-icon.png',
           'gurme-touch-180-v5.png',
           'gurme-favicon-v5.png',
           'apple-touch-icon.png',
@@ -50,19 +52,19 @@ export default defineConfig(() => {
           },
           icons: [
             {
-              src: `${basePath}pwa-192x192-2.png?v=5`,
+              src: `${basePath}pwa-192x192-2.png?v=7`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-512x512-2.png?v=5`,
+              src: `${basePath}pwa-512x512-2.png?v=7`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-maskable-512x512-2.png?v=5`,
+              src: `${basePath}pwa-maskable-512x512-2.png?v=7`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
