@@ -24,33 +24,83 @@ if (typeof window !== 'undefined') {
 }
 
 if (import.meta.env.PROD) {
+  const SW_RELOAD_GUARD_KEY = 'gurme_sw_reload_at';
   let hasController =
     typeof navigator !== 'undefined' &&
     'serviceWorker' in navigator &&
     Boolean(navigator.serviceWorker.controller);
   let reloadedForUpdate = false;
 
+  const reloadForNewVersion = () => {
+    if (reloadedForUpdate) return;
+    try {
+      const lastReload = Number(window.sessionStorage.getItem(SW_RELOAD_GUARD_KEY) || '0');
+      if (Number.isFinite(lastReload) && Date.now() - lastReload < 5000) {
+        return;
+      }
+      window.sessionStorage.setItem(SW_RELOAD_GUARD_KEY, String(Date.now()));
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+    reloadedForUpdate = true;
+    window.location.reload();
+  };
+
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (hasController && !reloadedForUpdate) {
-        reloadedForUpdate = true;
-        window.location.reload();
+      if (hasController) {
+        reloadForNewVersion();
       }
       hasController = true;
     });
   }
 
-  registerSW({
+  let updateSW: ((reloadPage?: boolean) => Promise<void>) | null = null;
+  updateSW = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      void updateSW?.(true);
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
-      const checkUpdate = () => {
-        if (document.visibilityState === 'visible') {
-          void registration.update().catch(() => {});
+
+      const activateWaitingWorker = () => {
+        if (registration.waiting) {
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
         }
       };
-      window.addEventListener('focus', checkUpdate);
-      document.addEventListener('visibilitychange', checkUpdate);
+
+      activateWaitingWorker();
+
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            activateWaitingWorker();
+          }
+        });
+      });
+
+      let lastCheckAt = 0;
+      const checkUpdate = (force = false) => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (!force && document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (!force && now - lastCheckAt < 10_000) return;
+        lastCheckAt = now;
+        void registration.update().catch(() => {});
+      };
+
+      // Mobil PWA açılır açılmaz beklemeden yeni sürüm kontrolü yap
+      checkUpdate(true);
+
+      const handleResumeCheck = () => checkUpdate(false);
+      window.addEventListener('focus', handleResumeCheck);
+      window.addEventListener('pageshow', handleResumeCheck);
+      window.addEventListener('online', () => checkUpdate(true));
+      document.addEventListener('visibilitychange', handleResumeCheck);
+      window.setInterval(() => checkUpdate(false), 3 * 60 * 1000);
     },
   });
 } else if (typeof window !== 'undefined') {
