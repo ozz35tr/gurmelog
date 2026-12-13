@@ -85,7 +85,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
     sendCacheableJson(req, res, 200, data, {
       cacheControl: isPrivate
         ? 'private, no-cache, must-revalidate'
-        : 'public, max-age=120, s-maxage=300, stale-while-revalidate=1800',
+        : 'no-cache, must-revalidate',
       vary: 'Authorization',
     });
   } catch (err) {
@@ -107,7 +107,7 @@ export async function handleImage(req: UnifiedRequest, res: UnifiedResponse): Pr
     const { buffer, contentType } = await getPublicImageBinary(kind, id, idx);
     const cacheControl = version
       ? 'public, max-age=31536000, s-maxage=31536000, immutable'
-      : 'public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400';
+      : 'no-cache, must-revalidate';
     sendCacheableBinary(req, res, buffer, contentType, cacheControl);
   } catch (err) {
     handleApiError(res, err, 'Görsel yüklenemedi.');
@@ -131,7 +131,7 @@ export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): P
           {
             cacheControl: bypassCdn
               ? 'private, no-cache, must-revalidate'
-              : 'public, max-age=120, s-maxage=300, stale-while-revalidate=1800',
+              : 'no-cache, must-revalidate',
           }
         );
         return;
@@ -148,7 +148,7 @@ export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): P
         {
           cacheControl: isPrivate
             ? 'private, no-cache, must-revalidate'
-            : 'public, max-age=120, s-maxage=300, stale-while-revalidate=1800',
+            : 'no-cache, must-revalidate',
           vary: 'Authorization',
         }
       );
@@ -199,7 +199,7 @@ export async function handleReviews(req: UnifiedRequest, res: UnifiedResponse): 
         {
           cacheControl: bypassCdn
             ? 'private, no-cache, must-revalidate'
-            : 'public, max-age=120, s-maxage=300, stale-while-revalidate=1800',
+            : 'no-cache, must-revalidate',
         }
       );
       return;

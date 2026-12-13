@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { PriceRatingDisplay } from './PriceRating';
 import { PromoPlatformIcon } from './PromoPlatformIcon';
+import { ResilientImage } from './ResilientImage';
 import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../lib/mapsLink';
 import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
 import { getCategoryLabel, type PlaceCategory, type PlaceItem } from '../types/place';
@@ -206,13 +207,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border border-[var(--app-border)] shrink-0 flex items-center justify-center bg-gradient-to-br cursor-pointer"
         >
           {hasPhoto ? (
-            <img
+            <ResilientImage
               src={place.coverImage}
               alt={place.name}
               referrerPolicy="no-referrer"
               loading="lazy"
               decoding="async"
-              onError={() => setImgError(true)}
+              onPermanentError={() => setImgError(true)}
               className="w-full h-full object-cover"
             />
           ) : (
@@ -422,13 +423,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       >
         {hasPhoto ? (
           <div className="relative aspect-[16/9] w-full bg-slate-900/5 overflow-hidden">
-            <img
+            <ResilientImage
               src={place.coverImage}
               alt={place.name}
               referrerPolicy="no-referrer"
               loading="lazy"
               decoding="async"
-              onError={() => setImgError(true)}
+              onPermanentError={() => setImgError(true)}
               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             />
             <div

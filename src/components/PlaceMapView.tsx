@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { GooglePlaceMapCanvas } from './GooglePlaceMapCanvas';
 import { PriceRatingDisplay } from './PriceRating';
+import { ResilientImage } from './ResilientImage';
 import type {
   MapCameraHandle,
   MappedEntry,
@@ -1133,11 +1134,11 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                 className="w-20 h-20 rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface-subtle)] shrink-0 flex items-center justify-center cursor-pointer"
               >
                 {selectedEntry.place.coverImage && !previewImgError ? (
-                  <img
+                  <ResilientImage
                     src={selectedEntry.place.coverImage}
                     alt={selectedEntry.place.name}
                     referrerPolicy="no-referrer"
-                    onError={() => setPreviewImgError(true)}
+                    onPermanentError={() => setPreviewImgError(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -1427,11 +1428,12 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                     >
                       <div className="w-12 h-12 rounded-lg overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface-subtle)] shrink-0 flex items-center justify-center">
                         {item.place.coverImage ? (
-                          <img
+                          <ResilientImage
                             src={item.place.coverImage}
                             alt=""
                             loading="lazy"
                             referrerPolicy="no-referrer"
+                            showRetryFallback
                             className="w-full h-full object-cover"
                           />
                         ) : (

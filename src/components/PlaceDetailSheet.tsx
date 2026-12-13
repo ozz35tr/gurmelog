@@ -77,9 +77,10 @@ import {
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { LinkifiedText } from './LinkifiedText';
 import { PhotoUploader } from './PhotoUploader';
-import { PRICE_RATING_LABELS, PriceRatingDisplay, PriceRatingInput } from './PriceRating';
+import { PriceRatingDisplay, PriceRatingInput, PRICE_RATING_LABELS } from './PriceRating';
 import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ReceiptUploader } from './ReceiptUploader';
+import { ResilientImage } from './ResilientImage';
 import { StarRatingDisplay, StarRatingInput } from './StarRating';
 import { useSheetPullToDismiss } from '../hooks/useSheetPullToDismiss';
 
@@ -192,6 +193,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   // Cover photo editing (no rating/review required)
   const [editingCoverPhoto, setEditingCoverPhoto] = useState(false);
   const [coverPhotoDraft, setCoverPhotoDraft] = useState(place.coverImage || '');
+  const [compressingCoverPhoto, setCompressingCoverPhoto] = useState(false);
   const [savingCoverPhoto, setSavingCoverPhoto] = useState(false);
   const [coverPhotoError, setCoverPhotoError] = useState<string | null>(null);
 
@@ -917,7 +919,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   };
 
   const handleSaveCoverPhoto = async () => {
-    if (!canManageCoverPhoto || savingCoverPhoto) return;
+    if (!canManageCoverPhoto || savingCoverPhoto || compressingCoverPhoto) return;
     if (!hasAnyPhoto && !coverPhotoDraft.trim()) {
       setCoverPhotoError('Lütfen eklemek için bir fotoğraf seçin.');
       return;
@@ -1712,12 +1714,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           onClick={() => setLightboxImage(src)}
                           className="aspect-[4/3] rounded-xl overflow-hidden bg-[var(--app-surface-subtle)] border border-[var(--app-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                         >
-                          <img
+                          <ResilientImage
                             src={src}
                             alt={`${place.name} fotoğraf ${idx + 1}`}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             decoding="async"
+                            showRetryFallback
                             className="w-full h-full object-cover"
                           />
                         </button>
@@ -1735,6 +1738,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                             setCoverPhotoDraft(next[0] || '');
                             setCoverPhotoError(null);
                           }}
+                          onProcessingChange={setCompressingCoverPhoto}
                           label={place.coverImage ? 'Mekân Fotoğrafını Güncelle' : 'Mekân Fotoğrafı Ekle'}
                           enableGlobalPaste={true}
                         />
@@ -1761,12 +1765,24 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           </button>
                           <button
                             type="button"
-                            disabled={savingCoverPhoto || coverPhotoDraft === (place.coverImage || '')}
+                            disabled={
+                              savingCoverPhoto ||
+                              compressingCoverPhoto ||
+                              coverPhotoDraft === (place.coverImage || '')
+                            }
                             onClick={() => void handleSaveCoverPhoto()}
                             className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
                           >
-                            {savingCoverPhoto && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                            <span>{savingCoverPhoto ? 'Kaydediliyor...' : 'Kaydet'}</span>
+                            {(savingCoverPhoto || compressingCoverPhoto) && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            <span>
+                              {compressingCoverPhoto
+                                ? 'Hazırlanıyor...'
+                                : savingCoverPhoto
+                                  ? 'Kaydediliyor...'
+                                  : 'Kaydet'}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -1863,12 +1879,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                               onClick={() => setLightboxImage(rev.receiptImage || null)}
                               className="w-20 aspect-[4/3] rounded-lg overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                             >
-                              <img
+                              <ResilientImage
                                 src={rev.receiptImage}
                                 alt="Adisyon veya ödeme belgesi"
                                 referrerPolicy="no-referrer"
                                 loading="lazy"
                                 decoding="async"
+                                showRetryFallback
                                 className="w-full h-full object-cover"
                               />
                             </button>
@@ -1909,12 +1926,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           onClick={() => setLightboxImage(src)}
                           className="aspect-[4/3] rounded-xl overflow-hidden bg-[var(--app-surface-subtle)] border border-[var(--app-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                         >
-                          <img
+                          <ResilientImage
                             src={src}
                             alt={`${place.name} fotoğraf ${idx + 1}`}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             decoding="async"
+                            showRetryFallback
                             className="w-full h-full object-cover"
                           />
                         </button>
@@ -3726,12 +3744,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                                 onClick={() => setLightboxImage(rev.receiptImage || null)}
                                 className="w-16 aspect-[4/3] rounded-lg overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                               >
-                                <img
+                                <ResilientImage
                                   src={rev.receiptImage}
                                   alt="Adisyon veya ödeme belgesi"
                                   referrerPolicy="no-referrer"
                                   loading="lazy"
                                   decoding="async"
+                                  showRetryFallback
                                   className="w-full h-full object-cover"
                                 />
                               </button>
@@ -3759,12 +3778,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                                 onClick={() => setLightboxImage(photo)}
                                 className="aspect-[4/3] rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface-subtle)]"
                               >
-                                <img
+                                <ResilientImage
                                   src={photo}
                                   alt={`Yorum fotoğrafı ${pIdx + 1}`}
                                   referrerPolicy="no-referrer"
                                   loading="lazy"
                                   decoding="async"
+                                  showRetryFallback
                                   className="w-full h-full object-cover"
                                 />
                               </button>
@@ -3873,10 +3893,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           >
             <X className="w-6 h-6" />
           </button>
-          <img
+          <ResilientImage
             src={lightboxImage}
             alt="Büyütülmüş mekan fotoğrafı"
             referrerPolicy="no-referrer"
+            showRetryFallback
             className="max-w-full max-h-[88dvh] rounded-xl object-contain"
           />
         </div>

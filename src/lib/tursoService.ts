@@ -19,9 +19,35 @@ import {
 
 const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
 const REVIEWS_TTL_MS = 15 * 60 * 1000;
+const RECENT_MUTATION_BYPASS_MS = 5 * 60 * 1000;
 
 const CACHE_KEY_BOOTSTRAP = 'gourmand_turso_bootstrap_v1';
 const CACHE_KEY_REVIEWS_PREFIX = 'gourmand_turso_reviews_v1_';
+const LAST_MUTATION_TS_KEY = 'gourmelog_last_mutation_ts_v1';
+
+const validatedBootstrapScopesInLoad = new Set<string>();
+const validatedReviewsInLoad = new Set<string>();
+
+function markRecentServerMutation(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_MUTATION_TS_KEY, String(Date.now()));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function hasRecentServerMutation(now = Date.now()): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(LAST_MUTATION_TS_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 && now - ts < RECENT_MUTATION_BYPASS_MS;
+  } catch {
+    return false;
+  }
+}
 
 export interface CreatePlaceInput {
   name: string;
@@ -311,6 +337,7 @@ export async function apiRequest<T>(
   const response = await fetch(url, {
     method,
     headers,
+    cache: 'no-store',
     ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
   });
 
@@ -357,6 +384,7 @@ async function apiConditionalGet<T>(
   const response = await fetch(url, {
     method: 'GET',
     headers,
+    cache: 'no-cache',
   });
 
   const nextEtag = response.headers.get('etag') || options.etag || undefined;
@@ -514,12 +542,12 @@ function packEtags(publicEtag?: string, userEtag?: string): string | undefined {
   });
 }
 
-function persistBootstrapToCache(
+async function persistBootstrapToCache(
   uid: string | null,
   data: BootstrapResponse,
   publicPlacesEtag?: string,
   userStateEtag?: string
-): void {
+): Promise<void> {
   const now = Date.now();
   const packedEtag = packEtags(publicPlacesEtag, userStateEtag);
   bootstrapState.uid = uid;
@@ -529,15 +557,19 @@ function persistBootstrapToCache(
   bootstrapState.publicPlacesEtag = publicPlacesEtag;
   bootstrapState.userStateEtag = userStateEtag;
   const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${uid || 'guest'}`;
-  void writeCacheSnapshot(cacheKey, data, now, packedEtag);
+  await writeCacheSnapshot(cacheKey, data, now, packedEtag);
 }
 
 export async function refreshTursoBootstrap(force = false): Promise<BootstrapResponse> {
   const currentUid = auth.currentUser?.uid ?? null;
+  const scopeKey = currentUid || 'guest';
   const now = Date.now();
+  const recentMutation = hasRecentServerMutation(now);
+  const bypassCache = force || recentMutation;
 
   if (
-    !force &&
+    !bypassCache &&
+    validatedBootstrapScopesInLoad.has(scopeKey) &&
     bootstrapState.data &&
     bootstrapState.uid === currentUid &&
     now - bootstrapState.fetchedAt < BOOTSTRAP_TTL_MS
@@ -545,45 +577,46 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
     return bootstrapState.data;
   }
 
-  if (bootstrapInFlight && bootstrapInFlightUid === currentUid) {
+  if (bootstrapInFlight && bootstrapInFlightUid === currentUid && !force) {
     return bootstrapInFlight;
   }
 
-  const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${currentUid || 'guest'}`;
-  if (!bootstrapState.data || bootstrapState.uid !== currentUid) {
-    bootstrapState.etag = undefined;
-    bootstrapState.publicPlacesEtag = undefined;
-    bootstrapState.userStateEtag = undefined;
-    const cached = await readCacheSnapshot<BootstrapResponse>(cacheKey);
-    const normalizedCached = normalizeBootstrapResponse(cached?.data);
-    if (cached && normalizedCached) {
-      const unpacked = parsePackedEtags(cached.etag);
-      bootstrapState.uid = currentUid;
-      bootstrapState.data = normalizedCached;
-      bootstrapState.fetchedAt = cached.fetchedAt;
-      bootstrapState.etag = cached.etag;
-      bootstrapState.publicPlacesEtag = unpacked.publicEtag;
-      bootstrapState.userStateEtag = unpacked.userEtag;
-      notifyAllBootstrapSubscribers();
-      if (!force && now - cached.fetchedAt < BOOTSTRAP_TTL_MS) {
-        return normalizedCached;
-      }
-    }
-  }
-
-  const publicUrl = force ? `/api/places?public=1&t=${now}` : '/api/places?public=1';
-  const userUrl = currentUid
-    ? `/api/bootstrap?scope=user&s=${encodeURIComponent(currentUid.slice(0, 8))}${force ? `&t=${now}` : ''}`
-    : null;
-  const publicEtagToSend = !force && bootstrapState.data ? bootstrapState.publicPlacesEtag : undefined;
-  const userEtagToSend =
-    !force && bootstrapState.uid === currentUid && bootstrapState.data
-      ? bootstrapState.userStateEtag
-      : undefined;
+  const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${scopeKey}`;
 
   bootstrapInFlightUid = currentUid;
-  bootstrapInFlight = (async () => {
+  let currentPromise: Promise<BootstrapResponse> | null = null;
+  currentPromise = (async () => {
     try {
+      if (!bootstrapState.data || bootstrapState.uid !== currentUid) {
+        bootstrapState.etag = undefined;
+        bootstrapState.publicPlacesEtag = undefined;
+        bootstrapState.userStateEtag = undefined;
+        const cached = await readCacheSnapshot<BootstrapResponse>(cacheKey);
+        const normalizedCached = normalizeBootstrapResponse(cached?.data);
+        if (cached && normalizedCached) {
+          const unpacked = parsePackedEtags(cached.etag);
+          bootstrapState.uid = currentUid;
+          bootstrapState.data = normalizedCached;
+          bootstrapState.fetchedAt = cached.fetchedAt;
+          bootstrapState.etag = cached.etag;
+          bootstrapState.publicPlacesEtag = unpacked.publicEtag;
+          bootstrapState.userStateEtag = unpacked.userEtag;
+          notifyAllBootstrapSubscribers();
+        }
+      }
+
+      const fetchNow = Date.now();
+      const publicUrl = bypassCache ? `/api/places?public=1&t=${fetchNow}` : '/api/places?public=1';
+      const userUrl = currentUid
+        ? `/api/bootstrap?scope=user&s=${encodeURIComponent(currentUid.slice(0, 8))}${bypassCache ? `&t=${fetchNow}` : ''}`
+        : null;
+      const publicEtagToSend =
+        !bypassCache && bootstrapState.data ? bootstrapState.publicPlacesEtag : undefined;
+      const userEtagToSend =
+        !bypassCache && bootstrapState.uid === currentUid && bootstrapState.data
+          ? bootstrapState.userStateEtag
+          : undefined;
+
       const [publicRes, userRes] = await Promise.all([
         apiConditionalGet<{ places: PlaceItem[] }>(publicUrl, {
           etag: publicEtagToSend,
@@ -652,7 +685,8 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
       if (!fresh) {
         throw new Error('Mekân verileri geçersiz formatta döndü.');
       }
-      persistBootstrapToCache(currentUid, fresh, nextPublicEtag, nextUserEtag);
+      validatedBootstrapScopesInLoad.add(scopeKey);
+      await persistBootstrapToCache(currentUid, fresh, nextPublicEtag, nextUserEtag);
       notifyAllBootstrapSubscribers();
       return fresh;
     } catch (err) {
@@ -662,12 +696,15 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
       }
       throw error;
     } finally {
-      bootstrapInFlight = null;
-      bootstrapInFlightUid = null;
+      if (bootstrapInFlight === currentPromise) {
+        bootstrapInFlight = null;
+        bootstrapInFlightUid = null;
+      }
     }
   })();
 
-  return bootstrapInFlight;
+  bootstrapInFlight = currentPromise;
+  return currentPromise;
 }
 
 if (typeof window !== 'undefined') {
@@ -692,6 +729,8 @@ export function clearFirestoreReadCaches(): void {
   bootstrapState.etag = undefined;
   bootstrapState.publicPlacesEtag = undefined;
   bootstrapState.userStateEtag = undefined;
+  validatedBootstrapScopesInLoad.clear();
+  validatedReviewsInLoad.clear();
   reviewsState.clear();
   void clearCacheSnapshots();
 }
@@ -836,39 +875,45 @@ export async function findUserReviewedPlaceIds(
 
 async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewItem[]> {
   const now = Date.now();
+  const bypassCache = force || hasRecentServerMutation(now);
   const mem = reviewsState.get(placeId);
-  if (!force && mem && now - mem.fetchedAt < REVIEWS_TTL_MS) {
+  if (
+    !bypassCache &&
+    validatedReviewsInLoad.has(placeId) &&
+    mem &&
+    now - mem.fetchedAt < REVIEWS_TTL_MS
+  ) {
     return mem.items;
   }
 
-  const cacheKey = `${CACHE_KEY_REVIEWS_PREFIX}${placeId}`;
-  let cachedEtag = mem?.etag;
-  if (!mem) {
-    const cached = await readCacheSnapshot<ReviewItem[]>(cacheKey);
-    if (cached && Array.isArray(cached.data)) {
-      cachedEtag = cached.etag;
-      reviewsState.set(placeId, {
-        items: cached.data,
-        fetchedAt: cached.fetchedAt,
-        etag: cached.etag,
-      });
-      notifyPlaceReviews(placeId);
-      if (!force && now - cached.fetchedAt < REVIEWS_TTL_MS) {
-        return cached.data;
-      }
-    }
-  }
-
   const pending = reviewsInFlight.get(placeId);
-  if (pending) return pending;
+  if (pending && !force) return pending;
 
-  const reviewsUrl = force
-    ? `/api/reviews?placeId=${encodeURIComponent(placeId)}&t=${now}`
-    : `/api/reviews?placeId=${encodeURIComponent(placeId)}`;
-  const req = (async () => {
+  const cacheKey = `${CACHE_KEY_REVIEWS_PREFIX}${placeId}`;
+  let req: Promise<ReviewItem[]> | null = null;
+  req = (async () => {
     try {
+      let cachedEtag = reviewsState.get(placeId)?.etag;
+      if (!reviewsState.get(placeId)) {
+        const cached = await readCacheSnapshot<ReviewItem[]>(cacheKey);
+        if (cached && Array.isArray(cached.data)) {
+          cachedEtag = cached.etag;
+          reviewsState.set(placeId, {
+            items: cached.data,
+            fetchedAt: cached.fetchedAt,
+            etag: cached.etag,
+          });
+          notifyPlaceReviews(placeId);
+        }
+      }
+
+      const fetchNow = Date.now();
+      const reviewsUrl = bypassCache
+        ? `/api/reviews?placeId=${encodeURIComponent(placeId)}&t=${fetchNow}`
+        : `/api/reviews?placeId=${encodeURIComponent(placeId)}`;
+
       const res = await apiConditionalGet<{ reviews: ReviewItem[] }>(reviewsUrl, {
-        etag: force ? undefined : cachedEtag,
+        etag: bypassCache ? undefined : cachedEtag,
         skipAuth: true,
       });
       const currentMem = reviewsState.get(placeId);
@@ -876,7 +921,8 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
         const ts = Date.now();
         const nextEtag = res.etag || currentMem.etag;
         reviewsState.set(placeId, { items: currentMem.items, fetchedAt: ts, etag: nextEtag });
-        void writeCacheSnapshot(cacheKey, currentMem.items, ts, nextEtag);
+        validatedReviewsInLoad.add(placeId);
+        await writeCacheSnapshot(cacheKey, currentMem.items, ts, nextEtag);
         return currentMem.items;
       }
 
@@ -895,11 +941,14 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
       const items = Array.isArray(raw.reviews) ? raw.reviews : [];
       const ts = Date.now();
       reviewsState.set(placeId, { items, fetchedAt: ts, etag: freshEtag });
-      void writeCacheSnapshot(cacheKey, items, ts, freshEtag);
+      validatedReviewsInLoad.add(placeId);
+      await writeCacheSnapshot(cacheKey, items, ts, freshEtag);
       notifyPlaceReviews(placeId);
       return items;
     } finally {
-      reviewsInFlight.delete(placeId);
+      if (reviewsInFlight.get(placeId) === req) {
+        reviewsInFlight.delete(placeId);
+      }
     }
   })();
 
@@ -943,6 +992,7 @@ export async function createPlaceWithInitialReview(
     body: input,
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   if (bootstrapState.data) {
     const nextPlaces = [
@@ -962,7 +1012,7 @@ export async function createPlaceWithInitialReview(
         ? Array.from(new Set([...bootstrapState.data.myFavoritePlaceIds, res.placeId]))
         : bootstrapState.data.myFavoritePlaceIds;
 
-    persistBootstrapToCache(userId, {
+    await persistBootstrapToCache(userId, {
       ...bootstrapState.data,
       places: nextPlaces,
       myWishlistPlaces: nextWish,
@@ -977,12 +1027,22 @@ export async function createPlaceWithInitialReview(
   return res.placeId;
 }
 
-function patchPlaceLocally(
+async function patchPlaceLocally(
   placeId: string,
   patch: Partial<PlaceItem>,
   options?: { preserveUpdatedAt?: boolean }
-): void {
-  if (!bootstrapState.data) return;
+): Promise<void> {
+  if (!bootstrapState.data) {
+    await refreshTursoBootstrap(true);
+    return;
+  }
+  const existsInLists =
+    bootstrapState.data.places.some((p) => p.id === placeId) ||
+    bootstrapState.data.myWishlistPlaces.some((p) => p.id === placeId);
+  if (!existsInLists) {
+    await refreshTursoBootstrap(true);
+    return;
+  }
   const now = Date.now();
   const apply = (list: PlaceItem[]) =>
     list.map((p) =>
@@ -991,7 +1051,7 @@ function patchPlaceLocally(
         : p
     );
 
-  persistBootstrapToCache(bootstrapState.uid, {
+  await persistBootstrapToCache(bootstrapState.uid, {
     ...bootstrapState.data,
     places: apply(bootstrapState.data.places),
     myWishlistPlaces: apply(bootstrapState.data.myWishlistPlaces),
@@ -1011,7 +1071,8 @@ export async function updatePlaceMapsUrl(
     body: { mode: 'mapsUrl', placeId, mapsUrl: cleanUrl, isWishlist: Boolean(isWishlist) },
     requireAuth: true,
   });
-  patchPlaceLocally(placeId, {
+  markRecentServerMutation();
+  await patchPlaceLocally(placeId, {
     mapsUrl: cleanUrl,
     mapsUrlOwnerId: cleanUrl ? userId || bootstrapState.uid || '' : '',
   });
@@ -1047,9 +1108,10 @@ export async function updatePlacePromoUrl(
     },
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   if (Array.isArray(res.promoLinks)) {
-    patchPlaceLocally(placeId, {
+    await patchPlaceLocally(placeId, {
       promoUrl: res.promoUrl ?? res.promoLinks[0]?.url ?? '',
       promoUrlOwnerId: res.promoUrlOwnerId ?? res.promoLinks[0]?.ownerId ?? '',
       promoLinks: res.promoLinks,
@@ -1058,7 +1120,7 @@ export async function updatePlacePromoUrl(
         : {}),
     });
   } else {
-    patchPlaceLocally(placeId, {
+    await patchPlaceLocally(placeId, {
       promoUrl: cleanUrl,
       promoUrlOwnerId: cleanUrl ? userId || bootstrapState.uid || '' : '',
       ...(typeof res.hasInstagramLink === 'boolean'
@@ -1079,11 +1141,12 @@ export async function updatePlaceTagsAndLocation(
     body: { mode: 'metadata', placeId, ...input, isWishlist: Boolean(isWishlist) },
     requireAuth: true,
   });
+  markRecentServerMutation();
   const hasCuisine = input.cuisineTypes !== undefined || input.cuisineType !== undefined;
   const { cuisineTypes, cuisineType } = hasCuisine
     ? normalizeCuisineTags(input.cuisineTypes, input.cuisineType)
     : { cuisineTypes: [], cuisineType: '' };
-  patchPlaceLocally(
+  await patchPlaceLocally(
     placeId,
     {
       ...(hasCuisine ? { cuisineTypes, cuisineType } : {}),
@@ -1113,8 +1176,9 @@ export async function updatePlaceDetails(
     body: { mode: 'details', placeId, ...input, isWishlist: Boolean(isWishlist) },
     requireAuth: true,
   });
+  markRecentServerMutation();
   const cleanPromoUrl = input.promoUrl !== undefined ? input.promoUrl.trim() : undefined;
-  patchPlaceLocally(placeId, {
+  await patchPlaceLocally(placeId, {
     ...(input.extraInfo !== undefined ? { extraInfo: input.extraInfo.trim() } : {}),
     ...(Array.isArray(res.promoLinks)
       ? {
@@ -1160,6 +1224,7 @@ export async function updatePlaceCoverImage(
     },
     requireAuth: true,
   });
+  markRecentServerMutation();
   const finalCover = res.coverImage !== undefined ? res.coverImage : cleanCover;
   const nextOwner =
     res.coverImageOwnerId !== undefined
@@ -1167,7 +1232,7 @@ export async function updatePlaceCoverImage(
       : finalCover
         ? userId || bootstrapState.uid || ''
         : '';
-  patchPlaceLocally(placeId, {
+  await patchPlaceLocally(placeId, {
     coverImage: finalCover,
     coverImageOwnerId: nextOwner,
   });
@@ -1188,12 +1253,13 @@ export async function updatePlaceFullAsAdmin(
     },
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   if (res.place && bootstrapState.data) {
     const updatedPlace = res.place;
     const replaceMatching = (list: PlaceItem[]) =>
       list.map((p) => (p.id === placeId ? updatedPlace : p));
-    persistBootstrapToCache(bootstrapState.uid, {
+    await persistBootstrapToCache(bootstrapState.uid, {
       ...bootstrapState.data,
       places: replaceMatching(bootstrapState.data.places),
       myWishlistPlaces: replaceMatching(bootstrapState.data.myWishlistPlaces),
@@ -1223,11 +1289,14 @@ export async function mergePlacesAsAdmin(
     },
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   reviewsState.delete(sourcePlaceId);
   reviewsState.delete(targetPlaceId);
-  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${sourcePlaceId}`);
-  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${targetPlaceId}`);
+  await Promise.all([
+    deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${sourcePlaceId}`),
+    deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${targetPlaceId}`),
+  ]);
 
   await Promise.all([
     refreshTursoBootstrap(true),
@@ -1247,19 +1316,20 @@ export async function addReviewToPlace(
     body: input,
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   const existingReviews = reviewsState.get(input.placeId)?.items || [];
   const nextReviews = [res.review, ...existingReviews.filter((r) => r.id !== res.review.id)];
   const now = Date.now();
   reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
-  void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
+  await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
   notifyPlaceReviews(input.placeId);
 
   if (bootstrapState.data) {
     const nextPlaces = res.place
       ? [res.place, ...bootstrapState.data.places.filter((p) => p.id !== input.placeId)]
       : bootstrapState.data.places;
-    persistBootstrapToCache(userId, {
+    await persistBootstrapToCache(userId, {
       ...bootstrapState.data,
       places: nextPlaces,
       myWishlistPlaces: bootstrapState.data.myWishlistPlaces.filter((p) => p.id !== input.placeId),
@@ -1279,6 +1349,7 @@ export async function updateReviewInPlace(input: UpdateReviewInput): Promise<voi
     body: input,
     requireAuth: true,
   });
+  markRecentServerMutation();
 
   if (res.review) {
     const existingReviews = reviewsState.get(input.placeId)?.items || [];
@@ -1287,14 +1358,14 @@ export async function updateReviewInPlace(input: UpdateReviewInput): Promise<voi
       : [res.review, ...existingReviews];
     const now = Date.now();
     reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
-    void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
+    await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
     notifyPlaceReviews(input.placeId);
   } else {
     await fetchReviewsOnce(input.placeId, true);
   }
 
   if (res.place && bootstrapState.data) {
-    persistBootstrapToCache(bootstrapState.uid, {
+    await persistBootstrapToCache(bootstrapState.uid, {
       ...bootstrapState.data,
       places: bootstrapState.data.places.map((p) => (p.id === input.placeId ? res.place! : p)),
     });
@@ -1310,12 +1381,13 @@ export async function deleteReviewFromPlace(placeId: string, reviewId: string): 
       requireAuth: true,
     }
   );
+  markRecentServerMutation();
 
   const nextReviews = await fetchReviewsOnce(placeId, true);
   if (bootstrapState.data) {
     const uid = bootstrapState.uid;
     const stillReviewed = uid ? nextReviews.some((r) => r.ownerId === uid) : false;
-    persistBootstrapToCache(uid, {
+    await persistBootstrapToCache(uid, {
       ...bootstrapState.data,
       places: res.place
         ? bootstrapState.data.places.map((p) => (p.id === placeId ? res.place! : p))
@@ -1344,7 +1416,7 @@ export async function addExistingPlaceToWishlist(
       nextWishlistEntry,
       ...prevData.myWishlistPlaces.filter((p) => p.id !== sourcePlace.id),
     ];
-    persistBootstrapToCache(userId, {
+    void persistBootstrapToCache(userId, {
       ...prevData,
       myWishlistPlaces: nextWishlist,
     });
@@ -1357,12 +1429,15 @@ export async function addExistingPlaceToWishlist(
       body: { mode: 'addExisting', place: sourcePlace },
       requireAuth: true,
     });
-    if (!prevData) {
+    markRecentServerMutation();
+    if (bootstrapState.data && bootstrapState.uid === userId) {
+      await persistBootstrapToCache(userId, bootstrapState.data);
+    } else if (!prevData) {
       await refreshTursoBootstrap(true);
     }
   } catch (err) {
     if (prevData) {
-      persistBootstrapToCache(userId, prevData);
+      await persistBootstrapToCache(userId, prevData);
       notifyAllBootstrapSubscribers();
     }
     throw err;
@@ -1379,13 +1454,14 @@ export async function markVisitedPlaceAsWishlist(
     body: { mode: 'revertVisited', place: sourcePlace },
     requireAuth: true,
   });
+  markRecentServerMutation();
   await Promise.all([refreshTursoBootstrap(true), fetchReviewsOnce(sourcePlace.id, true)]);
 }
 
 export async function removeFromUserWishlist(userId: string, placeId: string): Promise<void> {
   const prevData = bootstrapState.data;
   if (prevData && bootstrapState.uid === userId) {
-    persistBootstrapToCache(userId, {
+    void persistBootstrapToCache(userId, {
       ...prevData,
       myWishlistPlaces: prevData.myWishlistPlaces.filter((p) => p.id !== placeId),
     });
@@ -1397,9 +1473,13 @@ export async function removeFromUserWishlist(userId: string, placeId: string): P
       method: 'DELETE',
       requireAuth: true,
     });
+    markRecentServerMutation();
+    if (bootstrapState.data && bootstrapState.uid === userId) {
+      await persistBootstrapToCache(userId, bootstrapState.data);
+    }
   } catch (err) {
     if (prevData) {
-      persistBootstrapToCache(userId, prevData);
+      await persistBootstrapToCache(userId, prevData);
       notifyAllBootstrapSubscribers();
     }
     throw err;
@@ -1418,8 +1498,9 @@ export async function deletePlace(
       requireAuth: true,
     }
   );
+  markRecentServerMutation();
   reviewsState.delete(placeId);
-  void deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`);
+  await deleteCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`);
   await refreshTursoBootstrap(true);
 }
 
@@ -1447,7 +1528,7 @@ export async function togglePlaceFavorite(
           ? { ...p, favoriteCount: Math.max(0, (p.favoriteCount ?? 0) + delta) }
           : p
       );
-      persistBootstrapToCache(userId, {
+      void persistBootstrapToCache(userId, {
         ...prevData,
         places: nextPlaces,
         myFavoritePlaceIds: nextIds,
@@ -1465,9 +1546,10 @@ export async function togglePlaceFavorite(
       },
       requireAuth: true,
     });
+    markRecentServerMutation();
 
     if (bootstrapState.data && bootstrapState.uid === userId) {
-      persistBootstrapToCache(userId, {
+      await persistBootstrapToCache(userId, {
         ...bootstrapState.data,
         places: bootstrapState.data.places.map((p) =>
           p.id === place.id ? { ...p, favoriteCount: res.favoriteCount } : p
@@ -1479,7 +1561,7 @@ export async function togglePlaceFavorite(
     return res;
   } catch (err) {
     if (prevData) {
-      persistBootstrapToCache(userId, prevData);
+      await persistBootstrapToCache(userId, prevData);
       notifyAllBootstrapSubscribers();
     }
     throw err;
@@ -1504,7 +1586,7 @@ export async function toggleReviewLike(
       const nextKeys = targetLiked
         ? [...prevData.myLikedReviewKeys, key]
         : prevData.myLikedReviewKeys.filter((k) => k !== key);
-      persistBootstrapToCache(userId, {
+      void persistBootstrapToCache(userId, {
         ...prevData,
         places: prevData.places.map((p) =>
           p.id === placeId ? { ...p, likeCount: Math.max(0, (p.likeCount ?? 0) + delta) } : p
@@ -1536,6 +1618,7 @@ export async function toggleReviewLike(
       },
       requireAuth: true,
     });
+    markRecentServerMutation();
 
     const cachedRev = reviewsState.get(placeId);
     if (cachedRev) {
@@ -1544,12 +1627,12 @@ export async function toggleReviewLike(
       );
       const now = Date.now();
       reviewsState.set(placeId, { items: nextItems, fetchedAt: now });
-      void writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`, nextItems, now);
+      await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`, nextItems, now);
       notifyPlaceReviews(placeId);
     }
 
     if (bootstrapState.data && bootstrapState.uid === userId) {
-      persistBootstrapToCache(userId, {
+      await persistBootstrapToCache(userId, {
         ...bootstrapState.data,
         places: bootstrapState.data.places.map((p) =>
           p.id === placeId ? { ...p, likeCount: res.placeLikeCount } : p
@@ -1562,7 +1645,7 @@ export async function toggleReviewLike(
     return res;
   } catch (err) {
     if (prevData) {
-      persistBootstrapToCache(userId, prevData);
+      await persistBootstrapToCache(userId, prevData);
       notifyAllBootstrapSubscribers();
     }
     if (prevReviewsEntry) {

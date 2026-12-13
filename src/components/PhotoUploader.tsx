@@ -9,6 +9,7 @@ interface PhotoUploaderProps {
   maxPhotos?: number;
   label?: string;
   enableGlobalPaste?: boolean;
+  onProcessingChange?: (processing: boolean) => void;
 }
 
 export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
@@ -17,6 +18,7 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
   maxPhotos = STORAGE_LIMITS.MAX_PHOTOS,
   label,
   enableGlobalPaste = true,
+  onProcessingChange,
 }) => {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -29,6 +31,10 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
   photosRef.current = photos;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  useEffect(() => {
+    onProcessingChange?.(isProcessing);
+  }, [isProcessing, onProcessingChange]);
 
   const canAddMore = photos.length < maxPhotos;
 

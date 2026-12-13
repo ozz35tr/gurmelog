@@ -100,6 +100,9 @@ export function sendCacheableJson(
   res.setHeader('Cache-Control', options.cacheControl);
   if (options.cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', options.cacheControl);
+  } else {
+    res.setHeader('CDN-Cache-Control', 'no-store');
+    res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
   }
   res.setHeader('ETag', etag);
   res.setHeader('Vary', appendVary(options.vary, 'Accept-Encoding'));
@@ -137,6 +140,9 @@ export function sendCacheableBinary(
   res.setHeader('Cache-Control', cacheControl);
   if (cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', cacheControl);
+  } else {
+    res.setHeader('CDN-Cache-Control', 'no-store');
+    res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
   }
   res.setHeader('ETag', etag);
   res.setHeader('X-Content-Type-Options', 'nosniff');
