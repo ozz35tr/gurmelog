@@ -124,7 +124,7 @@
         },
         "hiddenByCount": {
           "type": "number",
-          "description": "Number of users who marked this card hidden; cards with > 0 are excluded from unauthenticated views."
+          "description": "Legacy moderation/hide counter fixed at 0 on creation and immutable to non-owners."
         },
         "hasReceipt": {
           "type": "boolean",

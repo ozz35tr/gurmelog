@@ -1,5 +1,10 @@
 import { createClient, type Client } from '@libsql/client/http';
 import { HttpError } from './httpUtils.js';
+import {
+  computeStoredImageMeta,
+  computeStoredPhotoListMeta,
+  normalizePhotoList,
+} from './validators.js';
 
 const globalForTurso = globalThis as unknown as {
   _tursoClient?: Client;
@@ -80,6 +85,7 @@ const SCHEMA_STATEMENTS = [
     promo_links_json TEXT NOT NULL DEFAULT '[]',
     extra_info TEXT NOT NULL DEFAULT '',
     cover_image TEXT NOT NULL DEFAULT '',
+    cover_image_hash TEXT NOT NULL DEFAULT '',
     cover_image_owner_id TEXT NOT NULL DEFAULT '',
     latest_comment TEXT NOT NULL DEFAULT '',
     avg_rating REAL NOT NULL DEFAULT 0,
@@ -96,6 +102,7 @@ const SCHEMA_STATEMENTS = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_places_updated_at ON places(updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_places_created_updated ON places(created_at DESC, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_places_owner_id ON places(owner_id)`,
   `CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY,
@@ -106,7 +113,9 @@ const SCHEMA_STATEMENTS = [
     price_rating INTEGER,
     comment TEXT NOT NULL,
     photos_json TEXT NOT NULL DEFAULT '[]',
+    photos_hashes_json TEXT NOT NULL DEFAULT '[]',
     receipt_image TEXT NOT NULL DEFAULT '',
+    receipt_image_hash TEXT NOT NULL DEFAULT '',
     receipt_note TEXT NOT NULL DEFAULT '',
     social_url TEXT NOT NULL DEFAULT '',
     social_urls_json TEXT NOT NULL DEFAULT '[]',
@@ -117,6 +126,7 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_reviews_place_created ON reviews(place_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_reviews_owner ON reviews(owner_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_reviews_owner_place ON reviews(owner_id, place_id)`,
   `CREATE TABLE IF NOT EXISTS place_favorites (
     place_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -125,6 +135,7 @@ const SCHEMA_STATEMENTS = [
     FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS idx_place_favorites_user ON place_favorites(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_place_favorites_user_place ON place_favorites(user_id, place_id)`,
   `CREATE TABLE IF NOT EXISTS review_likes (
     review_id TEXT NOT NULL,
     place_id TEXT NOT NULL,
@@ -134,6 +145,7 @@ const SCHEMA_STATEMENTS = [
     FOREIGN KEY (review_id) REFERENCES reviews(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS idx_review_likes_user ON review_likes(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_review_likes_user_place_review ON review_likes(user_id, place_id, review_id)`,
   `CREATE INDEX IF NOT EXISTS idx_review_likes_place ON review_likes(place_id)`,
   `CREATE TABLE IF NOT EXISTS user_wishlist (
     user_id TEXT NOT NULL,
@@ -154,6 +166,7 @@ const SCHEMA_STATEMENTS = [
     promo_links_json TEXT NOT NULL DEFAULT '[]',
     extra_info TEXT NOT NULL DEFAULT '',
     cover_image TEXT NOT NULL DEFAULT '',
+    cover_image_hash TEXT NOT NULL DEFAULT '',
     cover_image_owner_id TEXT NOT NULL DEFAULT '',
     latest_comment TEXT NOT NULL DEFAULT '',
     has_instagram INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +175,8 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (user_id, place_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_user_wishlist_user_updated ON user_wishlist(user_id, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_wishlist_user_created_updated ON user_wishlist(user_id, created_at DESC, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_wishlist_place ON user_wishlist(place_id)`,
   `CREATE TABLE IF NOT EXISTS admin_audit_logs (
     id TEXT PRIMARY KEY,
     admin_uid TEXT NOT NULL,
@@ -198,6 +213,7 @@ export async function ensureTursoSchema(): Promise<Client> {
         const alterStmts = [];
         for (const col of [
           'cover_image_owner_id',
+          'cover_image_hash',
           'maps_url_owner_id',
           'promo_url_owner_id',
           'promo_links_json',
@@ -243,6 +259,18 @@ export async function ensureTursoSchema(): Promise<Client> {
             args: [],
           });
         }
+        if (!reviewsColNames.has('photos_hashes_json')) {
+          alterStmts.push({
+            sql: `ALTER TABLE reviews ADD COLUMN photos_hashes_json TEXT NOT NULL DEFAULT ''`,
+            args: [],
+          });
+        }
+        if (!reviewsColNames.has('receipt_image_hash')) {
+          alterStmts.push({
+            sql: `ALTER TABLE reviews ADD COLUMN receipt_image_hash TEXT NOT NULL DEFAULT ''`,
+            args: [],
+          });
+        }
         if (alterStmts.length > 0) {
           await client.batch(alterStmts, 'write');
         }
@@ -284,6 +312,74 @@ export async function ensureTursoSchema(): Promise<Client> {
         }
         if (backfillStmts.length > 0) {
           await client.batch(backfillStmts, 'write');
+        }
+
+        // Backfill compact image version hashes once per row so list/review queries skip base64 blobs
+        for (let round = 0; round < 20; round += 1) {
+          const unhashedPlaces = await client.execute({
+            sql: `SELECT id, cover_image FROM places WHERE cover_image_hash = '' AND length(cover_image) > 0 LIMIT 50`,
+            args: [],
+          });
+          if (unhashedPlaces.rows.length === 0) break;
+          await client.batch(
+            unhashedPlaces.rows.map((r) => ({
+              sql: `UPDATE places SET cover_image_hash = ? WHERE id = ?`,
+              args: [computeStoredImageMeta(String(r.cover_image || '')), String(r.id)],
+            })),
+            'write'
+          );
+        }
+
+        for (let round = 0; round < 20; round += 1) {
+          const unhashedWishlist = await client.execute({
+            sql: `SELECT user_id, place_id, cover_image FROM user_wishlist WHERE cover_image_hash = '' AND length(cover_image) > 0 LIMIT 50`,
+            args: [],
+          });
+          if (unhashedWishlist.rows.length === 0) break;
+          await client.batch(
+            unhashedWishlist.rows.map((r) => ({
+              sql: `UPDATE user_wishlist SET cover_image_hash = ? WHERE user_id = ? AND place_id = ?`,
+              args: [
+                computeStoredImageMeta(String(r.cover_image || '')),
+                String(r.user_id),
+                String(r.place_id),
+              ],
+            })),
+            'write'
+          );
+        }
+
+        for (let round = 0; round < 20; round += 1) {
+          const unhashedReviews = await client.execute({
+            sql: `SELECT id, photos_json, receipt_image
+                  FROM reviews
+                  WHERE photos_hashes_json = ''
+                     OR (receipt_image_hash = '' AND length(receipt_image) > 0)
+                  LIMIT 50`,
+            args: [],
+          });
+          if (unhashedReviews.rows.length === 0) break;
+          await client.batch(
+            unhashedReviews.rows.map((r) => {
+              let parsedPhotos: unknown[] = [];
+              try {
+                const raw = JSON.parse(String(r.photos_json || '[]'));
+                if (Array.isArray(raw)) parsedPhotos = raw;
+              } catch {
+                parsedPhotos = [];
+              }
+              const cleanPhotos = normalizePhotoList(parsedPhotos);
+              return {
+                sql: `UPDATE reviews SET photos_hashes_json = ?, receipt_image_hash = ? WHERE id = ?`,
+                args: [
+                  computeStoredPhotoListMeta(cleanPhotos),
+                  computeStoredImageMeta(String(r.receipt_image || '')),
+                  String(r.id),
+                ],
+              };
+            }),
+            'write'
+          );
         }
       } catch (err) {
         globalForTurso._tursoSchemaPromise = undefined;

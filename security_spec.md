@@ -6,9 +6,9 @@
 3. **Non-PII Author Attribution:** Every shared `Place` and `Review` records `authorName` (`1..60` chars, display name) without storing raw email addresses or phone numbers.
 4. **Identity Integrity & Tiered Ownership:**
    - `ownerId` must equal `request.auth.uid` on create and is immutable on update.
-   - Only the place creator (`existing().ownerId == request.auth.uid`) may delete a `Place` or change its `name` / `mapsUrl` / `visitStatus`.
-   - Verified signed-in users may enrich shared `cuisineType` (`0..160`), `cuisineTypes` (`0..6` tags, each `1..40`), `locationArea` (`0..80`), `lat`/`lng`, and `category` (`restaurant`, `esnaf`, `cafe`, `pastane`, `bufe`, `bar`, `bakery`, `bistro`) on existing shared places so older records can be categorized.
-   - Any verified signed-in user may contribute a `Review` to an existing shared `Place` (including optional `priceRating` 1..5) and atomically update only the aggregate fields (`avgRating`, `reviewCount`, `ratingSum`, `avgPriceRating`, `priceRatingCount`, `priceRatingSum`, `latestComment`, `coverImage`, `visitStatus`, `updatedAt`).
+   - Only the place creator (`existing().ownerId == request.auth.uid`) may delete a `Place` or change its `name` / `mapsUrl` / `promoUrl` / `extraInfo` / `visitStatus`.
+   - Verified signed-in users may enrich shared `cuisineType` (`0..160`), `cuisineTypes` (`0..6` tags, each `1..40`), `locationArea` (`0..80`), `lat`/`lng`, and `category` on existing shared places so older records can be categorized (without mutating `hiddenByCount` or legacy counters).
+   - Any verified signed-in user may contribute a `Review` to an existing shared `Place` (including optional `priceRating` 1..5) and atomically update only the rating/review aggregate fields (`avgRating`, `reviewCount`, `ratingSum`, `avgPriceRating`, `priceRatingCount`, `priceRatingSum`, `visitorCount`, `hasReceipt`, `latestComment`, `coverImage`, `visitStatus`, `updatedAt`) without altering `likeCount`.
 5. **Strict Per-User Review Ownership:**
    - Only the review author (`existing().ownerId == request.auth.uid`) may `update` (`rating`, `priceRating`, `comment`, `photos`, `updatedAt`) or `delete` their own review. Other signed-in users receive `PERMISSION_DENIED`.
 6. **Private Preferences Isolation (`cardLikes`, `reviewed`, legacy `favorites`/`wishlist`/`likes`):**

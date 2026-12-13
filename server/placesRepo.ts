@@ -1,11 +1,14 @@
-import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client/http';
 import { HttpError } from './httpUtils.js';
 import { ensureTursoSchema } from './turso.js';
 import {
   assertValidDocId,
+  computeStoredImageMeta,
+  computeStoredPhotoListMeta,
   extractAllUrlsFromText,
+  extractBinaryDataImageMatch,
   generateServerId,
+  isBinaryDataImageUrl,
   isInstagramUrl,
   normalizeCategory,
   normalizeComment,
@@ -20,16 +23,30 @@ import {
   normalizeSafeUrl,
   normalizeTimestamp,
   SERVER_LIMITS,
+  shortImageVersionHash,
 } from './validators.js';
 
-const BINARY_DATA_IMAGE_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
-
-function isBinaryDataImageUrl(value: string): boolean {
-  return BINARY_DATA_IMAGE_REGEX.test(value.trim());
-}
-
-function shortImageVersionHash(value: string): string {
-  return crypto.createHash('sha1').update(value).digest('base64url').slice(0, 12);
+function externalizeFromImageMeta(
+  kind: 'place' | 'review' | 'receipt',
+  id: string,
+  metaOrRaw: string,
+  idx = 0
+): string {
+  const trimmed = metaOrRaw.trim();
+  if (!trimmed) return '';
+  let v = '';
+  if (trimmed.startsWith('b:')) {
+    v = trimmed.slice(2).trim();
+  } else if (isBinaryDataImageUrl(trimmed)) {
+    v = shortImageVersionHash(trimmed);
+  } else {
+    return trimmed;
+  }
+  if (!v) return '';
+  if (kind === 'review') {
+    return `/api/image?kind=review&id=${encodeURIComponent(id)}&idx=${idx}&v=${v}`;
+  }
+  return `/api/image?kind=${kind}&id=${encodeURIComponent(id)}&v=${v}`;
 }
 
 export function externalizeImageUrl(
@@ -38,16 +55,7 @@ export function externalizeImageUrl(
   raw: string,
   idx = 0
 ): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (!isBinaryDataImageUrl(trimmed)) {
-    return trimmed;
-  }
-  const v = shortImageVersionHash(trimmed);
-  if (kind === 'review') {
-    return `/api/image?kind=review&id=${encodeURIComponent(id)}&idx=${idx}&v=${v}`;
-  }
-  return `/api/image?kind=${kind}&id=${encodeURIComponent(id)}&v=${v}`;
+  return externalizeFromImageMeta(kind, id, raw, idx);
 }
 
 function externalizePlaceDto(place: PlaceDto): PlaceDto {
@@ -160,7 +168,7 @@ export async function getPublicImageBinary(
     }
   }
 
-  const match = dataUrl.trim().match(BINARY_DATA_IMAGE_REGEX);
+  const match = extractBinaryDataImageMatch(dataUrl);
   if (!match) {
     throw new HttpError(404, 'Görsel bulunamadı.');
   }
@@ -457,9 +465,13 @@ function rowToPlace(
   );
   const promoUrl = promoLinks[0]?.url || '';
   const promoUrlOwnerId = promoLinks[0]?.ownerId || '';
-  const rawCoverImage = String(row.cover_image || '');
+  const rawCoverImage = String(
+    options?.externalizeImages && row.cover_image_meta !== undefined
+      ? row.cover_image_meta
+      : row.cover_image || ''
+  );
   const coverImage = options?.externalizeImages
-    ? externalizeImageUrl('place', id, rawCoverImage)
+    ? externalizeFromImageMeta('place', id, rawCoverImage)
     : rawCoverImage;
 
   return {
@@ -509,14 +521,18 @@ function rowToWishlistPlace(row: Row, options?: RowMapOptions): PlaceDto {
   const placeId = String(row.place_id);
   const cuisineTypesRaw = parseJsonStringArray(row.cuisine_types_json);
   const { cuisineTypes, cuisineType } = normalizeCuisineTags(cuisineTypesRaw, row.cuisine_type);
-  const rawCoverImage = String(row.cover_image || '');
+  const rawCoverImage = String(
+    options?.externalizeImages && row.cover_image_meta !== undefined
+      ? row.cover_image_meta
+      : row.cover_image || ''
+  );
   const sharedRawCover = options?.sharedPlaceCoverMap?.get(placeId);
   const coverImage =
     options?.externalizeImages &&
     sharedRawCover &&
     sharedRawCover === rawCoverImage &&
-    isBinaryDataImageUrl(rawCoverImage)
-      ? externalizeImageUrl('place', placeId, rawCoverImage)
+    (rawCoverImage.startsWith('b:') || isBinaryDataImageUrl(rawCoverImage))
+      ? externalizeFromImageMeta('place', placeId, rawCoverImage)
       : rawCoverImage;
   const mapsUrl = String(row.maps_url || '');
   const ownerId = String(row.owner_id || row.user_id || '');
@@ -577,18 +593,31 @@ function rowToWishlistPlace(row: Row, options?: RowMapOptions): PlaceDto {
 
 function rowToReview(row: Row, options?: RowMapOptions): ReviewDto {
   const id = String(row.id);
-  const rawPhotos = normalizePhotoList(parseJsonStringArray(row.photos_json));
+  const rawPhotoEntries =
+    options?.externalizeImages && typeof row.photos_meta_json === 'string'
+      ? parseJsonStringArray(row.photos_meta_json).slice(0, SERVER_LIMITS.MAX_PHOTOS)
+      : normalizePhotoList(parseJsonStringArray(row.photos_json));
   const photos = options?.externalizeImages
-    ? rawPhotos.map((src, idx) => externalizeImageUrl('review', id, src, idx))
-    : rawPhotos;
+    ? rawPhotoEntries
+        .map((src, idx) =>
+          src.startsWith('b:')
+            ? externalizeFromImageMeta('review', id, src, idx)
+            : externalizeFromImageMeta('review', id, normalizeImageDataUrl(src), idx)
+        )
+        .filter(Boolean)
+    : rawPhotoEntries;
   const priceRating = normalizeOptionalRating(
     typeof row.price_rating === 'number' ? Number(row.price_rating) : undefined
   );
-  const rawReceiptImage = String(row.receipt_image || '');
-  const receiptImage =
-    options?.externalizeImages && rawReceiptImage
-      ? externalizeImageUrl('receipt', id, rawReceiptImage)
-      : rawReceiptImage;
+  const rawReceiptImage =
+    options?.externalizeImages && typeof row.receipt_image_meta === 'string'
+      ? String(row.receipt_image_meta)
+      : String(row.receipt_image || '');
+  const receiptImage = options?.externalizeImages
+    ? rawReceiptImage.startsWith('b:')
+      ? externalizeFromImageMeta('receipt', id, rawReceiptImage)
+      : externalizeFromImageMeta('receipt', id, normalizeImageDataUrl(rawReceiptImage))
+    : rawReceiptImage;
   const receiptNote = String(row.receipt_note || '');
   const socialUrls = normalizeReviewSocialUrlsFromDb(row.social_urls_json, row.social_url);
   const socialUrl = socialUrls[0] || '';
@@ -668,6 +697,8 @@ async function recomputePlaceAggregates(
   );
   const hasInstagram = computePlaceHasInstagram(placePromoLinks, reviews) ? 1 : 0;
 
+  const coverImageHash = computeStoredImageMeta(coverImage);
+
   await client.execute({
     sql: `UPDATE places
           SET avg_rating = ?,
@@ -682,6 +713,7 @@ async function recomputePlaceAggregates(
               like_count = ?,
               latest_comment = ?,
               cover_image = ?,
+              cover_image_hash = ?,
               cover_image_owner_id = ?,
               visit_status = ?,
               updated_at = ?
@@ -699,6 +731,7 @@ async function recomputePlaceAggregates(
       likeCount,
       latestComment,
       coverImage,
+      coverImageHash,
       coverImageOwnerId,
       nextVisitStatus,
       nextUpdatedAt,
@@ -827,15 +860,15 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
                       user_id, place_id, owner_id, author_name, name, category,
                       cuisine_type, cuisine_types_json, location_area, lat, lng,
                       maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                      extra_info, cover_image, cover_image_owner_id, latest_comment,
-                      created_at, updated_at
+                      extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
+                      has_instagram, created_at, updated_at
                     )
                     SELECT
                       ?, place_id, ?, author_name, name, category,
                       cuisine_type, cuisine_types_json, location_area, lat, lng,
                       maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                      extra_info, cover_image, cover_image_owner_id, latest_comment,
-                      created_at, updated_at
+                      extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
+                      has_instagram, created_at, updated_at
                     FROM user_wishlist
                     WHERE user_id IN (${placeholders})`,
               args: [OZAN_PRIMARY_UID, OZAN_PRIMARY_UID, ...legacyArgs],
@@ -936,12 +969,28 @@ export interface UserBootstrapState {
   isAdmin: boolean;
 }
 
+const PUBLIC_PLACE_LIGHT_COLUMNS = `
+  p.id, p.owner_id, p.author_name, p.name, p.category, p.visit_status,
+  p.cuisine_type, p.cuisine_types_json, p.location_area, p.lat, p.lng,
+  p.maps_url, p.maps_url_owner_id, p.promo_url, p.promo_url_owner_id,
+  p.promo_links_json, p.extra_info, p.cover_image_owner_id,
+  p.latest_comment, p.avg_rating, p.review_count, p.rating_sum,
+  p.avg_price_rating, p.price_rating_count, p.price_rating_sum,
+  p.visitor_count, p.has_receipt, p.has_instagram, p.like_count,
+  p.created_at, p.updated_at,
+  CASE
+    WHEN p.cover_image = '' THEN ''
+    WHEN p.cover_image_hash != '' THEN p.cover_image_hash
+    ELSE p.cover_image
+  END AS cover_image_meta
+`;
+
 export async function getPublicPlacesData(): Promise<PlaceDto[]> {
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
 
   const res = await client.execute({
-    sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
+    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}, COALESCE(fc.cnt, 0) AS favorite_count
           FROM places p
           LEFT JOIN (
             SELECT place_id, COUNT(*) AS cnt
@@ -964,7 +1013,21 @@ export async function getUserBootstrapState(
 
   const [wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
     client.execute({
-      sql: `SELECT w.*, sp.cover_image AS shared_cover_image
+      sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
+                   w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+                   w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
+                   w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                   w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
+                   CASE
+                     WHEN w.cover_image = '' THEN ''
+                     WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
+                     ELSE w.cover_image
+                   END AS cover_image_meta,
+                   CASE
+                     WHEN sp.cover_image IS NULL OR sp.cover_image = '' THEN ''
+                     WHEN sp.cover_image_hash != '' THEN sp.cover_image_hash
+                     ELSE sp.cover_image
+                   END AS shared_cover_image_meta
             FROM user_wishlist w
             LEFT JOIN places sp ON sp.id = w.place_id
             WHERE w.user_id = ?
@@ -987,7 +1050,7 @@ export async function getUserBootstrapState(
 
   const sharedPlaceCoverMap = new Map<string, string>();
   for (const row of wishlistRes.rows) {
-    const rawSharedCover = String(row.shared_cover_image || '');
+    const rawSharedCover = String(row.shared_cover_image_meta || '');
     if (rawSharedCover) sharedPlaceCoverMap.set(String(row.place_id), rawSharedCover);
   }
 
@@ -1010,7 +1073,7 @@ export async function getBootstrapData(
   await ensureLegacyOwnerUidsConsolidated(client);
 
   const placesQuery = client.execute({
-    sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
+    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}, COALESCE(fc.cnt, 0) AS favorite_count
           FROM places p
           LEFT JOIN (
             SELECT place_id, COUNT(*) AS cnt
@@ -1036,7 +1099,20 @@ export async function getBootstrapData(
   const [placesRes, wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
     placesQuery,
     client.execute({
-      sql: `SELECT * FROM user_wishlist WHERE user_id = ? ORDER BY created_at DESC, updated_at DESC`,
+      sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
+                   w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+                   w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
+                   w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                   w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
+                   CASE
+                     WHEN w.cover_image = '' THEN ''
+                     WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
+                     ELSE w.cover_image
+                   END AS cover_image_meta
+            FROM user_wishlist w
+            LEFT JOIN places sp ON sp.id = w.place_id
+            WHERE w.user_id = ?
+            ORDER BY w.created_at DESC, w.updated_at DESC`,
       args: [userId],
     }),
     client.execute({
@@ -1055,7 +1131,7 @@ export async function getBootstrapData(
 
   const sharedPlaceCoverMap = new Map<string, string>();
   for (const row of placesRes.rows) {
-    const rawCover = String(row.cover_image || '');
+    const rawCover = String(row.cover_image_meta ?? row.cover_image ?? '');
     if (rawCover) sharedPlaceCoverMap.set(String(row.id), rawCover);
   }
 
@@ -1075,7 +1151,21 @@ export async function getPlaceReviews(placeIdRaw: string): Promise<ReviewDto[]> 
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
   const client = await ensureTursoSchema();
   const res = await client.execute({
-    sql: `SELECT * FROM reviews WHERE place_id = ? ORDER BY created_at DESC`,
+    sql: `SELECT id, place_id, owner_id, author_name, rating, price_rating, comment,
+                 receipt_note, social_url, social_urls_json, like_count, created_at, updated_at,
+                 CASE
+                   WHEN photos_json = '[]' OR photos_json = '' THEN '[]'
+                   WHEN photos_hashes_json != '' THEN photos_hashes_json
+                   ELSE photos_json
+                 END AS photos_meta_json,
+                 CASE
+                   WHEN receipt_image = '' THEN ''
+                   WHEN receipt_image_hash != '' THEN receipt_image_hash
+                   ELSE receipt_image
+                 END AS receipt_image_meta
+          FROM reviews
+          WHERE place_id = ?
+          ORDER BY created_at DESC`,
     args: [placeId],
   });
   return res.rows.map((row) => rowToReview(row, { externalizeImages: true }));
@@ -1146,6 +1236,7 @@ export async function createPlace(
       : '';
   const cleanPhotos = normalizePhotoList(input.photos);
   const coverImage = cleanPhotos[0] || '';
+  const coverImageHash = computeStoredImageMeta(coverImage);
   const coverImageOwnerId = coverImage ? userId : '';
   const cleanCommentRaw =
     typeof input.initialComment === 'string'
@@ -1161,11 +1252,11 @@ export async function createPlace(
                   id, owner_id, author_name, name, category, visit_status,
                   cuisine_type, cuisine_types_json, location_area, lat, lng,
                   maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                  extra_info, cover_image, cover_image_owner_id, latest_comment,
+                  extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                   avg_rating, review_count, rating_sum, avg_price_rating,
                   price_rating_count, price_rating_sum, visitor_count,
                   has_receipt, has_instagram, like_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'wishlist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, 'wishlist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
           args: [
             placeId,
             userId,
@@ -1184,6 +1275,7 @@ export async function createPlace(
             promoLinksJson,
             cleanExtraInfo,
             coverImage,
+            coverImageHash,
             coverImageOwnerId,
             cleanCommentRaw,
             hasInstagram,
@@ -1196,9 +1288,9 @@ export async function createPlace(
                   user_id, place_id, owner_id, author_name, name, category,
                   cuisine_type, cuisine_types_json, location_area, lat, lng,
                   maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                  extra_info, cover_image, cover_image_owner_id, latest_comment,
+                  extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                   has_instagram, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             userId,
             placeId,
@@ -1218,6 +1310,7 @@ export async function createPlace(
             promoLinksJson,
             cleanExtraInfo,
             coverImage,
+            coverImageHash,
             coverImageOwnerId,
             cleanCommentRaw,
             hasInstagram,
@@ -1298,17 +1391,19 @@ export async function createPlace(
       : 0;
   const wantFavorite = input.isFavorite === true;
 
+  const photosHashesJson = computeStoredPhotoListMeta(cleanPhotos);
+  const receiptImageHash = computeStoredImageMeta(cleanReceiptImage);
   const statements = [
     {
       sql: `INSERT INTO places (
               id, owner_id, author_name, name, category, visit_status,
               cuisine_type, cuisine_types_json, location_area, lat, lng,
               maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-              extra_info, cover_image, cover_image_owner_id, latest_comment,
+              extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
               avg_rating, review_count, rating_sum, avg_price_rating,
               price_rating_count, price_rating_sum, visitor_count,
               has_receipt, has_instagram, like_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
       args: [
         placeId,
         userId,
@@ -1327,6 +1422,7 @@ export async function createPlace(
         promoLinksJson,
         cleanExtraInfo,
         coverImage,
+        coverImageHash,
         coverImageOwnerId,
         finalComment,
         rating,
@@ -1343,9 +1439,9 @@ export async function createPlace(
     {
       sql: `INSERT INTO reviews (
               id, place_id, owner_id, author_name, rating, price_rating,
-              comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+              comment, photos_json, photos_hashes_json, receipt_image, receipt_image_hash, receipt_note, social_url, social_urls_json, like_count,
               created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       args: [
         reviewId,
         placeId,
@@ -1355,7 +1451,9 @@ export async function createPlace(
         priceRating ?? null,
         finalComment,
         JSON.stringify(cleanPhotos),
+        photosHashesJson,
         cleanReceiptImage,
+        receiptImageHash,
         cleanReceiptNote,
         cleanInitialSocialUrl,
         JSON.stringify(cleanInitialSocialUrls),
@@ -1539,6 +1637,7 @@ async function mergePlacesAsAdmin(
     if (r.owner_id) reviewedUserIdsAfterMerge.add(String(r.owner_id));
   }
 
+  const nextCoverHash = computeStoredImageMeta(nextCover);
   const statements = [
     {
       sql: `UPDATE reviews SET place_id = ? WHERE place_id = ?`,
@@ -1581,6 +1680,7 @@ async function mergePlacesAsAdmin(
                 promo_links_json = ?,
                 extra_info = ?,
                 cover_image = ?,
+                cover_image_hash = ?,
                 cover_image_owner_id = ?,
                 updated_at = ?
             WHERE id = ?`,
@@ -1597,6 +1697,7 @@ async function mergePlacesAsAdmin(
         nextPromoLinksJson,
         nextExtraInfo,
         nextCover,
+        nextCoverHash,
         nextCoverOwnerId,
         now,
         targetPlaceId,
@@ -1616,6 +1717,7 @@ async function mergePlacesAsAdmin(
                 promo_links_json = ?,
                 extra_info = ?,
                 cover_image = ?,
+                cover_image_hash = ?,
                 cover_image_owner_id = ?,
                 updated_at = ?
             WHERE place_id = ?`,
@@ -1632,6 +1734,7 @@ async function mergePlacesAsAdmin(
         nextPromoLinksJson,
         nextExtraInfo,
         nextCover,
+        nextCoverHash,
         nextCoverOwnerId,
         now,
         targetPlaceId,
@@ -1768,27 +1871,28 @@ export async function updatePlace(
         ? existingCoverOwnerId || placeOwnerId || userId
         : userId
       : '';
+    const nextCoverHash = computeStoredImageMeta(cleanCoverImage);
     const statements = [];
     if (placeRow) {
       statements.push({
-        sql: `UPDATE places SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE id = ?`,
-        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+        sql: `UPDATE places SET cover_image = ?, cover_image_hash = ?, cover_image_owner_id = ?, updated_at = ? WHERE id = ?`,
+        args: [cleanCoverImage, nextCoverHash, nextCoverOwnerId, now, placeId],
       });
     }
     if (!hasExistingPhoto) {
       statements.push({
-        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ? AND cover_image = ''`,
-        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_hash = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ? AND cover_image = ''`,
+        args: [cleanCoverImage, nextCoverHash, nextCoverOwnerId, now, placeId],
       });
     } else if (isAdmin && placeRow) {
       statements.push({
-        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ?`,
-        args: [cleanCoverImage, nextCoverOwnerId, now, placeId],
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_hash = ?, cover_image_owner_id = ?, updated_at = ? WHERE place_id = ?`,
+        args: [cleanCoverImage, nextCoverHash, nextCoverOwnerId, now, placeId],
       });
     } else if (wishRow) {
       statements.push({
-        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_owner_id = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
-        args: [cleanCoverImage, nextCoverOwnerId, now, userId, placeId],
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_hash = ?, cover_image_owner_id = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
+        args: [cleanCoverImage, nextCoverHash, nextCoverOwnerId, now, userId, placeId],
       });
     }
     if (statements.length > 0) await client.batch(statements, 'write');
@@ -2721,14 +2825,17 @@ export async function addReviewToPlace(
 
   await assertNoDuplicatePlaceLinks(client, placeId, socialUrls, comment);
 
+  const photosHashesJson = computeStoredPhotoListMeta(photos);
+  const receiptImageHash = computeStoredImageMeta(receiptImage);
+
   await client.batch(
     [
       {
         sql: `INSERT INTO reviews (
                 id, place_id, owner_id, author_name, rating, price_rating,
-                comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+                comment, photos_json, photos_hashes_json, receipt_image, receipt_image_hash, receipt_note, social_url, social_urls_json, like_count,
                 created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         args: [
           reviewId,
           placeId,
@@ -2738,7 +2845,9 @@ export async function addReviewToPlace(
           priceRating ?? null,
           comment,
           JSON.stringify(photos),
+          photosHashesJson,
           receiptImage,
+          receiptImageHash,
           receiptNote,
           socialUrl,
           JSON.stringify(socialUrls),
@@ -2854,6 +2963,9 @@ export async function updateReviewInPlace(
     existingPhotos.includes(currentCover) &&
     !photos.includes(currentCover);
 
+  const photosHashesJson = computeStoredPhotoListMeta(photos);
+  const receiptImageHash = computeStoredImageMeta(receiptImage);
+
   const updateStmts = [
     {
       sql: `UPDATE reviews
@@ -2861,7 +2973,9 @@ export async function updateReviewInPlace(
                 price_rating = ?,
                 comment = ?,
                 photos_json = ?,
+                photos_hashes_json = ?,
                 receipt_image = ?,
+                receipt_image_hash = ?,
                 receipt_note = ?,
                 social_url = ?,
                 social_urls_json = ?,
@@ -2872,7 +2986,9 @@ export async function updateReviewInPlace(
         priceRating ?? null,
         comment,
         JSON.stringify(photos),
+        photosHashesJson,
         receiptImage,
+        receiptImageHash,
         receiptNote,
         socialUrl,
         JSON.stringify(socialUrls),
@@ -2885,8 +3001,13 @@ export async function updateReviewInPlace(
   if (shouldRefreshCover) {
     const replacementPhoto = photos[0] || '';
     updateStmts.push({
-      sql: `UPDATE places SET cover_image = ?, cover_image_owner_id = ? WHERE id = ?`,
-      args: [replacementPhoto, replacementPhoto ? reviewOwnerId : '', placeId],
+      sql: `UPDATE places SET cover_image = ?, cover_image_hash = ?, cover_image_owner_id = ? WHERE id = ?`,
+      args: [
+        replacementPhoto,
+        computeStoredImageMeta(replacementPhoto),
+        replacementPhoto ? reviewOwnerId : '',
+        placeId,
+      ],
     });
   }
   await client.batch(updateStmts, 'write');
@@ -2978,7 +3099,7 @@ export async function deleteReviewFromPlace(
   ];
   if (shouldClearCover) {
     deleteStmts.push({
-      sql: `UPDATE places SET cover_image = '', cover_image_owner_id = '' WHERE id = ?`,
+      sql: `UPDATE places SET cover_image = '', cover_image_hash = '', cover_image_owner_id = '' WHERE id = ?`,
       args: [placeId],
     });
   }
@@ -3292,14 +3413,16 @@ export async function addOrMarkWishlist(
   const effectivePromoOwner = effectivePromoLinks[0]?.ownerId || '';
   const effectivePromoLinksJson = JSON.stringify(effectivePromoLinks);
 
+  const effectiveCoverHash = computeStoredImageMeta(effectiveCover);
+
   await client.execute({
     sql: `INSERT INTO user_wishlist (
             user_id, place_id, owner_id, author_name, name, category,
             cuisine_type, cuisine_types_json, location_area, lat, lng,
             maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-            extra_info, cover_image, cover_image_owner_id, latest_comment,
+            extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
           ON CONFLICT(user_id, place_id) DO UPDATE SET
             name = excluded.name,
             category = excluded.category,
@@ -3315,6 +3438,7 @@ export async function addOrMarkWishlist(
             promo_links_json = excluded.promo_links_json,
             extra_info = excluded.extra_info,
             cover_image = excluded.cover_image,
+            cover_image_hash = excluded.cover_image_hash,
             cover_image_owner_id = excluded.cover_image_owner_id,
             updated_at = excluded.updated_at`,
     args: [
@@ -3336,6 +3460,7 @@ export async function addOrMarkWishlist(
       effectivePromoLinksJson,
       cleanExtraInfo,
       effectiveCover,
+      effectiveCoverHash,
       effectiveCoverOwner,
       now,
       now,
@@ -3486,16 +3611,17 @@ export async function migrateChunkToTurso(
       const createdAt = normalizeTimestamp(raw.createdAt, now);
       const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
 
+      const cleanCoverHash = computeStoredImageMeta(cleanCover);
       placeStmts.push({
         sql: `INSERT INTO places (
                 id, owner_id, author_name, name, category, visit_status,
                 cuisine_type, cuisine_types_json, location_area, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                extra_info, cover_image, cover_image_owner_id, latest_comment,
+                extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 avg_rating, review_count, rating_sum, avg_price_rating,
                 price_rating_count, price_rating_sum, visitor_count,
                 has_receipt, like_count, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 category = excluded.category,
@@ -3511,6 +3637,7 @@ export async function migrateChunkToTurso(
                 promo_links_json = excluded.promo_links_json,
                 extra_info = excluded.extra_info,
                 cover_image = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image ELSE places.cover_image END,
+                cover_image_hash = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image_hash ELSE places.cover_image_hash END,
                 cover_image_owner_id = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image_owner_id ELSE places.cover_image_owner_id END
               WHERE places.updated_at <= excluded.updated_at`,
         args: [
@@ -3532,6 +3659,7 @@ export async function migrateChunkToTurso(
           promoLinksJson,
           cleanExtraInfo,
           cleanCover,
+          cleanCoverHash,
           cleanCoverOwnerId,
           cleanComment,
           avgRating,
@@ -3590,18 +3718,23 @@ export async function migrateChunkToTurso(
       const createdAt = normalizeTimestamp(raw.createdAt, now);
       const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
 
+      const photosHashesJson = computeStoredPhotoListMeta(photos);
+      const receiptImageHash = computeStoredImageMeta(receiptImage);
+
       revStmts.push({
         sql: `INSERT INTO reviews (
                 id, place_id, owner_id, author_name, rating, price_rating,
-                comment, photos_json, receipt_image, receipt_note, social_url, social_urls_json, like_count,
+                comment, photos_json, photos_hashes_json, receipt_image, receipt_image_hash, receipt_note, social_url, social_urls_json, like_count,
                 created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 rating = excluded.rating,
                 price_rating = excluded.price_rating,
                 comment = excluded.comment,
                 photos_json = excluded.photos_json,
+                photos_hashes_json = excluded.photos_hashes_json,
                 receipt_image = excluded.receipt_image,
+                receipt_image_hash = excluded.receipt_image_hash,
                 receipt_note = excluded.receipt_note,
                 social_url = COALESCE(NULLIF(excluded.social_url, ''), reviews.social_url),
                 social_urls_json = CASE WHEN excluded.social_urls_json != '[]' THEN excluded.social_urls_json ELSE reviews.social_urls_json END,
@@ -3616,7 +3749,9 @@ export async function migrateChunkToTurso(
           priceRating ?? null,
           comment,
           JSON.stringify(photos),
+          photosHashesJson,
           receiptImage,
+          receiptImageHash,
           receiptNote,
           socialUrl,
           JSON.stringify(socialUrls),
@@ -3691,14 +3826,16 @@ export async function migrateChunkToTurso(
       const createdAt = normalizeTimestamp(raw.createdAt, now);
       const updatedAt = normalizeTimestamp(raw.updatedAt, createdAt);
 
+      const cleanCoverHash = computeStoredImageMeta(cleanCover);
+
       wishStmts.push({
         sql: `INSERT INTO user_wishlist (
                 user_id, place_id, owner_id, author_name, name, category,
                 cuisine_type, cuisine_types_json, location_area, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                extra_info, cover_image, cover_image_owner_id, latest_comment,
+                extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(user_id, place_id) DO NOTHING`,
         args: [
           userId,
@@ -3719,6 +3856,7 @@ export async function migrateChunkToTurso(
           promoLinksJson,
           cleanExtraInfo,
           cleanCover,
+          cleanCoverHash,
           cleanCoverOwnerId,
           cleanComment,
           createdAt,

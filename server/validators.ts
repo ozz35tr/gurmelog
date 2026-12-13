@@ -38,6 +38,33 @@ export const BUILT_IN_CATEGORIES: Record<string, string> = {
 };
 
 const VALID_DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const BINARY_DATA_IMAGE_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+export function isBinaryDataImageUrl(value: string): boolean {
+  return BINARY_DATA_IMAGE_REGEX.test(value.trim());
+}
+
+export function extractBinaryDataImageMatch(value: string): RegExpMatchArray | null {
+  return value.trim().match(BINARY_DATA_IMAGE_REGEX);
+}
+
+export function shortImageVersionHash(value: string): string {
+  return crypto.createHash('sha1').update(value).digest('base64url').slice(0, 12);
+}
+
+export function computeStoredImageMeta(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (isBinaryDataImageUrl(trimmed)) {
+    return `b:${shortImageVersionHash(trimmed)}`;
+  }
+  return trimmed;
+}
+
+export function computeStoredPhotoListMeta(photos: string[]): string {
+  const metaList = photos.map((p) => computeStoredImageMeta(p)).filter(Boolean);
+  return JSON.stringify(metaList);
+}
 
 export function generateServerId(): string {
   return crypto.randomUUID().replace(/-/g, '');

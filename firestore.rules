@@ -312,6 +312,15 @@ service cloud.firestore {
         isVerifiedSignedIn() &&
         isValidSharedPlace(incoming()) &&
         incoming().ownerId == request.auth.uid &&
+        incoming().reviewCount <= 1 &&
+        incoming().ratingSum <= 5 &&
+        (!('priceRatingCount' in incoming()) || incoming().priceRatingCount <= 1) &&
+        (!('priceRatingSum' in incoming()) || incoming().priceRatingSum <= 5) &&
+        (!('visitorCount' in incoming()) || incoming().visitorCount <= 1) &&
+        (!('hiddenByCount' in incoming()) || incoming().hiddenByCount == 0) &&
+        (!('likeCount' in incoming()) || incoming().likeCount == 0) &&
+        (!('favoriteCount' in incoming()) || incoming().favoriteCount == 0) &&
+        (!('heartCount' in incoming()) || incoming().heartCount == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -338,6 +347,11 @@ service cloud.firestore {
           ('heartCount' in existing() && incoming().heartCount == existing().heartCount)
         ) &&
         (
+          !('hiddenByCount' in incoming()) ||
+          ('hiddenByCount' in existing() && incoming().hiddenByCount == existing().hiddenByCount) ||
+          (!('hiddenByCount' in existing()) && incoming().hiddenByCount == 0)
+        ) &&
+        (
           (
             existing().ownerId == request.auth.uid &&
             incoming().updatedAt == request.time &&
@@ -356,7 +370,6 @@ service cloud.firestore {
               'latestComment',
               'coverImage',
               'visitStatus',
-              'amenities',
               'avgRating',
               'reviewCount',
               'ratingSum',
@@ -369,9 +382,6 @@ service cloud.firestore {
               'likeCount',
               'favoriteCount',
               'heartCount',
-              'serviceRatingsAvg',
-              'serviceRatingsCounts',
-              'serviceRatingsSums',
               'createdAt',
               'updatedAt'
             ])
@@ -380,20 +390,11 @@ service cloud.firestore {
             incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'category',
-              'promoUrl',
-              'extraInfo',
               'cuisineType',
               'cuisineTypes',
               'locationArea',
               'lat',
               'lng',
-              'amenities',
-              'serviceRatingsAvg',
-              'serviceRatingsCounts',
-              'serviceRatingsSums',
-              'hiddenByCount',
-              'favoriteCount',
-              'heartCount',
               'updatedAt'
             ])
           ) ||
@@ -408,30 +409,18 @@ service cloud.firestore {
               'priceRatingSum',
               'visitorCount',
               'hasReceipt',
-              'likeCount',
-              'favoriteCount',
-              'heartCount',
-              'amenities',
-              'serviceRatingsAvg',
-              'serviceRatingsCounts',
-              'serviceRatingsSums',
               'latestComment',
               'coverImage',
               'visitStatus',
               'updatedAt'
             ]) &&
+            incoming().ratingSum <= incoming().reviewCount * 5 &&
             (!('visitStatus' in incoming()) || incoming().visitStatus in ['visited', 'wishlist'])
           ) ||
           (
             incoming().updatedAt == existing().updatedAt &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'likeCount',
-              'favoriteCount',
-              'heartCount',
-              'amenities',
-              'serviceRatingsAvg',
-              'serviceRatingsCounts',
-              'serviceRatingsSums'
+              'likeCount'
             ]) &&
             incoming().likeCount is number &&
             (
@@ -502,8 +491,6 @@ service cloud.firestore {
                 'photos',
                 'receiptImage',
                 'receiptNote',
-                'amenities',
-                'serviceRatings',
                 'updatedAt'
               ]) &&
               getAfter(/databases/$(database)/documents/places/$(placeId)).data.visibility == 'shared'
@@ -513,9 +500,7 @@ service cloud.firestore {
               existing().visibility == 'shared' &&
               incoming().updatedAt == existing().updatedAt &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'likeCount',
-                'amenities',
-                'serviceRatings'
+                'likeCount'
               ]) &&
               incoming().likeCount is number &&
               (
@@ -619,10 +604,6 @@ service cloud.firestore {
           'lng',
           'latestComment',
           'coverImage',
-          'amenities',
-          'serviceRatingsAvg',
-          'serviceRatingsCounts',
-          'serviceRatingsSums',
           'updatedAt'
         ]);
 
