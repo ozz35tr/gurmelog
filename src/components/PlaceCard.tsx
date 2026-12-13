@@ -193,7 +193,11 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   if (compact) {
     return (
       <article
-        className={`group rounded-2xl border p-2.5 sm:p-3 flex items-center gap-3 transition-colors duration-150 shadow-2xs ${cardSurfaceClass}`}
+        onClick={(e) => {
+          if ((e.target as Element).closest('a, button')) return;
+          onOpenDetail(place);
+        }}
+        className={`group rounded-2xl border p-2.5 sm:p-3 flex items-center gap-3 transition-colors duration-150 shadow-2xs cursor-pointer ${cardSurfaceClass}`}
       >
         <button
           type="button"
@@ -347,7 +351,11 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
   return (
     <article
-      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-150 shadow-2xs ${cardSurfaceClass}`}
+      onClick={(e) => {
+        if ((e.target as Element).closest('a, button')) return;
+        onOpenDetail(place);
+      }}
+      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-150 shadow-2xs cursor-pointer ${cardSurfaceClass}`}
     >
       {/* Corner Status Badges */}
       {!isWishlist && (Boolean(actor) || visualTone === 'visited') && (

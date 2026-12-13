@@ -143,11 +143,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const reviewFormContainerRef = useRef<HTMLDivElement | null>(null);
   const reviewCommentRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const { backdropRef, sheetRef, headerRef, contentScrollRef } = useSheetPullToDismiss({
-    onClose,
-    mouseBreakpointPx: 1024,
-    restrictTouchToBreakpoint: true,
-  });
+  const backdropPointerDownRef = useRef(false);
   const [confirmRevertWishlist, setConfirmRevertWishlist] = useState(false);
   const [revertingToWishlist, setRevertingToWishlist] = useState(false);
 
@@ -237,6 +233,25 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [pendingDeleteReview, setPendingDeleteReview] = useState<ReviewItem | null>(null);
   const [deletingReview, setDeletingReview] = useState(false);
   const [deleteReviewError, setDeleteReviewError] = useState<string | null>(null);
+
+  const {
+    backdropRef,
+    sheetRef,
+    headerRef,
+    contentScrollRef,
+    heightDvh,
+    setHeightDvh,
+    isFullHeight,
+    isDesktopDrawer,
+    shouldIgnoreBackdropClick,
+  } = useSheetPullToDismiss({
+    onClose,
+    disabled: Boolean(lightboxImage || confirmDeletePlaceOpen || pendingDeleteReview),
+    mouseBreakpointPx: 1024,
+    restrictTouchToBreakpoint: true,
+    resizable: true,
+    initialHeightDvh: 100,
+  });
 
   const isLocalPlace = isLocalDeviceRecord(place.ownerId);
   const isAdmin = Boolean(actor?.isAdmin);
@@ -1497,6 +1512,19 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     <>
       <div
         ref={backdropRef}
+        onPointerDown={(e) => {
+          backdropPointerDownRef.current = e.target === backdropRef.current;
+        }}
+        onClick={(e) => {
+          if (
+            backdropPointerDownRef.current &&
+            e.target === backdropRef.current &&
+            !shouldIgnoreBackdropClick()
+          ) {
+            onClose();
+          }
+          backdropPointerDownRef.current = false;
+        }}
         className="fixed inset-0 z-50 flex items-end lg:items-stretch lg:justify-end bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm"
         role="dialog"
         aria-modal="true"
@@ -1504,17 +1532,42 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       >
         <div
           ref={sheetRef}
-          className="w-full lg:max-w-lg max-h-[92dvh] lg:max-h-full bg-[var(--app-surface)] rounded-t-3xl lg:rounded-none lg:border-l border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform"
+          style={!isDesktopDrawer ? { height: `${heightDvh}dvh` } : undefined}
+          className={`w-full lg:max-w-lg lg:h-full lg:max-h-full bg-[var(--app-surface)] ${
+            isFullHeight ? 'rounded-t-none' : 'rounded-t-3xl'
+          } lg:rounded-none lg:border-l border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-[transform,height]`}
         >
           <div
             ref={headerRef}
-            className="shrink-0 touch-none lg:touch-auto select-none lg:select-auto cursor-grab active:cursor-grabbing lg:cursor-auto"
+            className={`shrink-0 touch-none lg:touch-auto select-none lg:select-auto cursor-ns-resize lg:cursor-auto ${
+              !isDesktopDrawer && isFullHeight ? 'pt-[env(safe-area-inset-top)]' : ''
+            }`}
           >
             <div
-              aria-label="Kapatmak için aşağı çekin"
-              className="lg:hidden pt-3 pb-2.5 flex justify-center"
+              data-resize-handle="true"
+              role="button"
+              tabIndex={0}
+              aria-label={
+                isFullHeight
+                  ? 'Boyutlandırmak için aşağı sürükleyin veya dokunun'
+                  : 'Tam ekran yapmak için yukarı sürükleyin veya dokunun'
+              }
+              title="Aşağı veya yukarı çekerek boyutlandırın"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setHeightDvh(isFullHeight ? 60 : 100);
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHeightDvh((prev) => Math.max(36, prev - 15));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHeightDvh((prev) => Math.min(100, prev + 15));
+                }
+              }}
+              className="lg:hidden pt-3 pb-2.5 flex justify-center items-center cursor-ns-resize touch-none select-none group/handle focus-visible:outline-none"
             >
-              <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
+              <div className="w-12 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600 group-hover/handle:bg-slate-400 dark:group-hover/handle:bg-zinc-500 group-active/handle:bg-emerald-600 dark:group-active/handle:bg-emerald-400 transition-colors" />
             </div>
 
             <div className="px-5 py-3 border-b border-[var(--app-border)] flex items-center justify-between gap-3">
@@ -1630,7 +1683,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               scrollContainerRef.current = node;
               contentScrollRef(node);
             }}
-            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5"
           >
             {!showReviewForm && error && (
               <p
