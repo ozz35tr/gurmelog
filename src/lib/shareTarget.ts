@@ -229,3 +229,85 @@ export function extractLinkPrefillFromClipboardText(rawText: string): SharedPlac
   }
   return parsed;
 }
+
+export interface UnifiedPlaceInputClassification {
+  kind: 'empty' | 'maps' | 'social' | 'both' | 'name' | 'invalid_url';
+  mapsInput?: string;
+  promoInput?: string;
+  promoPlatform?: string | null;
+  nameHint?: string;
+  noteHint?: string;
+}
+
+const BARE_WEB_URL_REGEX =
+  /^[a-z0-9.-]+\.(?:com|net|org|tr|io|co|cafe|bar|restaurant|istanbul|info|biz|me|shop|store)(?:\.[a-z]{2,3})?(?:\/[^\s]*)?$/i;
+
+export function classifyUnifiedPlaceInput(rawText: string): UnifiedPlaceInputClassification {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { kind: 'empty' };
+  }
+
+  const parsed = parseSharedPlacePayload({
+    text: trimmed,
+    source: 'clipboard',
+  });
+
+  let mapsInput = parsed?.mapsInput || '';
+  let promoInput = parsed?.promoInput || '';
+  const nameHint = parsed?.nameHint || '';
+  const noteHint = parsed?.noteHint || '';
+
+  if (!mapsInput) {
+    const directMaps = extractSharedMapsInput(trimmed);
+    if (directMaps.url) {
+      mapsInput = directMaps.url;
+    }
+  }
+
+  if (!promoInput && !mapsInput && !/\s/.test(trimmed) && BARE_WEB_URL_REGEX.test(trimmed)) {
+    const barePromo = extractPromoLinkInput(trimmed);
+    if (barePromo.url && !isMapsUrl(barePromo.url)) {
+      promoInput = barePromo.url;
+    }
+  }
+
+  if (mapsInput && promoInput) {
+    return {
+      kind: 'both',
+      mapsInput,
+      promoInput,
+      promoPlatform: extractPromoLinkInput(promoInput).platform,
+      ...(nameHint ? { nameHint } : {}),
+      ...(noteHint ? { noteHint } : {}),
+    };
+  }
+
+  if (mapsInput) {
+    return {
+      kind: 'maps',
+      mapsInput,
+      ...(nameHint ? { nameHint } : {}),
+      ...(noteHint ? { noteHint } : {}),
+    };
+  }
+
+  if (promoInput) {
+    return {
+      kind: 'social',
+      promoInput,
+      promoPlatform: extractPromoLinkInput(promoInput).platform,
+      ...(nameHint ? { nameHint } : {}),
+      ...(noteHint ? { noteHint } : {}),
+    };
+  }
+
+  if (/^(?:https?:\/\/|www\.)/i.test(trimmed)) {
+    return { kind: 'invalid_url' };
+  }
+
+  return {
+    kind: 'name',
+    nameHint: trimmed,
+  };
+}

@@ -60,6 +60,7 @@ import { PromoPlatformIcon } from './components/PromoPlatformIcon';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { auth, formatFriendlyFirestoreError, googleProvider } from './lib/firebase';
+import { prewarmAuthPopupResolver, runWithThemedAuthPopup } from './lib/authPopupLoader';
 import { isInAppBrowser } from './lib/googleIdentity';
 import { applyTheme, getStoredTheme, type AppTheme } from './lib/theme';
 import {
@@ -746,6 +747,7 @@ export default function App() {
     setAuthError(null);
     setAuthModalMode(mode);
     setAuthModalOpen(true);
+    prewarmAuthPopupResolver(auth, browserPopupRedirectResolver);
   };
 
   const handleTogglePlaceWishlist = async (sourcePlace: PlaceItem) => {
@@ -986,7 +988,9 @@ export default function App() {
     setAuthError(null);
     let transitioningToRedirect = false;
     try {
-      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+      await runWithThemedAuthPopup(theme, () =>
+        signInWithPopup(auth, googleProvider, browserPopupRedirectResolver)
+      );
       setAuthModalOpen(false);
       return true;
     } catch (err) {

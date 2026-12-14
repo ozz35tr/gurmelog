@@ -244,6 +244,9 @@ export async function reverseGeocodeArea(lat: number, lng: number): Promise<stri
   return '';
 }
 
+const BARE_MAPS_URL_REGEX =
+  /(?:www\.)?(?:maps\.app\.goo\.gl|search\.app\.goo\.gl|goo\.gl\/maps|app\.goo\.gl|g\.page|share\.google|maps\.google\.[a-z.]{2,6}|(?:www\.)?google\.[a-z.]{2,6}\/maps)\/[^\s<>"']*/i;
+
 /**
  * Extracts a Google Maps URL and any shared title text from clipboard/share input.
  */
@@ -252,13 +255,18 @@ export function extractSharedMapsInput(rawText: string): {
   sharedLabel: string;
 } {
   const trimmed = rawText.trim();
-  const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
-  if (!urlMatch) {
+  const explicitMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+  const bareMatch = !explicitMatch ? trimmed.match(BARE_MAPS_URL_REGEX) : null;
+  const rawMatched = explicitMatch?.[0] || bareMatch?.[0] || '';
+  if (!rawMatched) {
     return { url: null, sharedLabel: trimmed };
   }
 
-  const candidateUrl = urlMatch[0].replace(/[),.;]+$/, '');
-  const remainingText = trimmed.replace(urlMatch[0], '').trim();
+  const cleanedToken = rawMatched.replace(/[),.;]+$/, '');
+  const candidateUrl = /^https?:\/\//i.test(cleanedToken)
+    ? cleanedToken
+    : `https://${cleanedToken}`;
+  const remainingText = trimmed.replace(rawMatched, '').trim();
 
   try {
     const parsed = new URL(candidateUrl);
@@ -589,7 +597,7 @@ export function extractAllUrlsFromText(rawText: string | null | undefined): stri
   const text = (rawText || '').trim();
   if (!text) return [];
   const matches = text.match(
-    /(?:https?:\/\/[^\s<>"']+|(?:www\.)?(?:instagram\.com|instagr\.am|tiktok\.com|youtube\.com|youtu\.be|facebook\.com|fb\.watch|x\.com|twitter\.com|linkedin\.com|lnkd\.in)\/[^\s<>"']+|www\.[^\s<>"']+)/gi
+    /(?:https?:\/\/[^\s<>"']+|(?:www\.)?(?:maps\.app\.goo\.gl|search\.app\.goo\.gl|goo\.gl\/maps|app\.goo\.gl|g\.page|share\.google|maps\.google\.[a-z.]{2,6}|(?:www\.)?google\.[a-z.]{2,6}\/maps)\/[^\s<>"']+|(?:www\.)?(?:instagram\.com|instagr\.am|tiktok\.com|youtube\.com|youtu\.be|facebook\.com|fb\.watch|x\.com|twitter\.com|linkedin\.com|lnkd\.in)\/[^\s<>"']+|www\.[^\s<>"']+)/gi
   );
   if (!matches) return [];
   const out: string[] = [];
