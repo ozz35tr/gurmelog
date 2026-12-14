@@ -96,7 +96,7 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({ theme, onChange })
         aria-expanded={open}
         aria-label={`Görünüm teması: ${currentMeta.label}`}
         title={`Tema: ${currentMeta.label} (Değiştir)`}
-        className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="h-[38px] sm:h-[40px] inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
         <ThemeIcon theme={theme} className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
         <span className="hidden sm:inline">{currentMeta.label}</span>
