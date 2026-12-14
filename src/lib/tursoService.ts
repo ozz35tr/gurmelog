@@ -139,6 +139,12 @@ export interface TogglePlaceFavoriteResult {
   favoriteIds: string[];
 }
 
+export interface AdminClearPlaceFavoritesResult {
+  clearedCount: number;
+  favoriteCount: number;
+  favoriteIds: string[];
+}
+
 export interface ToggleReviewLikeResult {
   liked: boolean;
   likeCount: number;
@@ -1566,6 +1572,34 @@ export async function togglePlaceFavorite(
     }
     throw err;
   }
+}
+
+export async function clearPlaceFavoritesAsAdmin(
+  placeId: string
+): Promise<AdminClearPlaceFavoritesResult> {
+  const res = await apiRequest<AdminClearPlaceFavoritesResult>(
+    `/api/favorites?placeId=${encodeURIComponent(placeId)}`,
+    {
+      method: 'DELETE',
+      requireAuth: true,
+    }
+  );
+  markRecentServerMutation();
+
+  if (bootstrapState.data) {
+    await persistBootstrapToCache(bootstrapState.uid, {
+      ...bootstrapState.data,
+      places: bootstrapState.data.places.map((p) =>
+        p.id === placeId ? { ...p, favoriteCount: 0 } : p
+      ),
+      myFavoritePlaceIds: Array.isArray(res.favoriteIds)
+        ? res.favoriteIds
+        : bootstrapState.data.myFavoritePlaceIds.filter((id) => id !== placeId),
+    });
+    notifyAllBootstrapSubscribers();
+  }
+
+  return res;
 }
 
 export async function toggleReviewLike(

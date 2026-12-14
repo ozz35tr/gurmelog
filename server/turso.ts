@@ -381,6 +381,60 @@ export async function ensureTursoSchema(): Promise<Client> {
             'write'
           );
         }
+
+        // Remove any invalid empty-uid favorite rows if present
+        await client.execute({
+          sql: `DELETE FROM place_favorites WHERE TRIM(user_id) = ''`,
+          args: [],
+        });
+
+        // One-time sentinel-guarded cleanup for stray favorite(s) on "Nafi usta"
+        const nafiSentinelRes = await client.execute({
+          sql: `SELECT 1 AS ok FROM admin_audit_logs WHERE action = 'one_time_clear_nafi_usta_favorites' LIMIT 1`,
+          args: [],
+        });
+        if (nafiSentinelRes.rows.length === 0) {
+          const allPlaceNamesRes = await client.execute({
+            sql: `SELECT id, name FROM places`,
+            args: [],
+          });
+          const matchedPlaces = allPlaceNamesRes.rows.filter((r) =>
+            String(r.name || '')
+              .toLocaleLowerCase('tr')
+              .replace(/\s+/g, ' ')
+              .replace(/ı/g, 'i')
+              .trim()
+              .includes('nafi usta')
+          );
+          let clearedRows = 0;
+          for (const p of matchedPlaces) {
+            const pid = String(p.id || '');
+            if (!pid) continue;
+            const delRes = await client.execute({
+              sql: `DELETE FROM place_favorites WHERE place_id = ?`,
+              args: [pid],
+            });
+            clearedRows += Number(delRes.rowsAffected || 0);
+          }
+          await client.execute({
+            sql: `INSERT INTO admin_audit_logs (
+                    id, admin_uid, admin_name, action, target_type, target_id, details_json, created_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+              'system',
+              'Sistem',
+              'one_time_clear_nafi_usta_favorites',
+              'place',
+              String(matchedPlaces[0]?.id || 'nafi-usta'),
+              JSON.stringify({
+                matchedPlaceIds: matchedPlaces.map((p) => String(p.id || '')),
+                clearedRows,
+              }),
+              Date.now(),
+            ],
+          });
+        }
       } catch (err) {
         globalForTurso._tursoSchemaPromise = undefined;
         throw err;

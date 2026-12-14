@@ -3213,6 +3213,11 @@ export default function App() {
             }
             window.setTimeout(() => setNotice(null), 3200);
           }}
+          onFavoritesCleared={(targetPlace) => {
+            setFavoritePlaceIds((prev) => prev.filter((id) => id !== targetPlace.id));
+            setNotice(`${targetPlace.name} kaydındaki favori işareti kaldırıldı.`);
+            window.setTimeout(() => setNotice(null), 2800);
+          }}
           onRequestSignIn={() => openAuthModal('login')}
           onClose={handleCloseDetailPlace}
           onDeleted={handleCloseDetailPlace}

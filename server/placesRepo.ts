@@ -3235,6 +3235,69 @@ export async function togglePlaceFavorite(
   };
 }
 
+export async function clearPlaceFavoritesAsAdmin(
+  adminUid: string,
+  adminName: string,
+  placeIdRaw: string
+): Promise<{ clearedCount: number; favoriteCount: number; favoriteIds: string[] }> {
+  const client = await ensureTursoSchema();
+  await ensureLegacyOwnerUidsConsolidated(client);
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+
+  const [placeRes, existingFavUsersRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT id, name FROM places WHERE id = ?`,
+      args: [placeId],
+    }),
+    client.execute({
+      sql: `SELECT user_id FROM place_favorites WHERE place_id = ?`,
+      args: [placeId],
+    }),
+  ]);
+
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) {
+    throw new HttpError(404, 'Favorileri temizlenecek mekân bulunamadı.');
+  }
+
+  const clearedUserIds = existingFavUsersRes.rows
+    .map((r) => String(r.user_id || ''))
+    .filter(Boolean);
+
+  const [, userFavsRes] = await client.batch(
+    [
+      {
+        sql: `DELETE FROM place_favorites WHERE place_id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+        args: [adminUid],
+      },
+    ],
+    'write'
+  );
+
+  await recordAdminAuditLog(client, {
+    adminUid,
+    adminName,
+    action: 'admin_clear_place_favorites',
+    targetType: 'place',
+    targetId: placeId,
+    details: {
+      placeName: String(placeRow.name || ''),
+      clearedCount: clearedUserIds.length,
+      clearedUserIds: clearedUserIds.slice(0, 50),
+    },
+  });
+
+  return {
+    clearedCount: clearedUserIds.length,
+    favoriteCount: 0,
+    favoriteIds: userFavsRes.rows.map((r) => String(r.place_id)),
+  };
+}
+
 export async function toggleReviewLike(
   userId: string,
   placeIdRaw: string,

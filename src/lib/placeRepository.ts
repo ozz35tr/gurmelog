@@ -20,6 +20,7 @@ import {
   addExistingPlaceToWishlist,
   addReviewToPlace,
   clearFirestoreReadCaches,
+  clearPlaceFavoritesAsAdmin as clearTursoPlaceFavoritesAsAdmin,
   createPlaceWithInitialReview,
   deletePlace,
   deleteReviewFromPlace,
@@ -44,6 +45,7 @@ import {
   updatePlaceTagsAndLocation,
   updateReviewInPlace,
   type AddReviewInput,
+  type AdminClearPlaceFavoritesResult,
   type AdminUpdatePlaceInput,
   type CreatePlaceInput,
   type TogglePlaceFavoriteResult,
@@ -368,6 +370,16 @@ export async function adminMergePlaces(
     throw new Error('Bu işlem için yönetici yetkisi gerekiyor.');
   }
   return mergePlacesAsAdmin(sourcePlaceId, targetPlaceId);
+}
+
+export async function adminClearPlaceFavorites(
+  actor: CloudActor | null | undefined,
+  placeId: string
+): Promise<AdminClearPlaceFavoritesResult> {
+  if (!actor || !actor.isAdmin) {
+    throw new Error('Bu işlem için yönetici yetkisi gerekiyor.');
+  }
+  return clearTursoPlaceFavoritesAsAdmin(placeId);
 }
 
 export async function updateCoverImage(

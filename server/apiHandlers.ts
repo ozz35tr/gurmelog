@@ -14,6 +14,7 @@ import {
 import {
   addOrMarkWishlist,
   addReviewToPlace,
+  clearPlaceFavoritesAsAdmin,
   createPlace,
   deletePlace,
   deleteReviewFromPlace,
@@ -242,13 +243,40 @@ export async function handleReviews(req: UnifiedRequest, res: UnifiedResponse): 
 }
 
 export async function handleFavorites(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
+  if (req.method === 'DELETE') {
+    try {
+      const actor = await requireVerifiedActor(req);
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Bu işlem için yönetici yetkisi gerekiyor.');
+      }
+      const placeId = getQueryParam(req, 'placeId') || getQueryParam(req, 'id');
+      const result = await clearPlaceFavoritesAsAdmin(actor.uid, actor.authorName, placeId);
+      sendJson(res, 200, result);
+    } catch (err) {
+      handleApiError(res, err, 'Favori işaretleri kaldırılamadı.');
+    }
+    return;
+  }
+
   if (req.method !== 'POST') {
     methodNotAllowed(res);
     return;
   }
   try {
     const actor = await requireVerifiedActor(req);
-    const body = await readJsonBody<{ placeId?: unknown; desiredFavorite?: unknown }>(req);
+    const body = await readJsonBody<{ placeId?: unknown; desiredFavorite?: unknown; action?: unknown }>(req);
+    if (body.action === 'adminClearPlaceFavorites') {
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Bu işlem için yönetici yetkisi gerekiyor.');
+      }
+      const result = await clearPlaceFavoritesAsAdmin(
+        actor.uid,
+        actor.authorName,
+        typeof body.placeId === 'string' ? body.placeId : ''
+      );
+      sendJson(res, 200, result);
+      return;
+    }
     const desired =
       typeof body.desiredFavorite === 'boolean' ? body.desiredFavorite : undefined;
     const result = await togglePlaceFavorite(

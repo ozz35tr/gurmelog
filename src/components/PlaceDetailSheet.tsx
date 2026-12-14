@@ -13,6 +13,7 @@ import {
   GitMerge,
   Globe,
   Heart,
+  HeartOff,
   Link2,
   Loader2,
   MapPin,
@@ -50,6 +51,7 @@ import {
 import { sharePlaceDetails } from '../lib/sharePlace';
 import {
   addReview,
+  adminClearPlaceFavorites,
   adminMergePlaces,
   adminUpdatePlace,
   deleteReview,
@@ -99,6 +101,7 @@ interface PlaceDetailSheetProps {
   onToggleFavorite?: (place: PlaceItem) => Promise<void> | void;
   onRevertedToWishlist?: (place: PlaceItem) => void;
   onMerged?: (targetPlace: PlaceItem | null) => void;
+  onFavoritesCleared?: (place: PlaceItem, clearedCount: number) => void;
   onRequestSignIn?: () => void;
   onClose: () => void;
   onDeleted: () => void;
@@ -133,6 +136,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   onToggleFavorite,
   onRevertedToWishlist,
   onMerged,
+  onFavoritesCleared,
   onRequestSignIn,
   onClose,
   onDeleted,
@@ -227,6 +231,10 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [selectedMergeTargetId, setSelectedMergeTargetId] = useState('');
   const [mergingPlace, setMergingPlace] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
+
+  const [confirmClearFavoritesOpen, setConfirmClearFavoritesOpen] = useState(false);
+  const [clearingFavorites, setClearingFavorites] = useState(false);
+  const [clearFavoritesError, setClearFavoritesError] = useState<string | null>(null);
 
   // Delete confirmation states
   const [confirmDeletePlaceOpen, setConfirmDeletePlaceOpen] = useState(false);
@@ -1295,6 +1303,24 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       setMergeError(formatFriendlyFirestoreError(err, 'Mekânlar birleştirilemedi.'));
     } finally {
       setMergingPlace(false);
+    }
+  };
+
+  const handleConfirmClearFavorites = async () => {
+    if (!isAdmin || clearingFavorites) return;
+    setClearingFavorites(true);
+    setClearFavoritesError(null);
+    setError(null);
+    try {
+      const res = await adminClearPlaceFavorites(actor, place.id);
+      setConfirmClearFavoritesOpen(false);
+      onFavoritesCleared?.(place, res.clearedCount);
+    } catch (err) {
+      setClearFavoritesError(
+        formatFriendlyFirestoreError(err, 'Favori işaretleri kaldırılamadı.')
+      );
+    } finally {
+      setClearingFavorites(false);
     }
   };
 
@@ -3007,8 +3033,10 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         type="button"
                         onClick={() => {
                           setMergingPlaceOpen(false);
+                          setConfirmClearFavoritesOpen(false);
                           setMergeError(null);
                           setAdminPlaceError(null);
+                          setClearFavoritesError(null);
                           setEditingAdminPlace((prev) => !prev);
                         }}
                         className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
@@ -3025,8 +3053,10 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           type="button"
                           onClick={() => {
                             setEditingAdminPlace(false);
+                            setConfirmClearFavoritesOpen(false);
                             setAdminPlaceError(null);
                             setMergeError(null);
+                            setClearFavoritesError(null);
                             setMergingPlaceOpen((prev) => !prev);
                           }}
                           className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
@@ -3037,6 +3067,27 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         >
                           <GitMerge className="w-3.5 h-3.5 shrink-0" />
                           <span>{mergingPlaceOpen ? 'Kapat' : 'Çift Kaydı Birleştir'}</span>
+                        </button>
+                      )}
+                      {!isWishlist && (place.favoriteCount ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAdminPlace(false);
+                            setMergingPlaceOpen(false);
+                            setAdminPlaceError(null);
+                            setMergeError(null);
+                            setClearFavoritesError(null);
+                            setConfirmClearFavoritesOpen((prev) => !prev);
+                          }}
+                          className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                            confirmClearFavoritesOpen
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-[var(--app-surface)] border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-500/15'
+                          }`}
+                        >
+                          <HeartOff className="w-3.5 h-3.5 shrink-0" />
+                          <span>Favoriyi Kaldır ({place.favoriteCount})</span>
                         </button>
                       )}
                     </div>
@@ -3389,6 +3440,43 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {confirmClearFavoritesOpen && !isWishlist && (place.favoriteCount ?? 0) > 0 && (
+                    <div className="space-y-2.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-500/25">
+                      <p className="text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
+                        <span className="font-semibold">{place.name}</span> kaydında görünen{' '}
+                        <span className="font-semibold">{place.favoriteCount}</span> adet favori işareti
+                        tüm kullanıcılardan (varsa eski/sahipsiz kayıtlar dahil) kalıcı olarak kaldırılsın mı?
+                      </p>
+                      {clearFavoritesError && (
+                        <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium break-words">
+                          {clearFavoritesError}
+                        </p>
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={clearingFavorites}
+                          onClick={() => {
+                            setConfirmClearFavoritesOpen(false);
+                            setClearFavoritesError(null);
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300"
+                        >
+                          Vazgeç
+                        </button>
+                        <button
+                          type="button"
+                          disabled={clearingFavorites}
+                          onClick={() => void handleConfirmClearFavorites()}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                        >
+                          {clearingFavorites && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Favorileri Kaldır</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
               {canManagePlace && (
@@ -3436,13 +3524,31 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     </button>
                   )}
                   {!isWishlist && (place.favoriteCount ?? 0) > 0 && (
-                    <span
-                      title={`Toplam ${place.favoriteCount} kullanıcı bu mekânı favorilerine ekledi.`}
-                      className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/10 dark:bg-rose-500/20 border border-rose-200/80 dark:border-rose-400/35 text-rose-700 dark:text-rose-200 text-xs font-semibold tabular-nums"
-                    >
-                      <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" />
-                      <span>{place.favoriteCount} favori</span>
-                    </span>
+                    isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailTab('manage');
+                          setEditingAdminPlace(false);
+                          setMergingPlaceOpen(false);
+                          setClearFavoritesError(null);
+                          setConfirmClearFavoritesOpen(true);
+                        }}
+                        title={`Toplam ${place.favoriteCount} kullanıcı bu mekânı favorilerine ekledi. Yönetici olarak kaldırmak için tıklayın.`}
+                        className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/10 dark:bg-rose-500/20 border border-rose-200/80 dark:border-rose-400/35 text-rose-700 dark:text-rose-200 text-xs font-semibold tabular-nums hover:bg-rose-500/20 transition-colors cursor-pointer"
+                      >
+                        <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" />
+                        <span>{place.favoriteCount} favori</span>
+                      </button>
+                    ) : (
+                      <span
+                        title={`Toplam ${place.favoriteCount} kullanıcı bu mekânı favorilerine ekledi.`}
+                        className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/10 dark:bg-rose-500/20 border border-rose-200/80 dark:border-rose-400/35 text-rose-700 dark:text-rose-200 text-xs font-semibold tabular-nums"
+                      >
+                        <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" />
+                        <span>{place.favoriteCount} favori</span>
+                      </span>
+                    )
                   )}
                 </div>
                 {canAddReview ? (
