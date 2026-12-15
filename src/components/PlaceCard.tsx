@@ -24,6 +24,7 @@ import {
 import { PriceRatingDisplay } from './PriceRating';
 import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ResilientImage } from './ResilientImage';
+import { StatusStamp, type StampVariant } from './StatusStamp';
 import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../lib/mapsLink';
 import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
 import {
@@ -191,24 +192,12 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         ? 'Gidildi'
         : '';
 
-  const stampConfig =
+  const stampVariant: StampVariant =
     visualTone === 'visited'
-      ? {
-          src: '/assets/aistudio/gittim_4bd5e1c0.webp',
-          alt: 'Gittim damgası',
-          imgClass: 'opacity-[0.28] dark:opacity-[0.38] dark:brightness-125',
-        }
+      ? 'visited'
       : visualTone === 'wishlist'
-        ? {
-            src: '/assets/aistudio/gidilecek_1f804f5c.webp',
-            alt: 'Gidilecek damgası',
-            imgClass: 'opacity-[0.30] dark:opacity-[0.38] dark:brightness-110',
-          }
-        : {
-            src: '/assets/aistudio/kesfet_b69b9374.webp',
-            alt: 'Keşfet damgası',
-            imgClass: 'opacity-[0.24] dark:invert dark:opacity-[0.30]',
-          };
+        ? 'wishlist'
+        : 'explore';
 
   const formattedDate = new Date(place.createdAt || place.updatedAt).toLocaleDateString('tr-TR', {
     day: '2-digit',
@@ -229,13 +218,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           aria-hidden="true"
           className="pointer-events-none select-none absolute right-2 top-1/2 -translate-y-1/2 z-0"
         >
-          <img
-            src={stampConfig.src}
-            alt=""
-            width={48}
-            height={48}
-            className={`w-11 h-11 object-contain -rotate-12 ${stampConfig.imgClass}`}
-          />
+          <StatusStamp variant={stampVariant} className="w-11 h-11" />
         </div>
         <button
           type="button"
@@ -722,13 +705,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             aria-hidden="true"
             className="pointer-events-none select-none absolute bottom-full mb-1.5 right-0 z-0"
           >
-            <img
-              src={stampConfig.src}
-              alt=""
-              width={64}
-              height={64}
-              className={`w-14 h-14 sm:w-16 sm:h-16 object-contain -rotate-12 ${stampConfig.imgClass}`}
-            />
+            <StatusStamp variant={stampVariant} className="w-14 h-14 sm:w-16 sm:h-16" />
           </div>
 
           <div className="relative z-[1] pt-2.5 border-t border-[var(--app-border)] flex items-center justify-between gap-1.5 flex-nowrap">
