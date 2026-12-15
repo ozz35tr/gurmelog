@@ -1,5 +1,4 @@
 import {
-  isBlobStorageConfigured,
   MAX_IMAGE_UPLOAD_BYTES,
   uploadImageToVercelBlob,
 } from './blobStorage.js';
@@ -26,7 +25,6 @@ import {
   deleteReviewFromPlace,
   exportBackupData,
   getBootstrapData,
-  getLegacyImageMigrationStatus,
   getMigrationCounts,
   getPlaceReviews,
   getPublicImageBinary,
@@ -34,7 +32,6 @@ import {
   getUserBootstrapState,
   importBackupData,
   migrateChunkToTurso,
-  migrateLegacyImagesToBlobBatch,
   removeFromWishlist,
   togglePlaceFavorite,
   toggleReviewLike,
@@ -94,7 +91,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
     sendCacheableJson(req, res, 200, data, {
       cacheControl: isPrivate
         ? 'private, no-cache, must-revalidate'
-        : 'no-cache, must-revalidate',
+        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
       vary: 'Authorization',
     });
   } catch (err) {
@@ -159,7 +156,7 @@ export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): P
           {
             cacheControl: bypassCdn
               ? 'private, no-cache, must-revalidate'
-              : 'no-cache, must-revalidate',
+              : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
           }
         );
         return;
@@ -227,7 +224,7 @@ export async function handleReviews(req: UnifiedRequest, res: UnifiedResponse): 
         {
           cacheControl: bypassCdn
             ? 'private, no-cache, must-revalidate'
-            : 'no-cache, must-revalidate',
+            : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
         }
       );
       return;
@@ -368,29 +365,7 @@ export async function handleWishlist(req: UnifiedRequest, res: UnifiedResponse):
 
 export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   try {
-    const queryAction = getQueryParam(req, 'action').trim();
-
     if (req.method === 'GET') {
-      if (queryAction === 'legacyImagesStatus') {
-        const actor = await requireVerifiedActor(req);
-        if (!actor.isAdmin) {
-          throw new HttpError(403, 'Bu işlem yalnızca yönetici (Admin) yetkisiyle yapılabilir.');
-        }
-        if (!isTursoConfigured()) {
-          sendJson(res, 200, {
-            blobConfigured: isBlobStorageConfigured(),
-            placesCount: 0,
-            reviewsCount: 0,
-            wishlistCount: 0,
-            totalRemaining: 0,
-          });
-          return;
-        }
-        const status = await getLegacyImageMigrationStatus();
-        sendJson(res, 200, status);
-        return;
-      }
-
       if (!isTursoConfigured()) {
         sendJson(res, 200, {
           configured: false,
@@ -410,30 +385,7 @@ export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): 
 
     if (req.method === 'POST') {
       const actor = await requireVerifiedActor(req);
-      const body = await readJsonBody<
-        MigrationChunkInput & {
-          action?: unknown;
-          limit?: unknown;
-          skipPlaceIds?: unknown;
-          skipReviewIds?: unknown;
-          skipWishlistKeys?: unknown;
-        }
-      >(req, LARGE_BODY_LIMIT);
-
-      if (body.action === 'migrateImagesToBlob' || queryAction === 'migrateImagesToBlob') {
-        if (!actor.isAdmin) {
-          throw new HttpError(403, 'Bu işlem yalnızca yönetici (Admin) yetkisiyle yapılabilir.');
-        }
-        const result = await migrateLegacyImagesToBlobBatch(actor.uid, actor.authorName, {
-          limit: typeof body.limit === 'number' ? body.limit : undefined,
-          skipPlaceIds: body.skipPlaceIds,
-          skipReviewIds: body.skipReviewIds,
-          skipWishlistKeys: body.skipWishlistKeys,
-        });
-        sendJson(res, 200, result);
-        return;
-      }
-
+      const body = await readJsonBody<MigrationChunkInput>(req, LARGE_BODY_LIMIT);
       const result = await migrateChunkToTurso(actor.uid, actor.authorName, body);
       sendJson(res, 200, result);
       return;
@@ -441,7 +393,7 @@ export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): 
 
     methodNotAllowed(res);
   } catch (err) {
-    handleApiError(res, err, 'Aktarım işlemi başarısız oldu.');
+    handleApiError(res, err, 'Firestore aktarım işlemi başarısız oldu.');
   }
 }
 

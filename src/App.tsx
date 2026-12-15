@@ -49,7 +49,6 @@ import {
 } from 'lucide-react';
 import { AddPlaceModal, type SelectExistingPlaceOptions } from './components/AddPlaceModal';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
-import { BlobMigrationModal } from './components/BlobMigrationModal';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { GourmandLogo } from './components/GourmandLogo';
@@ -103,7 +102,6 @@ import {
   findUserReviewedPlaceIds,
   importBackupToTurso,
   migrateLegacyPersonalCloudToShared,
-  refreshTursoBootstrap,
   resolveSafeAuthorName,
   type UserReviewLookupCacheEntry,
 } from './lib/tursoService';
@@ -262,7 +260,6 @@ export default function App() {
   const [detailPlace, setDetailPlace] = useState<PlaceItem | null>(null);
   const [detailDraftOptions, setDetailDraftOptions] = useState<SelectExistingPlaceOptions | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [blobMigrationOpen, setBlobMigrationOpen] = useState(false);
   const [pendingSharePrefill, setPendingSharePrefill] = useState<SharedPlacePrefill | null>(() => {
     if (typeof window === 'undefined') return null;
     return readSharedPayloadFromLocation(window.location.search);
@@ -1715,15 +1712,13 @@ export default function App() {
                     {loggedInDisplayName}
                   </span>
                   {actor?.isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setBlobMigrationOpen(true)}
-                      title="Yönetici (Admin) Yetkisi Aktif — Eski Fotoğrafları Blob'a Aktar"
-                      className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-semibold leading-none shrink-0 transition-colors cursor-pointer"
+                    <span
+                      title="Yönetici (Admin) Yetkisi Aktif"
+                      className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-lg bg-emerald-700 text-white text-[10px] font-semibold leading-none shrink-0"
                     >
                       <ShieldCheck className="w-3 h-3 shrink-0" />
                       <span>Admin</span>
-                    </button>
+                    </span>
                   )}
                   {unverifiedUser && (
                     <button
@@ -1803,20 +1798,6 @@ export default function App() {
                     <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                     <span>Yedek Yükle</span>
                   </button>
-                  {actor?.isAdmin && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        setBlobMigrationOpen(true);
-                      }}
-                      className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
-                    >
-                      <CloudUpload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                      <span>Blob&apos;a Fotoğraf Aktar</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -3371,17 +3352,6 @@ export default function App() {
           }
         }}
         onConfirm={handleConfirmDeletePlace}
-      />
-
-      <BlobMigrationModal
-        open={blobMigrationOpen}
-        isAdmin={Boolean(actor?.isAdmin)}
-        onClose={() => setBlobMigrationOpen(false)}
-        onCompleted={() => {
-          clearFirestoreReadCaches();
-          void refreshTursoBootstrap(true);
-          setNotice('Eski fotoğraflar Vercel Blob depolamasına aktarıldı.');
-        }}
       />
 
       {/* Native Mobile App Bottom Navigation Bar */}

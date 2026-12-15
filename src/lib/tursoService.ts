@@ -19,7 +19,7 @@ import {
 
 const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
 const REVIEWS_TTL_MS = 15 * 60 * 1000;
-const RECENT_MUTATION_BYPASS_MS = 5 * 60 * 1000;
+const RECENT_MUTATION_BYPASS_MS = 15 * 1000;
 
 const CACHE_KEY_BOOTSTRAP = 'gourmand_turso_bootstrap_v1';
 const CACHE_KEY_REVIEWS_PREFIX = 'gourmand_turso_reviews_v1_';
@@ -1735,52 +1735,5 @@ export async function importBackupToTurso(jsonText: string): Promise<number> {
 
   await refreshTursoBootstrap(true);
   return res.imported;
-}
-
-export interface LegacyImageMigrationStatus {
-  blobConfigured: boolean;
-  placesCount: number;
-  reviewsCount: number;
-  wishlistCount: number;
-  totalRemaining: number;
-}
-
-export interface LegacyImageMigrationBatchResult {
-  migratedPlaces: number;
-  migratedReviews: number;
-  migratedWishlist: number;
-  uploadedBlobs: number;
-  failedReviewIds: string[];
-  failedPlaceIds: string[];
-  failedWishlistKeys: string[];
-  status: LegacyImageMigrationStatus;
-}
-
-export async function fetchLegacyImageMigrationStatus(): Promise<LegacyImageMigrationStatus> {
-  return apiRequest<LegacyImageMigrationStatus>('/api/migrate?action=legacyImagesStatus', {
-    method: 'GET',
-    requireAuth: true,
-  });
-}
-
-export async function runLegacyImageMigrationBatch(options?: {
-  limit?: number;
-  skipPlaceIds?: string[];
-  skipReviewIds?: string[];
-  skipWishlistKeys?: string[];
-}): Promise<LegacyImageMigrationBatchResult> {
-  const result = await apiRequest<LegacyImageMigrationBatchResult>('/api/migrate', {
-    method: 'POST',
-    body: {
-      action: 'migrateImagesToBlob',
-      limit: options?.limit ?? 8,
-      skipPlaceIds: options?.skipPlaceIds ?? [],
-      skipReviewIds: options?.skipReviewIds ?? [],
-      skipWishlistKeys: options?.skipWishlistKeys ?? [],
-    },
-    requireAuth: true,
-  });
-  markRecentServerMutation();
-  return result;
 }
 
