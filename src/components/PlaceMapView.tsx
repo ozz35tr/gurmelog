@@ -49,7 +49,12 @@ import {
   type CloudActor,
 } from '../lib/placeRepository';
 import type { AppTheme } from '../lib/theme';
-import { getCategoryLabel, type PlaceCategory, type PlaceItem } from '../types/place';
+import {
+  getCategoryLabel,
+  isUnreviewedPlace,
+  type PlaceCategory,
+  type PlaceItem,
+} from '../types/place';
 
 export type { PlaceMapEntry };
 
@@ -290,13 +295,13 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
         continue;
       }
 
-      const isWishlistPlace = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+      const isUnreviewed = isUnreviewedPlace(place);
       const isMyReviewed = actor
         ? (place.ownerId === actor.uid && place.visitStatus === 'visited') ||
           myReviewedPlaceIds.has(place.id)
         : false;
       const isMarkedWishlist = actor ? myWishlistPlaceIds.has(place.id) : false;
-      const isFavorited = Boolean(actor && !isWishlistPlace && favoritePlaceIdSet.has(place.id));
+      const isFavorited = Boolean(actor && !isUnreviewed && favoritePlaceIdSet.has(place.id));
 
       let tone: PinTone = 'neutral';
       if (isFavorited) {
@@ -312,7 +317,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
         lat: resolvedLat as number,
         lng: resolvedLng as number,
         tone,
-        isWishlistPlace,
+        isWishlistPlace: isUnreviewed,
         isMyReviewed,
         isMarkedWishlist,
         isFavorited,
@@ -1192,9 +1197,13 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                         ({selectedEntry.place.reviewCount})
                       </span>
                     </span>
-                  ) : (
+                  ) : selectedEntry.tone === 'wishlist' ? (
                     <span className="text-[11px] font-medium text-orange-700 dark:text-orange-300">
                       Gidilecek yer
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      Keşfet · Puanlanmadı
                     </span>
                   )}
 
@@ -1470,9 +1479,13 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                                 ({item.place.reviewCount})
                               </span>
                             </span>
-                          ) : (
+                          ) : item.tone === 'wishlist' ? (
                             <span className="font-medium text-orange-700 dark:text-orange-300">
                               Gidilecek
+                            </span>
+                          ) : (
+                            <span className="font-medium text-slate-600 dark:text-zinc-300">
+                              Keşfet
                             </span>
                           )}
                           {item.isFavorited && (

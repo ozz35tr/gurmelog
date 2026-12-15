@@ -1,4 +1,10 @@
 import type { Client, Row } from '@libsql/client/http';
+import {
+  deleteVercelBlobsSafely,
+  isBlobStorageConfigured,
+  isVercelBlobUrl,
+  uploadDataUrlImageToVercelBlob,
+} from './blobStorage.js';
 import { HttpError } from './httpUtils.js';
 import { ensureTursoSchema } from './turso.js';
 import {
@@ -18,6 +24,8 @@ import {
   normalizeLinkDedupeKey,
   normalizeName,
   normalizeOptionalRating,
+  normalizePersistedImageUrl,
+  normalizePersistedPhotoList,
   normalizePhotoList,
   normalizeRating,
   normalizeSafeUrl,
@@ -104,10 +112,14 @@ function parseInternalImageRef(raw: unknown): ParsedInternalImageRef | null {
   }
 }
 
-async function resolveIncomingImageFromDb(raw: unknown, client: Client): Promise<string> {
+async function resolveIncomingImageFromDb(
+  raw: unknown,
+  client: Client,
+  fieldLabel = 'görsel'
+): Promise<string> {
   const ref = parseInternalImageRef(raw);
   if (!ref) {
-    return normalizeImageDataUrl(raw);
+    return normalizePersistedImageUrl(raw, fieldLabel);
   }
   if (ref.kind === 'place') {
     const res = await client.execute({
@@ -127,6 +139,81 @@ async function resolveIncomingImageFromDb(raw: unknown, client: Client): Promise
   }
   const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
   return photos[ref.idx] || '';
+}
+
+async function cleanupUnreferencedBlobs(
+  client: Client,
+  candidateUrls: Iterable<string>
+): Promise<void> {
+  if (!isBlobStorageConfigured()) return;
+
+  const uniqueBlobUrls = Array.from(
+    new Set(
+      Array.from(candidateUrls)
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => isVercelBlobUrl(u))
+    )
+  );
+  if (uniqueBlobUrls.length === 0) return;
+
+  const unreferenced: string[] = [];
+  for (const url of uniqueBlobUrls) {
+    try {
+      const refRes = await client.execute({
+        sql: `SELECT
+                EXISTS(SELECT 1 FROM places WHERE cover_image = ?) OR
+                EXISTS(SELECT 1 FROM user_wishlist WHERE cover_image = ?) OR
+                EXISTS(SELECT 1 FROM reviews WHERE receipt_image = ?) OR
+                EXISTS(SELECT 1 FROM reviews WHERE INSTR(photos_json, ?) > 0) AS is_used`,
+        args: [url, url, url, url],
+      });
+      if (Number(refRes.rows[0]?.is_used || 0) === 0) {
+        unreferenced.push(url);
+      }
+    } catch (err) {
+      console.warn('[Blob Reference Check Warning]', err instanceof Error ? err.message : err);
+    }
+  }
+
+  if (unreferenced.length > 0) {
+    await deleteVercelBlobsSafely(unreferenced);
+  }
+}
+
+async function resolveMigrationOrImportImageUrl(
+  raw: unknown,
+  ownerId: string
+): Promise<string> {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (isBinaryDataImageUrl(trimmed)) {
+    if (!isBlobStorageConfigured()) return '';
+    try {
+      return await uploadDataUrlImageToVercelBlob(trimmed, ownerId);
+    } catch (err) {
+      console.warn('[Blob Migration Warning]', err instanceof Error ? err.message : err);
+      return '';
+    }
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return normalizeSafeUrl(trimmed, SERVER_LIMITS.IMAGE_URL_MAX);
+  }
+  return '';
+}
+
+async function resolveMigrationOrImportPhotoList(
+  raw: unknown,
+  ownerId: string
+): Promise<string[]> {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const resolved = await resolveMigrationOrImportImageUrl(item, ownerId);
+    if (resolved) out.push(resolved);
+    if (out.length >= SERVER_LIMITS.MAX_PHOTOS) break;
+  }
+  return out;
 }
 
 export async function getPublicImageBinary(
@@ -195,7 +282,7 @@ export interface PlaceDto {
   authorName: string;
   name: string;
   category: string;
-  visitStatus: 'visited' | 'wishlist';
+  visitStatus: 'visited' | 'wishlist' | 'catalog';
   cuisineType: string;
   cuisineTypes: string[];
   locationArea: string;
@@ -446,7 +533,12 @@ function rowToPlace(
   const cuisineTypesRaw = parseJsonStringArray(row.cuisine_types_json);
   const { cuisineTypes, cuisineType } = normalizeCuisineTags(cuisineTypesRaw, row.cuisine_type);
   const reviewCount = Number(row.review_count || 0);
-  const visitStatus = row.visit_status === 'wishlist' && reviewCount === 0 ? 'wishlist' : 'visited';
+  const visitStatus: PlaceDto['visitStatus'] =
+    reviewCount === 0
+      ? row.visit_status === 'catalog'
+        ? 'catalog'
+        : 'wishlist'
+      : 'visited';
   const favoriteCount =
     typeof favoriteCountOverride === 'number'
       ? Math.max(0, favoriteCountOverride)
@@ -685,7 +777,12 @@ async function recomputePlaceAggregates(
     : photoReview
       ? photoReview.ownerId
       : '';
-  const nextVisitStatus = reviewCount > 0 ? 'visited' : 'wishlist';
+  const nextVisitStatus: PlaceDto['visitStatus'] =
+    reviewCount > 0
+      ? 'visited'
+      : placeRow.visit_status === 'catalog'
+        ? 'catalog'
+        : 'wishlist';
   const nextUpdatedAt = preserveUpdatedAt ? Number(placeRow.updated_at || now) : now;
   const placePromoLinks = normalizePromoLinks(
     placeRow.promo_links_json,
@@ -1202,8 +1299,12 @@ export async function createPlace(
   const client = await ensureTursoSchema();
   const placeId = generateServerId();
   const now = Date.now();
-  const visitStatus: 'visited' | 'wishlist' =
-    input.visitStatus === 'wishlist' ? 'wishlist' : 'visited';
+  const visitStatus: 'visited' | 'wishlist' | 'catalog' =
+    input.visitStatus === 'wishlist'
+      ? 'wishlist'
+      : input.visitStatus === 'catalog'
+        ? 'catalog'
+        : 'visited';
 
   const cleanName = normalizeName(input.name);
   const cleanCategory = normalizeCategory(input.category);
@@ -1234,7 +1335,7 @@ export async function createPlace(
     typeof input.extraInfo === 'string'
       ? input.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
       : '';
-  const cleanPhotos = normalizePhotoList(input.photos);
+  const cleanPhotos = normalizePersistedPhotoList(input.photos);
   const coverImage = cleanPhotos[0] || '';
   const coverImageHash = computeStoredImageMeta(coverImage);
   const coverImageOwnerId = coverImage ? userId : '';
@@ -1243,84 +1344,87 @@ export async function createPlace(
       ? input.initialComment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
       : '';
 
-  if (visitStatus === 'wishlist') {
+  if (visitStatus === 'wishlist' || visitStatus === 'catalog') {
     const hasInstagram = promoLinks.some((item) => isInstagramUrl(item.url)) ? 1 : 0;
-    await client.batch(
-      [
-        {
-          sql: `INSERT INTO places (
-                  id, owner_id, author_name, name, category, visit_status,
-                  cuisine_type, cuisine_types_json, location_area, lat, lng,
-                  maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                  extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
-                  avg_rating, review_count, rating_sum, avg_price_rating,
-                  price_rating_count, price_rating_sum, visitor_count,
-                  has_receipt, has_instagram, like_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'wishlist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
-          args: [
-            placeId,
-            userId,
-            authorName,
-            cleanName,
-            cleanCategory,
-            cuisineType,
-            JSON.stringify(cuisineTypes),
-            cleanArea,
-            cleanLat,
-            cleanLng,
-            cleanMapsUrl,
-            mapsUrlOwnerId,
-            cleanPromoUrl,
-            promoUrlOwnerId,
-            promoLinksJson,
-            cleanExtraInfo,
-            coverImage,
-            coverImageHash,
-            coverImageOwnerId,
-            cleanCommentRaw,
-            hasInstagram,
-            now,
-            now,
-          ],
-        },
-        {
-          sql: `INSERT INTO user_wishlist (
-                  user_id, place_id, owner_id, author_name, name, category,
-                  cuisine_type, cuisine_types_json, location_area, lat, lng,
-                  maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
-                  extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
-                  has_instagram, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          args: [
-            userId,
-            placeId,
-            userId,
-            authorName,
-            cleanName,
-            cleanCategory,
-            cuisineType,
-            JSON.stringify(cuisineTypes),
-            cleanArea,
-            cleanLat,
-            cleanLng,
-            cleanMapsUrl,
-            mapsUrlOwnerId,
-            cleanPromoUrl,
-            promoUrlOwnerId,
-            promoLinksJson,
-            cleanExtraInfo,
-            coverImage,
-            coverImageHash,
-            coverImageOwnerId,
-            cleanCommentRaw,
-            hasInstagram,
-            now,
-            now,
-          ],
-        },
-      ],
-      'write'
-    );
+    const statements = [
+      {
+        sql: `INSERT INTO places (
+                id, owner_id, author_name, name, category, visit_status,
+                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
+                avg_rating, review_count, rating_sum, avg_price_rating,
+                price_rating_count, price_rating_sum, visitor_count,
+                has_receipt, has_instagram, like_count, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+        args: [
+          placeId,
+          userId,
+          authorName,
+          cleanName,
+          cleanCategory,
+          visitStatus,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          mapsUrlOwnerId,
+          cleanPromoUrl,
+          promoUrlOwnerId,
+          promoLinksJson,
+          cleanExtraInfo,
+          coverImage,
+          coverImageHash,
+          coverImageOwnerId,
+          cleanCommentRaw,
+          hasInstagram,
+          now,
+          now,
+        ],
+      },
+    ];
+
+    if (visitStatus === 'wishlist') {
+      statements.push({
+        sql: `INSERT INTO user_wishlist (
+                user_id, place_id, owner_id, author_name, name, category,
+                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
+                has_instagram, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          userId,
+          placeId,
+          userId,
+          authorName,
+          cleanName,
+          cleanCategory,
+          cuisineType,
+          JSON.stringify(cuisineTypes),
+          cleanArea,
+          cleanLat,
+          cleanLng,
+          cleanMapsUrl,
+          mapsUrlOwnerId,
+          cleanPromoUrl,
+          promoUrlOwnerId,
+          promoLinksJson,
+          cleanExtraInfo,
+          coverImage,
+          coverImageHash,
+          coverImageOwnerId,
+          cleanCommentRaw,
+          hasInstagram,
+          now,
+          now,
+        ],
+      });
+    }
+
+    await client.batch(statements, 'write');
 
     const place: PlaceDto = {
       id: placeId,
@@ -1328,7 +1432,7 @@ export async function createPlace(
       authorName,
       name: cleanName,
       category: cleanCategory,
-      visitStatus: 'wishlist',
+      visitStatus,
       cuisineType,
       cuisineTypes,
       locationArea: cleanArea,
@@ -1367,7 +1471,7 @@ export async function createPlace(
   const priceRating = normalizeOptionalRating(input.initialPriceRating);
   const finalComment =
     cleanCommentRaw.length >= SERVER_LIMITS.COMMENT_MIN ? cleanCommentRaw : 'Ziyaret notu';
-  const cleanReceiptImage = normalizeImageDataUrl(input.receiptImage);
+  const cleanReceiptImage = normalizePersistedImageUrl(input.receiptImage, 'adisyon fotoğrafı');
   const cleanReceiptNote =
     typeof input.receiptNote === 'string'
       ? input.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
@@ -1759,6 +1863,9 @@ async function mergePlacesAsAdmin(
   await client.batch(statements, 'write');
 
   const targetPlace = await recomputePlaceAggregates(client, targetPlaceId, now);
+  if (sourceCover && targetCover && sourceCover !== targetCover) {
+    await cleanupUnreferencedBlobs(client, [sourceCover]);
+  }
   await recordAdminAuditLog(client, {
     adminUid,
     adminName,
@@ -1825,10 +1932,10 @@ export async function updatePlace(
 
     const rawCover = payload.coverImage.trim();
     const cleanCoverImage = rawCover
-      ? await resolveIncomingImageFromDb(rawCover, client)
+      ? await resolveIncomingImageFromDb(rawCover, client, 'kapak fotoğrafı')
       : '';
     if (rawCover && !cleanCoverImage) {
-      throw new HttpError(400, 'Fotoğraf formatı geçersiz veya boyutu çok büyük.');
+      throw new HttpError(400, 'Fotoğraf bağlantısı geçersiz.');
     }
 
     const revPhotosRes = await client.execute({
@@ -1841,6 +1948,7 @@ export async function updatePlace(
     const hasReviewPhoto = Boolean(firstReviewWithPhoto);
 
     const existingCover = String(placeRow?.cover_image ?? wishRow?.cover_image ?? '').trim();
+    const prevWishCover = String(wishRow?.cover_image || '').trim();
     const hasExistingPhoto = Boolean(existingCover) || hasReviewPhoto;
     const existingCoverOwnerId = existingCover
       ? String(
@@ -1863,6 +1971,15 @@ export async function updatePlace(
         403,
         'Başkası tarafından eklenmiş fotoğrafı silemez veya güncelleyemezsiniz.'
       );
+    }
+
+    let extraWishlistCovers: string[] = [];
+    if (isAdmin && placeRow && hasExistingPhoto) {
+      const wishCoversRes = await client.execute({
+        sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
+        args: [placeId],
+      });
+      extraWishlistCovers = wishCoversRes.rows.map((r) => String(r.cover_image || '').trim());
     }
 
     const isAdminOverride = isAdmin && hasExistingPhoto && existingCoverOwnerId !== userId;
@@ -1896,6 +2013,14 @@ export async function updatePlace(
       });
     }
     if (statements.length > 0) await client.batch(statements, 'write');
+
+    const replacedCovers = [existingCover, prevWishCover, ...extraWishlistCovers].filter(
+      (url) => url && url !== cleanCoverImage
+    );
+    if (replacedCovers.length > 0) {
+      await cleanupUnreferencedBlobs(client, replacedCovers);
+    }
+
     if (isAdminOverride) {
       await recordAdminAuditLog(client, {
         adminUid: userId,
@@ -2685,9 +2810,12 @@ export async function deletePlace(
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
 
   const [placeRes, wishRes] = await Promise.all([
-    client.execute({ sql: `SELECT id, name, owner_id, review_count FROM places WHERE id = ?`, args: [placeId] }),
     client.execute({
-      sql: `SELECT place_id FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+      sql: `SELECT id, name, owner_id, review_count, cover_image FROM places WHERE id = ?`,
+      args: [placeId],
+    }),
+    client.execute({
+      sql: `SELECT place_id, cover_image FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
       args: [userId, placeId],
     }),
   ]);
@@ -2700,6 +2828,11 @@ export async function deletePlace(
 
   if (!isOwnerOfShared && !wishRow && !canModerateShared) {
     throw new HttpError(403, 'Yalnızca kendi eklediğiniz mekânı veya istek listenizdeki kaydı silebilirsiniz.');
+  }
+
+  const blobCandidates: string[] = [];
+  if (wishRow?.cover_image) {
+    blobCandidates.push(String(wishRow.cover_image));
   }
 
   const statements = [];
@@ -2717,6 +2850,27 @@ export async function deletePlace(
     (!isWishlist || sharedReviewCount === 0);
 
   if (shouldDeleteShared) {
+    if (placeRow?.cover_image) {
+      blobCandidates.push(String(placeRow.cover_image));
+    }
+    const [revMediaRes, wishMediaRes] = await Promise.all([
+      client.execute({
+        sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ?`,
+        args: [placeId],
+      }),
+      client.execute({
+        sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
+        args: [placeId],
+      }),
+    ]);
+    for (const r of revMediaRes.rows) {
+      blobCandidates.push(...parseJsonStringArray(r.photos_json));
+      if (r.receipt_image) blobCandidates.push(String(r.receipt_image));
+    }
+    for (const w of wishMediaRes.rows) {
+      if (w.cover_image) blobCandidates.push(String(w.cover_image));
+    }
+
     statements.push(
       { sql: `DELETE FROM user_wishlist WHERE place_id = ?`, args: [placeId] },
       { sql: `DELETE FROM review_likes WHERE place_id = ?`, args: [placeId] },
@@ -2728,6 +2882,10 @@ export async function deletePlace(
 
   if (statements.length > 0) {
     await client.batch(statements, 'write');
+  }
+
+  if (blobCandidates.length > 0) {
+    await cleanupUnreferencedBlobs(client, blobCandidates);
   }
 
   if (shouldDeleteShared && canModerateShared && !isOwnerOfShared) {
@@ -2814,8 +2972,8 @@ export async function addReviewToPlace(
   const rating = normalizeRating(payload.rating, 5);
   const priceRating = normalizeOptionalRating(payload.priceRating);
   const comment = normalizeComment(payload.comment, true);
-  const photos = normalizePhotoList(payload.photos);
-  const receiptImage = normalizeImageDataUrl(payload.receiptImage);
+  const photos = normalizePersistedPhotoList(payload.photos);
+  const receiptImage = normalizePersistedImageUrl(payload.receiptImage, 'adisyon fotoğrafı');
   const receiptNote =
     typeof payload.receiptNote === 'string'
       ? payload.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
@@ -2925,20 +3083,21 @@ export async function updateReviewInPlace(
     if (ref && ref.kind === 'review' && ref.id === reviewId) {
       resolved = existingPhotos[ref.idx] || '';
     } else if (ref) {
-      resolved = await resolveIncomingImageFromDb(item, client);
+      resolved = await resolveIncomingImageFromDb(item, client, 'fotoğraf');
     } else {
-      resolved = normalizeImageDataUrl(item);
+      resolved = normalizePersistedImageUrl(item, 'fotoğraf');
     }
     if (resolved) photos.push(resolved);
   }
 
+  const existingReceipt = String(existing.receipt_image || '').trim();
   const receiptRef = parseInternalImageRef(payload.receiptImage);
   const receiptImage =
     receiptRef && receiptRef.kind === 'receipt' && receiptRef.id === reviewId
       ? normalizeImageDataUrl(existing.receipt_image)
       : receiptRef
-        ? await resolveIncomingImageFromDb(payload.receiptImage, client)
-        : normalizeImageDataUrl(payload.receiptImage);
+        ? await resolveIncomingImageFromDb(payload.receiptImage, client, 'adisyon fotoğrafı')
+        : normalizePersistedImageUrl(payload.receiptImage, 'adisyon fotoğrafı');
   const receiptNote =
     typeof payload.receiptNote === 'string'
       ? payload.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
@@ -3029,6 +3188,18 @@ export async function updateReviewInPlace(
   }
 
   const place = await recomputePlaceAggregates(client, placeId, now);
+
+  const removedBlobCandidates: string[] = existingPhotos.filter((p) => !photos.includes(p));
+  if (existingReceipt && existingReceipt !== receiptImage) {
+    removedBlobCandidates.push(existingReceipt);
+  }
+  if (shouldRefreshCover && currentCover) {
+    removedBlobCandidates.push(currentCover);
+  }
+  if (removedBlobCandidates.length > 0) {
+    await cleanupUnreferencedBlobs(client, removedBlobCandidates);
+  }
+
   return {
     review: externalizeReviewDto({
       id: reviewId,
@@ -3065,7 +3236,7 @@ export async function deleteReviewFromPlace(
 
   const [existingRes, placeCoverRes] = await Promise.all([
     client.execute({
-      sql: `SELECT owner_id, author_name, photos_json FROM reviews WHERE id = ? AND place_id = ?`,
+      sql: `SELECT owner_id, author_name, photos_json, receipt_image FROM reviews WHERE id = ? AND place_id = ?`,
       args: [reviewId, placeId],
     }),
     client.execute({
@@ -3083,6 +3254,7 @@ export async function deleteReviewFromPlace(
   }
 
   const deletedPhotos = normalizePhotoList(parseJsonStringArray(existing.photos_json));
+  const deletedReceipt = String(existing.receipt_image || '').trim();
   const placeCoverRow = placeCoverRes.rows[0];
   const currentCover = String(placeCoverRow?.cover_image || '');
   const currentCoverOwner = currentCover
@@ -3122,6 +3294,16 @@ export async function deleteReviewFromPlace(
   }
 
   const place = await recomputePlaceAggregates(client, placeId, Date.now());
+
+  const removedBlobCandidates = [
+    ...deletedPhotos,
+    ...(deletedReceipt ? [deletedReceipt] : []),
+    ...(shouldClearCover && currentCover ? [currentCover] : []),
+  ];
+  if (removedBlobCandidates.length > 0) {
+    await cleanupUnreferencedBlobs(client, removedBlobCandidates);
+  }
+
   return { place };
 }
 
@@ -3139,7 +3321,7 @@ export async function togglePlaceFavorite(
           sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
                 SELECT id, ?, ?
                 FROM places
-                WHERE id = ? AND NOT (visit_status = 'wishlist' AND review_count = 0)`,
+                WHERE id = ? AND NOT (visit_status IN ('wishlist', 'catalog') AND review_count = 0)`,
           args: [userId, Date.now(), placeId],
         }
       : {
@@ -3170,8 +3352,10 @@ export async function togglePlaceFavorite(
     if (!placeRow) {
       throw new HttpError(404, 'Favoriye eklenecek mekân bulunamadı.');
     }
-    const isWishlist = placeRow.visit_status === 'wishlist' && Number(placeRow.review_count || 0) === 0;
-    if (isWishlist) {
+    const isUnreviewed =
+      (placeRow.visit_status === 'wishlist' || placeRow.visit_status === 'catalog') &&
+      Number(placeRow.review_count || 0) === 0;
+    if (isUnreviewed) {
       throw new HttpError(400, 'Yalnızca gidilen mekânlar favorilere eklenebilir.');
     }
 
@@ -3197,8 +3381,10 @@ export async function togglePlaceFavorite(
   if (!placeRow) {
     throw new HttpError(404, 'Favoriye eklenecek mekân bulunamadı.');
   }
-  const isWishlist = placeRow.visit_status === 'wishlist' && Number(placeRow.review_count || 0) === 0;
-  if (isWishlist) {
+  const isUnreviewed =
+    (placeRow.visit_status === 'wishlist' || placeRow.visit_status === 'catalog') &&
+    Number(placeRow.review_count || 0) === 0;
+  if (isUnreviewed) {
     throw new HttpError(400, 'Yalnızca gidilen mekânlar favorilere eklenebilir.');
   }
 
@@ -3412,9 +3598,27 @@ export async function addOrMarkWishlist(
     typeof source.extraInfo === 'string'
       ? source.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
       : '';
-  const cleanCover = normalizeImageDataUrl(source.coverImage);
+  let cleanCover = '';
+  if (typeof source.coverImage === 'string' && source.coverImage.trim()) {
+    const rawSourceCover = source.coverImage.trim();
+    if (parseInternalImageRef(rawSourceCover)) {
+      cleanCover = '';
+    } else {
+      cleanCover = normalizePersistedImageUrl(rawSourceCover, 'kapak fotoğrafı');
+    }
+  }
 
   if (mode === 'revertVisited') {
+    const revertedRevMediaRes = await client.execute({
+      sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ? AND owner_id = ?`,
+      args: [placeId, userId],
+    });
+    const revertedBlobCandidates: string[] = [];
+    for (const r of revertedRevMediaRes.rows) {
+      revertedBlobCandidates.push(...parseJsonStringArray(r.photos_json));
+      if (r.receipt_image) revertedBlobCandidates.push(String(r.receipt_image));
+    }
+
     await client.batch(
       [
         {
@@ -3433,6 +3637,9 @@ export async function addOrMarkWishlist(
       'write'
     );
     await recomputePlaceAggregates(client, placeId, now);
+    if (revertedBlobCandidates.length > 0) {
+      await cleanupUnreferencedBlobs(client, revertedBlobCandidates);
+    }
   }
 
   const placeMetaRes = await client.execute({
@@ -3651,7 +3858,7 @@ export async function migrateChunkToTurso(
         typeof raw.extraInfo === 'string'
           ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
           : '';
-      const cleanCover = normalizeImageDataUrl(raw.coverImage);
+      const cleanCover = await resolveMigrationOrImportImageUrl(raw.coverImage, ownerId);
       const cleanCoverOwnerId = cleanCover
         ? typeof raw.coverImageOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.coverImageOwnerId)
           ? raw.coverImageOwnerId
@@ -3662,7 +3869,12 @@ export async function migrateChunkToTurso(
           ? raw.latestComment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
           : '';
       const reviewCount = Math.max(0, Math.round(Number(raw.reviewCount || 0)));
-      const visitStatus = raw.visitStatus === 'wishlist' && reviewCount === 0 ? 'wishlist' : 'visited';
+      const visitStatus =
+        reviewCount === 0
+          ? raw.visitStatus === 'catalog'
+            ? 'catalog'
+            : 'wishlist'
+          : 'visited';
       const avgRating = Number(raw.avgRating || 0);
       const ratingSum = Number(raw.ratingSum || 0);
       const avgPriceRating = Number(raw.avgPriceRating || 0);
@@ -3769,8 +3981,8 @@ export async function migrateChunkToTurso(
           ? raw.comment.trim().slice(0, SERVER_LIMITS.COMMENT_MAX)
           : '';
       const comment = rawComment.length >= SERVER_LIMITS.COMMENT_MIN ? rawComment : 'Ziyaret notu';
-      const photos = normalizePhotoList(raw.photos);
-      const receiptImage = normalizeImageDataUrl(raw.receiptImage);
+      const photos = await resolveMigrationOrImportPhotoList(raw.photos, ownerId);
+      const receiptImage = await resolveMigrationOrImportImageUrl(raw.receiptImage, ownerId);
       const receiptNote =
         typeof raw.receiptNote === 'string'
           ? raw.receiptNote.trim().slice(0, SERVER_LIMITS.RECEIPT_NOTE_MAX)
@@ -3876,7 +4088,7 @@ export async function migrateChunkToTurso(
         typeof raw.extraInfo === 'string'
           ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
           : '';
-      const cleanCover = normalizeImageDataUrl(raw.coverImage);
+      const cleanCover = await resolveMigrationOrImportImageUrl(raw.coverImage, userId);
       const cleanCoverOwnerId = cleanCover
         ? typeof raw.coverImageOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.coverImageOwnerId)
           ? raw.coverImageOwnerId
@@ -3941,7 +4153,7 @@ export async function migrateChunkToTurso(
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) continue;
       favStmts.push({
         sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
-              SELECT id, ?, ? FROM places WHERE id = ? AND NOT (visit_status = 'wishlist' AND review_count = 0)`,
+              SELECT id, ?, ? FROM places WHERE id = ? AND NOT (visit_status IN ('wishlist', 'catalog') AND review_count = 0)`,
         args: [userId, now, id],
       });
       favoritesUpserted += 1;
@@ -3977,6 +4189,343 @@ export async function migrateChunkToTurso(
     wishlistUpserted,
     favoritesUpserted,
     reviewLikesUpserted,
+  };
+}
+
+export interface LegacyImageMigrationStatus {
+  blobConfigured: boolean;
+  placesCount: number;
+  reviewsCount: number;
+  wishlistCount: number;
+  totalRemaining: number;
+}
+
+export interface LegacyImageMigrationBatchResult {
+  migratedPlaces: number;
+  migratedReviews: number;
+  migratedWishlist: number;
+  uploadedBlobs: number;
+  failedReviewIds: string[];
+  failedPlaceIds: string[];
+  failedWishlistKeys: string[];
+  status: LegacyImageMigrationStatus;
+}
+
+export async function getLegacyImageMigrationStatus(): Promise<LegacyImageMigrationStatus> {
+  const client = await ensureTursoSchema();
+  const [placesRes, reviewsRes, wishlistRes] = await Promise.all([
+    client.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM places WHERE cover_image LIKE 'data:image/%'`,
+      args: [],
+    }),
+    client.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM reviews WHERE photos_json LIKE '%data:image/%' OR receipt_image LIKE 'data:image/%'`,
+      args: [],
+    }),
+    client.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM user_wishlist WHERE cover_image LIKE 'data:image/%'`,
+      args: [],
+    }),
+  ]);
+
+  const placesCount = Number(placesRes.rows[0]?.cnt || 0);
+  const reviewsCount = Number(reviewsRes.rows[0]?.cnt || 0);
+  const wishlistCount = Number(wishlistRes.rows[0]?.cnt || 0);
+
+  return {
+    blobConfigured: isBlobStorageConfigured(),
+    placesCount,
+    reviewsCount,
+    wishlistCount,
+    totalRemaining: placesCount + reviewsCount + wishlistCount,
+  };
+}
+
+function sanitizeSkipIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 260 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+export async function migrateLegacyImagesToBlobBatch(
+  adminUid: string,
+  adminName: string,
+  options?: {
+    limit?: number;
+    skipPlaceIds?: unknown;
+    skipReviewIds?: unknown;
+    skipWishlistKeys?: unknown;
+  }
+): Promise<LegacyImageMigrationBatchResult> {
+  if (!isBlobStorageConfigured()) {
+    throw new HttpError(
+      503,
+      'Görsel depolama hizmeti (BLOB_READ_WRITE_TOKEN) sunucu ayarlarında tanımlanmamış.'
+    );
+  }
+
+  const client = await ensureTursoSchema();
+  const maxUnits = Math.max(1, Math.min(15, Math.floor(Number(options?.limit) || 8)));
+  const skipReviewIds = sanitizeSkipIds(options?.skipReviewIds);
+  const skipPlaceIds = sanitizeSkipIds(options?.skipPlaceIds);
+  const skipWishlistKeys = sanitizeSkipIds(options?.skipWishlistKeys);
+
+  let migratedPlaces = 0;
+  let migratedReviews = 0;
+  let migratedWishlist = 0;
+  let uploadedBlobs = 0;
+  let processedUnits = 0;
+
+  const failedReviewIds: string[] = [];
+  const failedPlaceIds: string[] = [];
+  const failedWishlistKeys: string[] = [];
+
+  const uploadedMap = new Map<string, string>();
+
+  const uploadAndPropagateDataUrl = async (raw: string, ownerUid: string): Promise<string> => {
+    const trimmed = raw.trim();
+    const existing = uploadedMap.get(trimmed);
+    if (existing) return existing;
+
+    const blobUrl = await uploadDataUrlImageToVercelBlob(trimmed, ownerUid || adminUid);
+    uploadedMap.set(trimmed, blobUrl);
+    uploadedBlobs += 1;
+
+    const urlMeta = computeStoredImageMeta(blobUrl);
+    await Promise.all([
+      client.execute({
+        sql: `UPDATE places SET cover_image = ?, cover_image_hash = ? WHERE cover_image = ?`,
+        args: [blobUrl, urlMeta, trimmed],
+      }),
+      client.execute({
+        sql: `UPDATE user_wishlist SET cover_image = ?, cover_image_hash = ? WHERE cover_image = ?`,
+        args: [blobUrl, urlMeta, trimmed],
+      }),
+    ]);
+
+    return blobUrl;
+  };
+
+  // 1. Reviews first so shared review/cover images propagate to places & wishlist automatically
+  if (processedUnits < maxUnits) {
+    const remaining = maxUnits - processedUnits;
+    const reviewNotIn =
+      skipReviewIds.length > 0
+        ? ` AND id NOT IN (${skipReviewIds.map(() => '?').join(', ')})`
+        : '';
+    const reviewsRes = await client.execute({
+      sql: `SELECT id, owner_id, photos_json, receipt_image
+            FROM reviews
+            WHERE (photos_json LIKE '%data:image/%' OR receipt_image LIKE 'data:image/%')${reviewNotIn}
+            ORDER BY created_at DESC
+            LIMIT ?`,
+      args: [...skipReviewIds, remaining],
+    });
+
+    for (const row of reviewsRes.rows) {
+      if (processedUnits >= maxUnits) break;
+      processedUnits += 1;
+
+      const reviewId = String(row.id || '');
+      const rowOwnerUid = String(row.owner_id || adminUid);
+      const rawPhotos = parseJsonStringArray(row.photos_json);
+      const rawReceipt = typeof row.receipt_image === 'string' ? row.receipt_image.trim() : '';
+
+      let reviewFailed = false;
+      let changed = false;
+      const nextPhotos: string[] = [];
+
+      for (const photo of rawPhotos) {
+        const trimmed = typeof photo === 'string' ? photo.trim() : '';
+        if (!trimmed) continue;
+        if (/^data:image\//i.test(trimmed)) {
+          try {
+            const blobUrl = await uploadAndPropagateDataUrl(trimmed, rowOwnerUid);
+            nextPhotos.push(blobUrl);
+            changed = true;
+          } catch {
+            reviewFailed = true;
+            nextPhotos.push(trimmed);
+          }
+        } else {
+          nextPhotos.push(trimmed);
+        }
+      }
+
+      let nextReceipt = rawReceipt;
+      if (nextReceipt && /^data:image\//i.test(nextReceipt)) {
+        try {
+          nextReceipt = await uploadAndPropagateDataUrl(nextReceipt, rowOwnerUid);
+          changed = true;
+        } catch {
+          reviewFailed = true;
+        }
+      }
+
+      if (changed) {
+        await client.execute({
+          sql: `UPDATE reviews
+                SET photos_json = ?,
+                    photos_hashes_json = ?,
+                    receipt_image = ?,
+                    receipt_image_hash = ?
+                WHERE id = ?`,
+          args: [
+            JSON.stringify(nextPhotos),
+            computeStoredPhotoListMeta(nextPhotos),
+            nextReceipt,
+            computeStoredImageMeta(nextReceipt),
+            reviewId,
+          ],
+        });
+        if (!reviewFailed) {
+          migratedReviews += 1;
+        }
+      }
+
+      if (reviewFailed || !changed) {
+        failedReviewIds.push(reviewId);
+      }
+    }
+  }
+
+  // 2. Remaining Places cover images
+  if (processedUnits < maxUnits) {
+    const remaining = maxUnits - processedUnits;
+    const placeNotIn =
+      skipPlaceIds.length > 0
+        ? ` AND id NOT IN (${skipPlaceIds.map(() => '?').join(', ')})`
+        : '';
+    const placesRes = await client.execute({
+      sql: `SELECT id, owner_id, cover_image
+            FROM places
+            WHERE cover_image LIKE 'data:image/%'${placeNotIn}
+            ORDER BY created_at DESC
+            LIMIT ?`,
+      args: [...skipPlaceIds, remaining],
+    });
+
+    for (const row of placesRes.rows) {
+      if (processedUnits >= maxUnits) break;
+      processedUnits += 1;
+
+      const placeId = String(row.id || '');
+      const rowOwnerUid = String(row.owner_id || adminUid);
+      const rawCover = typeof row.cover_image === 'string' ? row.cover_image.trim() : '';
+
+      if (!/^data:image\//i.test(rawCover)) {
+        failedPlaceIds.push(placeId);
+        continue;
+      }
+
+      try {
+        const blobUrl = await uploadAndPropagateDataUrl(rawCover, rowOwnerUid);
+        await client.execute({
+          sql: `UPDATE places SET cover_image = ?, cover_image_hash = ? WHERE id = ?`,
+          args: [blobUrl, computeStoredImageMeta(blobUrl), placeId],
+        });
+        migratedPlaces += 1;
+      } catch {
+        failedPlaceIds.push(placeId);
+      }
+    }
+  }
+
+  // 3. Remaining User Wishlist cover images
+  if (processedUnits < maxUnits) {
+    const remaining = maxUnits - processedUnits;
+    const wishlistNotIn =
+      skipWishlistKeys.length > 0
+        ? ` AND (user_id || '::' || place_id) NOT IN (${skipWishlistKeys.map(() => '?').join(', ')})`
+        : '';
+    const wishlistRes = await client.execute({
+      sql: `SELECT user_id, place_id, owner_id, cover_image
+            FROM user_wishlist
+            WHERE cover_image LIKE 'data:image/%'${wishlistNotIn}
+            ORDER BY created_at DESC
+            LIMIT ?`,
+      args: [...skipWishlistKeys, remaining],
+    });
+
+    for (const row of wishlistRes.rows) {
+      if (processedUnits >= maxUnits) break;
+      processedUnits += 1;
+
+      const userId = String(row.user_id || '');
+      const placeId = String(row.place_id || '');
+      const rowKey = `${userId}::${placeId}`;
+      const rowOwnerUid = String(row.owner_id || userId || adminUid);
+      const rawCover = typeof row.cover_image === 'string' ? row.cover_image.trim() : '';
+
+      if (!/^data:image\//i.test(rawCover)) {
+        failedWishlistKeys.push(rowKey);
+        continue;
+      }
+
+      try {
+        const blobUrl = await uploadAndPropagateDataUrl(rawCover, rowOwnerUid);
+        await client.execute({
+          sql: `UPDATE user_wishlist
+                SET cover_image = ?, cover_image_hash = ?
+                WHERE user_id = ? AND place_id = ?`,
+          args: [blobUrl, computeStoredImageMeta(blobUrl), userId, placeId],
+        });
+        migratedWishlist += 1;
+      } catch {
+        failedWishlistKeys.push(rowKey);
+      }
+    }
+  }
+
+  const status = await getLegacyImageMigrationStatus();
+
+  if (
+    migratedPlaces > 0 ||
+    migratedReviews > 0 ||
+    migratedWishlist > 0 ||
+    uploadedBlobs > 0
+  ) {
+    await recordAdminAuditLog(client, {
+      adminUid,
+      adminName,
+      action: 'admin_migrate_images_to_blob',
+      targetType: 'place',
+      targetId: 'legacy_images_blob_migration',
+      details: {
+        migratedPlaces,
+        migratedReviews,
+        migratedWishlist,
+        uploadedBlobs,
+        totalRemaining: status.totalRemaining,
+      },
+    }).catch(() => {});
+  }
+
+  if (
+    status.totalRemaining === 0 &&
+    (migratedPlaces > 0 || migratedReviews > 0 || migratedWishlist > 0)
+  ) {
+    await client.execute({ sql: 'VACUUM', args: [] }).catch(() => {});
+  }
+
+  return {
+    migratedPlaces,
+    migratedReviews,
+    migratedWishlist,
+    uploadedBlobs,
+    failedReviewIds,
+    failedPlaceIds,
+    failedWishlistKeys,
+    status,
   };
 }
 
@@ -4048,9 +4597,11 @@ export async function importBackupData(
     const oldId = typeof p.id === 'string' ? p.id : '';
     const related = reviewsByPlace.get(oldId) || [];
     const firstRev = related[0];
+    const isCatalog = p.visitStatus === 'catalog' && related.length === 0;
     const isWishlist = p.visitStatus === 'wishlist' && related.length === 0;
+    const isUnreviewed = isCatalog || isWishlist;
     const comment = String(
-      firstRev?.comment || p.latestComment || (isWishlist ? '' : 'Ziyaret notu')
+      firstRev?.comment || p.latestComment || (isUnreviewed ? '' : 'Ziyaret notu')
     ).trim();
     const avgRating = Number(p.avgRating || 0);
     const derivedRating =
@@ -4084,10 +4635,21 @@ export async function importBackupData(
       return true;
     });
 
+    const rawPlacePhotos = Array.isArray(firstRev?.photos)
+      ? firstRev.photos
+      : p.coverImage
+        ? [p.coverImage]
+        : [];
+    const importedPhotos = await resolveMigrationOrImportPhotoList(rawPlacePhotos, userId);
+    const importedReceiptImage = await resolveMigrationOrImportImageUrl(
+      firstRev?.receiptImage,
+      userId
+    );
+
     const { placeId } = await createPlace(userId, authorName, {
       name: p.name,
       category: p.category,
-      visitStatus: isWishlist ? 'wishlist' : 'visited',
+      visitStatus: isCatalog ? 'catalog' : isWishlist ? 'wishlist' : 'visited',
       cuisineType: p.cuisineType,
       cuisineTypes: p.cuisineTypes,
       locationArea: p.locationArea,
@@ -4097,14 +4659,10 @@ export async function importBackupData(
       promoUrl: p.promoUrl,
       extraInfo: p.extraInfo,
       initialRating: derivedRating,
-      initialPriceRating: isWishlist ? undefined : derivedPrice,
-      initialComment: isWishlist ? comment : comment.length >= 2 ? comment : 'Ziyaret notu',
-      photos: Array.isArray(firstRev?.photos)
-        ? firstRev.photos
-        : p.coverImage
-          ? [p.coverImage]
-          : [],
-      receiptImage: firstRev?.receiptImage,
+      initialPriceRating: isUnreviewed ? undefined : derivedPrice,
+      initialComment: isUnreviewed ? comment : comment.length >= 2 ? comment : 'Ziyaret notu',
+      photos: importedPhotos,
+      receiptImage: importedReceiptImage || undefined,
       receiptNote: firstRev?.receiptNote,
       initialSocialUrls: firstRevSocials,
     });
@@ -4119,6 +4677,11 @@ export async function importBackupData(
         seenSocialKeys.add(k);
         return true;
       });
+      const extraPhotos = await resolveMigrationOrImportPhotoList(extraRev.photos, userId);
+      const extraReceiptImage = await resolveMigrationOrImportImageUrl(
+        extraRev.receiptImage,
+        userId
+      );
 
       await addReviewToPlace(userId, authorName, {
         placeId,
@@ -4128,8 +4691,8 @@ export async function importBackupData(
           typeof extraRev.comment === 'string' && extraRev.comment.trim().length >= 2
             ? extraRev.comment
             : 'Ziyaret notu',
-        photos: extraRev.photos,
-        receiptImage: extraRev.receiptImage,
+        photos: extraPhotos,
+        receiptImage: extraReceiptImage || undefined,
         receiptNote: extraRev.receiptNote,
         ...(extraSocials.length > 0 ? { socialUrls: extraSocials } : {}),
       });

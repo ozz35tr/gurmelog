@@ -26,7 +26,12 @@ import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ResilientImage } from './ResilientImage';
 import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../lib/mapsLink';
 import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
-import { getCategoryLabel, type PlaceCategory, type PlaceItem } from '../types/place';
+import {
+  getCategoryLabel,
+  isUnreviewedPlace,
+  type PlaceCategory,
+  type PlaceItem,
+} from '../types/place';
 
 export interface PlaceCardProps {
   place: PlaceItem;
@@ -124,8 +129,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     setImgError(false);
   }, [place.coverImage]);
 
-  const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
-  const visitorCount = !isWishlist
+  const isWishlistOrigin = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+  const isUnreviewed = isUnreviewedPlace(place);
+  const visitorCount = !isUnreviewed
     ? place.visitorCount ?? (place.reviewCount > 0 ? 1 : 0)
     : 0;
   const canToggleAsWishlist = Boolean(actor) && !isMyReviewed;
@@ -254,7 +260,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-zinc-300 tabular-nums">
-            {!isWishlist && place.avgRating > 0 ? (
+            {!isUnreviewed && place.avgRating > 0 ? (
               <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-900 dark:text-zinc-100">
                 <Star className="w-3 h-3 fill-amber-500 text-amber-500 shrink-0" />
                 {place.avgRating.toFixed(1)}
@@ -264,7 +270,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 {statusLabel || 'Keşfet'}
               </span>
             )}
-            {!isWishlist && (place.avgPriceRating ?? 0) > 0 && (
+            {!isUnreviewed && (place.avgPriceRating ?? 0) > 0 && (
               <>
                 <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
                 <PriceRatingDisplay rating={place.avgPriceRating || 0} size="sm" />
@@ -289,7 +295,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
-          {Boolean(actor) && !isWishlist && (
+          {Boolean(actor) && !isUnreviewed && (
             <button
               type="button"
               aria-pressed={isFavorited}
@@ -359,7 +365,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-150 shadow-2xs cursor-pointer ${cardSurfaceClass}`}
     >
       {/* Corner Status Badges */}
-      {!isWishlist && (Boolean(actor) || visualTone === 'visited') && (
+      {!isUnreviewed && (Boolean(actor) || visualTone === 'visited') && (
         <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
           {Boolean(actor) && (
             <button
@@ -452,7 +458,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             className={`relative min-h-[60px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
               visualTone === 'visited'
                 ? 'pr-24'
-                : visualTone === 'wishlist' || (!isWishlist && Boolean(actor))
+                : visualTone === 'wishlist' || (!isUnreviewed && Boolean(actor))
                   ? 'pr-14'
                   : 'pr-4'
             } flex items-center border-b border-[var(--app-border)]`}
@@ -514,7 +520,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               </>
             ) : (
               <>
-                {!isWishlist && isFavorited && (
+                {!isUnreviewed && isFavorited && (
                   <>
                     <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-300 whitespace-nowrap shrink-0">
                       <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" />
@@ -549,7 +555,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
         {/* Rating & Price Row */}
         <div className="flex items-center justify-between gap-2 min-h-[22px]">
-          {isWishlist ? (
+          {isUnreviewed ? (
             actor ? (
               <button
                 type="button"
@@ -557,10 +563,12 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 className={`text-xs font-medium hover:underline text-left cursor-pointer ${
                   visualTone === 'wishlist'
                     ? 'text-orange-700 dark:text-orange-300'
-                    : 'text-slate-600 dark:text-zinc-300'
+                    : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
-                Henüz puanlanmadı · Gidildi olarak işaretle
+                {visualTone === 'wishlist'
+                  ? 'Henüz puanlanmadı · Gidildi olarak işaretle'
+                  : 'Henüz puanlanmadı · Puanla'}
               </button>
             ) : (
               <span className="text-xs text-slate-500 dark:text-zinc-400">
@@ -624,7 +632,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           <p className="text-[13px] text-slate-600 dark:text-zinc-300 leading-relaxed line-clamp-2">
             {place.latestComment ||
               (actor
-                ? isWishlist
+                ? isUnreviewed
                   ? 'Detayları görmek, puanlamak veya yorum bırakmak için dokunun.'
                   : 'İlk yorumunuzu eklemek için dokunun.'
                 : 'Önceki kullanıcı deneyimlerini ve fotoğrafları görmek için dokunun.')}
@@ -643,7 +651,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               </span>
             )}
           </p>
-          {!isWishlist &&
+          {!isUnreviewed &&
             (visitorCount > 0 || (place.favoriteCount ?? 0) > 0 || place.hasReceipt) && (
               <div className="inline-flex items-center gap-2 shrink-0">
                 {visitorCount > 0 && (
@@ -777,7 +785,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             {canDeletePlace && (
               <button
                 type="button"
-                onClick={() => onDelete(place.id, isWishlist)}
+                onClick={() => onDelete(place.id, isWishlistOrigin)}
                 aria-label={`${place.name} kaydını sil`}
                 title="Kaydı Sil"
                 className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
@@ -790,12 +798,12 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               type="button"
               onClick={() => onOpenDetail(place)}
               className={`h-[34px] sm:h-9 shrink-0 px-2.5 sm:px-3 inline-flex items-center justify-center gap-0.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                actor && isWishlist
+                actor && isUnreviewed
                   ? 'border-emerald-600/35 bg-emerald-700 text-white hover:bg-emerald-800'
                   : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] hover:text-emerald-700 dark:hover:text-emerald-300'
               }`}
             >
-              <span>{actor && isWishlist ? 'Puanla' : 'Detay'}</span>
+              <span>{actor && isUnreviewed ? 'Puanla' : 'Detay'}</span>
               <ChevronRight className="w-3.5 h-3.5 opacity-75 shrink-0" />
             </button>
           </div>

@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardPaste,
+  Compass,
   ExternalLink,
   Globe,
   Heart,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { findPotentialDuplicatePlaces } from '../lib/duplicatePlaceCheck';
 import { formatFriendlyFirestoreError } from '../lib/firebase';
-import { compressImageDataUrl } from '../lib/imageUtils';
+import { compressAndUploadImageDataUrl, compressImageDataUrl } from '../lib/imageUtils';
 import {
   extractPromoLinkInput,
   extractSharedMapsInput,
@@ -49,6 +50,7 @@ import {
   PRODUCT_TYPE_PRESETS,
   STORAGE_LIMITS,
   getCategoryLabel,
+  isUnreviewedPlace,
   type PlaceCategory,
   type PlaceItem,
   type VisitStatus,
@@ -95,7 +97,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   theme = 'black',
   userCoords = null,
   onUserCoordsDetected,
-  defaultVisitStatus = 'visited',
+  defaultVisitStatus = 'catalog',
   defaultFavorite = false,
   initialPrefill = null,
   knownRegions = [],
@@ -110,13 +112,23 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 }) => {
   const [modalMode, setModalMode] = useState<'form' | 'map_picker'>('form');
   const [visitStatus, setVisitStatus] = useState<VisitStatus>(
-    actor ? (initialPrefill ? 'wishlist' : defaultVisitStatus) : 'visited'
+    actor
+      ? initialPrefill
+        ? 'catalog'
+        : defaultVisitStatus
+      : defaultVisitStatus === 'visited'
+        ? 'visited'
+        : 'catalog'
   );
   const [isFavorite, setIsFavorite] = useState<boolean>(
     actor ? defaultFavorite : false
   );
 
-  const effectiveVisitStatus: VisitStatus = actor ? visitStatus : 'visited';
+  const effectiveVisitStatus: VisitStatus = actor
+    ? visitStatus
+    : visitStatus === 'visited'
+      ? 'visited'
+      : 'catalog';
 
   const [smartInput, setSmartInput] = useState<string>(
     () =>
@@ -188,7 +200,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [priceRating, setPriceRating] = useState<1 | 2 | 3 | 4 | 5>(3);
   const [ratingTab, setRatingTab] = useState<'venue' | 'price'>('venue');
   const [comment, setComment] = useState(() =>
-    actor && initialPrefill?.noteHint
+    initialPrefill?.noteHint
       ? initialPrefill.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX)
       : ''
   );
@@ -196,6 +208,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [photos, setPhotos] = useState<string[]>([]);
   const [receiptImage, setReceiptImage] = useState('');
   const [receiptNote, setReceiptNote] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [uploadingAutoPhoto, setUploadingAutoPhoto] = useState(false);
+  const uploadingMedia = uploadingPhoto || uploadingReceipt || uploadingAutoPhoto;
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [addedCustomCategories, setAddedCustomCategories] = useState<string[]>([]);
 
@@ -466,7 +482,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
 
     const snippet = data.noteSnippet?.trim() || '';
-    if (snippet && current.effectiveVisitStatus === 'wishlist' && !current.comment.trim()) {
+    if (snippet && current.effectiveVisitStatus !== 'visited' && !current.comment.trim()) {
       setComment((prev) => (prev.trim() ? prev : snippet.slice(0, STORAGE_LIMITS.COMMENT_MAX)));
       filledLabels.push('Not');
     }
@@ -482,22 +498,29 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
     if (canAttachAutoPhoto) {
       filledLabels.push('Fotoğraf');
-      void compressImageDataUrl(rawPhoto)
-        .then((compressed) => {
+      setUploadingAutoPhoto(true);
+      const uploader = actor
+        ? compressAndUploadImageDataUrl(rawPhoto)
+        : compressImageDataUrl(rawPhoto);
+      void uploader
+        .then((nextPhoto) => {
           if (photosTouchedRef.current) return;
           setPhotos((prev) => {
             if (
               prev.length === 0 ||
               (prev.length === 1 && prev[0] === autoFilledPhotoRef.current)
             ) {
-              autoFilledPhotoRef.current = compressed;
-              return [compressed];
+              autoFilledPhotoRef.current = nextPhoto;
+              return [nextPhoto];
             }
             return prev;
           });
         })
         .catch(() => {
-          // Ignore optional photo compression errors
+          // Ignore optional photo compression/upload errors
+        })
+        .finally(() => {
+          setUploadingAutoPhoto(false);
         });
     }
 
@@ -1039,7 +1062,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       autoFilledNameRef.current = titled;
       setName(titled);
     }
-    if (actor && classified.noteHint && effectiveVisitStatus === 'wishlist' && !latestFormRef.current.comment.trim()) {
+    if (classified.noteHint && effectiveVisitStatus !== 'visited' && !latestFormRef.current.comment.trim()) {
       setComment(classified.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX));
     }
 
@@ -1406,6 +1429,25 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
       const shouldMarkFavorite = Boolean(actor && effectiveVisitStatus === 'visited' && isFavorite);
 
+      let submitPhotos = photos;
+      let submitReceiptImage = effectiveVisitStatus === 'visited' ? receiptImage : undefined;
+
+      if (actor) {
+        const preparedPhotos: string[] = [];
+        for (const p of photos) {
+          if (p.startsWith('data:image/')) {
+            preparedPhotos.push(await compressAndUploadImageDataUrl(p));
+          } else {
+            preparedPhotos.push(p);
+          }
+        }
+        submitPhotos = preparedPhotos;
+
+        if (submitReceiptImage && submitReceiptImage.startsWith('data:image/')) {
+          submitReceiptImage = await compressAndUploadImageDataUrl(submitReceiptImage);
+        }
+      }
+
       const placeId = await createPlace(actor, {
         name: trimmedName,
         category: finalCategory,
@@ -1421,8 +1463,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         initialRating: effectiveVisitStatus === 'visited' ? rating : undefined,
         initialPriceRating: effectiveVisitStatus === 'visited' ? priceRating : undefined,
         initialComment: trimmedComment,
-        photos,
-        receiptImage: effectiveVisitStatus === 'visited' ? receiptImage : undefined,
+        photos: submitPhotos,
+        receiptImage: submitReceiptImage,
         receiptNote: effectiveVisitStatus === 'visited' ? receiptNote : undefined,
       });
       onCreated(placeId, effectiveVisitStatus, shouldMarkFavorite);
@@ -1527,7 +1569,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
               <span>
                 {unverifiedEmail
                   ? `Hesabınızın (${unverifiedEmail}) e-posta doğrulaması henüz tamamlanmadı; doğrulayana kadar kayıtlar yalnızca bu cihazda tutulur.`
-                  : 'Giriş yapmadığınız için bu kayıt yalnızca bu cihazda tutulur. Kişisel Gitmek İstiyorum listeniz ve ortak liste için giriş yapabilirsiniz.'}
+                  : 'Giriş yapmadığınız için bu kayıt yalnızca bu cihazda tutulur. Kişisel Gidilecek listeniz ve ortak keşfet listesi için giriş yapabilirsiniz.'}
               </span>
               {onRequestSignIn && (
                 <button
@@ -1552,53 +1594,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                   Paylaşılan bağlantı Gurme Log’a aktarıldı
                 </p>
                 <p className="text-[11px] opacity-90 leading-relaxed">
-                  Mekân adı, bölge, kategori ve harita bilgileri otomatik dolduruluyor. Kaydetmeden önce kontrol edebilirsiniz.
+                  Mekân adı, bölge, kategori ve harita bilgileri otomatik dolduruluyor. En altta kayıt türünü seçip tamamlayabilirsiniz.
                 </p>
               </div>
-            </div>
-          )}
-
-          {/* Liste Durumu: Gittiğim Yer vs Gitmek İstiyorum */}
-          {actor && (
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--app-surface-subtle)] rounded-xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setVisitStatus('visited');
-                  setError(null);
-                }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
-                  effectiveVisitStatus === 'visited'
-                    ? 'bg-sky-600 border-sky-600 text-white shadow-md shadow-sky-600/25 dark:bg-sky-500 dark:border-sky-400 dark:text-white'
-                    : 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100 dark:bg-sky-500/15 dark:border-sky-400/40 dark:text-sky-100 dark:hover:bg-sky-500/25'
-                }`}
-              >
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    effectiveVisitStatus === 'visited' ? 'text-white' : 'text-sky-600 dark:text-sky-300'
-                  }`}
-                />
-                <span>Gittiğim Yer</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setVisitStatus('wishlist');
-                  setError(null);
-                }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
-                  effectiveVisitStatus === 'wishlist'
-                    ? 'bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-500/25 dark:bg-orange-500 dark:border-orange-400 dark:text-white'
-                    : 'bg-orange-50 border-orange-300 text-orange-900 hover:bg-orange-100 dark:bg-orange-500/15 dark:border-orange-400/40 dark:text-orange-100 dark:hover:bg-orange-500/25'
-                }`}
-              >
-                <BookmarkPlus
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    effectiveVisitStatus === 'wishlist' ? 'text-white' : 'text-orange-600 dark:text-orange-300'
-                  }`}
-                />
-                <span>Gitmek İstiyorum</span>
-              </button>
             </div>
           )}
 
@@ -1934,11 +1932,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
               <div className="space-y-2">
                 {duplicateCandidates.map(({ place, strength, reason }) => {
+                  const isPlaceUnreviewed = isUnreviewedPlace(place);
                   const isPlaceWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
                   const isAlreadyInMyWishlist = Boolean(myWishlistPlaceIds?.has(place.id));
                   const isAlreadyReviewed = Boolean(
                     actor &&
-                      ((place.ownerId === actor.uid && place.visitStatus === 'visited') ||
+                      ((place.ownerId === actor.uid && place.visitStatus === 'visited' && !isPlaceUnreviewed) ||
                         myReviewedPlaceIds?.has(place.id))
                   );
                   const isAddingWish = addingWishlistPlaceId === place.id;
@@ -1973,9 +1972,15 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                           </p>
                         </div>
                         <div className="shrink-0 text-right">
-                          {isPlaceWishlist ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-semibold">
-                              Gitmek İstiyorum
+                          {isPlaceUnreviewed ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                isPlaceWishlist
+                                  ? 'bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200'
+                                  : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                              }`}
+                            >
+                              {isPlaceWishlist ? 'Gitmek İstiyorum' : 'Keşfet Kaydı'}
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold tabular-nums">
@@ -2542,6 +2547,90 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             </div>
           )}
 
+          {/* Son Adım · Kayıt Türü Seçimi (Sadece Kayıt / Gidilecek / Gittim) */}
+          <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                Son Adım · Nasıl Kaydedilsin?
+              </span>
+              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                İsteğe bağlı işaretleme
+              </span>
+            </div>
+
+            <div className={`grid ${actor ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 p-1 bg-[var(--app-surface-subtle)] rounded-xl`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setVisitStatus('catalog');
+                  setError(null);
+                }}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                  effectiveVisitStatus === 'catalog'
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-md shadow-emerald-600/25 dark:bg-emerald-500 dark:border-emerald-400'
+                    : 'bg-[var(--app-surface)] border-transparent text-slate-700 dark:text-zinc-200 hover:bg-emerald-50 dark:hover:bg-emerald-500/15'
+                }`}
+              >
+                <Compass
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    effectiveVisitStatus === 'catalog' ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                />
+                <span>Sadece Kayıt</span>
+              </button>
+
+              {actor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisitStatus('wishlist');
+                    setError(null);
+                  }}
+                  className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                    effectiveVisitStatus === 'wishlist'
+                      ? 'bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-500/25 dark:bg-orange-500 dark:border-orange-400'
+                      : 'bg-[var(--app-surface)] border-transparent text-slate-700 dark:text-zinc-200 hover:bg-orange-50 dark:hover:bg-orange-500/15'
+                  }`}
+                >
+                  <BookmarkPlus
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      effectiveVisitStatus === 'wishlist' ? 'text-white' : 'text-orange-600 dark:text-orange-300'
+                    }`}
+                  />
+                  <span>Gidilecek</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setVisitStatus('visited');
+                  setError(null);
+                }}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                  effectiveVisitStatus === 'visited'
+                    ? 'bg-sky-600 border-sky-600 text-white shadow-md shadow-sky-600/25 dark:bg-sky-500 dark:border-sky-400'
+                    : 'bg-[var(--app-surface)] border-transparent text-slate-700 dark:text-zinc-200 hover:bg-sky-50 dark:hover:bg-sky-500/15'
+                }`}
+              >
+                <CheckCircle2
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    effectiveVisitStatus === 'visited' ? 'text-white' : 'text-sky-600 dark:text-sky-300'
+                  }`}
+                />
+                <span>Gittim</span>
+              </button>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
+              {effectiveVisitStatus === 'catalog'
+                ? 'Gidildi veya gidilecek işareti olmadan ortak Keşfet listesinde yayınlanır; istediğiniz zaman işaretleyebilirsiniz.'
+                : effectiveVisitStatus === 'wishlist'
+                  ? 'Mekân sisteme kaydedilir ve kişisel Gideceklerim listenize eklenir.'
+                  : 'Lokanta puanı, fiyat puanı ve yorumunuzla birlikte Gittiklerim listenize eklenir.'}
+            </p>
+          </div>
+
           {/* Lokanta Puanı & Fiyat Puanı Sekmeleri */}
           {effectiveVisitStatus === 'visited' && (
             <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3 space-y-2.5">
@@ -2654,7 +2743,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 {effectiveVisitStatus === 'visited' ? 'Yorum *' : 'Not (İsteğe Bağlı)'}
               </label>
               <div className="flex items-center gap-2">
-                {effectiveVisitStatus === 'wishlist' && (
+                {effectiveVisitStatus !== 'visited' && (
                   <button
                     type="button"
                     onClick={() => void handlePasteNoteFromClipboard()}
@@ -2681,7 +2770,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 if (notePasteHint) setNotePasteHint(null);
               }}
               onPaste={(e) => {
-                if (effectiveVisitStatus !== 'wishlist') return;
+                if (effectiveVisitStatus === 'visited') return;
                 const pasted = e.clipboardData?.getData('text');
                 if (pasted) {
                   e.preventDefault();
@@ -2704,11 +2793,13 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
               placeholder={
                 effectiveVisitStatus === 'visited'
                   ? 'Yemekler, kahve veya ortam nasıldı? Varsa link de ekleyebilirsiniz.'
-                  : 'Neden gitmek istiyorsunuz? (Örn: Kokoreçi meşhurmuş, hafta sonu bakalım)'
+                  : effectiveVisitStatus === 'wishlist'
+                    ? 'Neden gitmek istiyorsunuz? (Örn: Kokoreçi meşhurmuş, hafta sonu bakalım)'
+                    : 'Mekân hakkında kısa bilgi veya not ekleyebilirsiniz (isteğe bağlı).'
               }
               className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 resize-y"
             />
-            {effectiveVisitStatus === 'wishlist' && notePasteHint && (
+            {effectiveVisitStatus !== 'visited' && notePasteHint && (
               <p className="mt-1 text-[11px] text-slate-600 dark:text-zinc-300 bg-[var(--app-surface-subtle)] border border-[var(--app-border)] rounded-lg px-2.5 py-1.5">
                 {notePasteHint}
               </p>
@@ -2758,8 +2849,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                     photosTouchedRef.current = true;
                     setPhotos(next);
                   }}
+                  onProcessingChange={setUploadingPhoto}
                   label={
-                    effectiveVisitStatus === 'wishlist'
+                    effectiveVisitStatus !== 'visited'
                       ? `Mekân Fotoğrafı (İsteğe Bağlı · en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
                       : undefined
                   }
@@ -2771,6 +2863,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                     receiptNote={receiptNote}
                     onImageChange={setReceiptImage}
                     onNoteChange={setReceiptNote}
+                    onProcessingChange={setUploadingReceipt}
                   />
                 )}
               </div>
@@ -2860,34 +2953,40 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
           </div>
 
-          <div className="shrink-0 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-4 sm:px-5 py-3 pb-safe flex items-center gap-3">
+          <div className="shrink-0 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-4 sm:px-5 py-3 pb-safe flex items-center gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[46px] px-5 rounded-xl border border-slate-300 dark:border-zinc-600 bg-slate-100 dark:bg-zinc-800 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+              className="min-h-[52px] px-4 rounded-2xl border border-slate-300 dark:border-zinc-600 bg-slate-100 dark:bg-zinc-800 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               Vazgeç
             </button>
             <button
               type="submit"
-              disabled={submitting || isDuplicateBlocked}
-              className={`flex-1 min-h-[46px] rounded-xl text-white text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+              disabled={submitting || uploadingMedia || isDuplicateBlocked}
+              className={`flex-1 min-h-[52px] px-5 rounded-2xl text-white text-[15px] font-bold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
                 effectiveVisitStatus === 'wishlist'
                   ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-lg shadow-orange-500/30'
-                  : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-lg shadow-emerald-600/30'
+                  : effectiveVisitStatus === 'visited'
+                    ? 'bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 shadow-lg shadow-sky-600/30'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-lg shadow-emerald-600/30'
               }`}
             >
-              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              {(submitting || uploadingMedia) && <Loader2 className="w-4.5 h-4.5 animate-spin" />}
               <span>
                 {submitting
                   ? 'Kaydediliyor...'
-                  : hasExactMatch
-                    ? 'Bu Mekân Zaten Kayıtlı'
-                    : isDuplicateBlocked
-                      ? 'Önce Benzer Kaydı Onaylayın'
-                      : effectiveVisitStatus === 'wishlist'
-                        ? 'Gitmek İstiyorum Listesine Ekle'
-                        : 'Listeye Ekle'}
+                  : uploadingMedia
+                    ? 'Görsel yükleniyor...'
+                    : hasExactMatch
+                      ? 'Bu Mekân Zaten Kayıtlı'
+                      : isDuplicateBlocked
+                        ? 'Önce Benzer Kaydı Onaylayın'
+                        : effectiveVisitStatus === 'wishlist'
+                          ? 'Gidilecek Olarak Kaydet'
+                          : effectiveVisitStatus === 'visited'
+                            ? 'Gittim Olarak Kaydet'
+                            : 'Kaydı Tamamla'}
               </span>
             </button>
           </div>

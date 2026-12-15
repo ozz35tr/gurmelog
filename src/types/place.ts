@@ -14,7 +14,17 @@ export type BuiltInPlaceCategory =
 
 export type PlaceCategory = BuiltInPlaceCategory | (string & {});
 
-export type VisitStatus = 'visited' | 'wishlist';
+export type VisitStatus = 'visited' | 'wishlist' | 'catalog';
+
+export function isUnreviewedPlace(place: {
+  visitStatus?: VisitStatus | string;
+  reviewCount?: number;
+}): boolean {
+  return (
+    (place.visitStatus === 'wishlist' || place.visitStatus === 'catalog') &&
+    Number(place.reviewCount || 0) === 0
+  );
+}
 export type SortField =
   | 'name'
   | 'product'

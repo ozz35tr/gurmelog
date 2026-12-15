@@ -9,11 +9,28 @@ interface ResilientImageProps
   showRetryFallback?: boolean;
 }
 
+function sanitizeImageSrc(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/api/image?') ||
+    trimmed.startsWith('/assets/') ||
+    /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
 function appendRetryParam(src: string, attempt: number): string {
-  if (attempt <= 0) return src;
-  if (!src.startsWith('/api/image?')) return src;
-  const sep = src.includes('?') ? '&' : '?';
-  return `${src}${sep}retry=${attempt}`;
+  const safeSrc = sanitizeImageSrc(src);
+  if (!safeSrc) return '';
+  if (attempt <= 0) return safeSrc;
+  if (!safeSrc.startsWith('/api/image?')) return safeSrc;
+  const sep = safeSrc.includes('?') ? '&' : '?';
+  return `${safeSrc}${sep}retry=${attempt}`;
 }
 
 export const ResilientImage: React.FC<ResilientImageProps> = ({

@@ -20,6 +20,7 @@ export const SERVER_LIMITS = {
   COMMENT_MAX: 1500,
   MAX_PHOTOS: 2,
   MAX_IMAGE_CHARS: 160000,
+  IMAGE_URL_MAX: 1000,
 } as const;
 
 export const BUILT_IN_CATEGORIES: Record<string, string> = {
@@ -185,6 +186,40 @@ export function normalizePhotoList(raw: unknown): string[] {
   const out: string[] = [];
   for (const item of raw) {
     const clean = normalizeImageDataUrl(item);
+    if (clean) out.push(clean);
+    if (out.length >= SERVER_LIMITS.MAX_PHOTOS) break;
+  }
+  return out;
+}
+
+export function normalizePersistedImageUrl(raw: unknown, fieldLabel = 'görsel'): string {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw new HttpError(400, `Geçersiz ${fieldLabel} verisi.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (isBinaryDataImageUrl(trimmed) || /^data:/i.test(trimmed)) {
+    throw new HttpError(
+      400,
+      'Veritabanına base64/dosya verisi doğrudan kaydedilemez. Görseli önce yükleme servisi üzerinden aktarın.'
+    );
+  }
+  if (trimmed.length > SERVER_LIMITS.IMAGE_URL_MAX) {
+    throw new HttpError(400, `${fieldLabel} bağlantısı çok uzun.`);
+  }
+  const safe = normalizeSafeUrl(trimmed, SERVER_LIMITS.IMAGE_URL_MAX);
+  if (!safe) {
+    throw new HttpError(400, `Geçersiz ${fieldLabel} bağlantısı.`);
+  }
+  return safe;
+}
+
+export function normalizePersistedPhotoList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = normalizePersistedImageUrl(item, 'fotoğraf');
     if (clean) out.push(clean);
     if (out.length >= SERVER_LIMITS.MAX_PHOTOS) break;
   }

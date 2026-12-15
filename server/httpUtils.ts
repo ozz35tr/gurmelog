@@ -220,6 +220,155 @@ export async function readJsonBody<T = Record<string, unknown>>(
   });
 }
 
+function readRawRequestBuffer(req: UnifiedRequest, maxBytes: number): Promise<Buffer> {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.byteLength > maxBytes) {
+      return Promise.reject(new HttpError(413, 'Görsel boyutu izin verilen sınırı aşıyor.'));
+    }
+    return Promise.resolve(req.body);
+  }
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'binary') : chunk;
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        req.destroy();
+        reject(new HttpError(413, 'Görsel boyutu izin verilen sınırı aşıyor.'));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      resolve(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => {
+      reject(new HttpError(400, err.message || 'Yüklenen dosya okunamadı.'));
+    });
+  });
+}
+
+function parseMultipartFilePart(
+  rawBody: Buffer,
+  boundary: string
+): { buffer: Buffer; mimeType: string; filename: string } | null {
+  const delimiter = Buffer.from(`--${boundary}`);
+  let cursor = rawBody.indexOf(delimiter);
+  let fallbackCandidate: { buffer: Buffer; mimeType: string; filename: string } | null = null;
+
+  while (cursor !== -1) {
+    let partStart = cursor + delimiter.length;
+    if (rawBody[partStart] === 0x2d && rawBody[partStart + 1] === 0x2d) {
+      break; // Closing boundary `--`
+    }
+    if (rawBody[partStart] === 0x0d && rawBody[partStart + 1] === 0x0a) {
+      partStart += 2;
+    } else if (rawBody[partStart] === 0x0a) {
+      partStart += 1;
+    }
+
+    const nextBoundary = rawBody.indexOf(delimiter, partStart);
+    if (nextBoundary === -1) break;
+
+    let headerEnd = rawBody.indexOf(Buffer.from('\r\n\r\n'), partStart);
+    let headerSepLen = 4;
+    if (headerEnd === -1 || headerEnd > nextBoundary) {
+      headerEnd = rawBody.indexOf(Buffer.from('\n\n'), partStart);
+      headerSepLen = 2;
+    }
+
+    if (headerEnd !== -1 && headerEnd < nextBoundary) {
+      const headersText = rawBody.subarray(partStart, headerEnd).toString('utf8');
+      let dataEnd = nextBoundary;
+      if (rawBody[dataEnd - 2] === 0x0d && rawBody[dataEnd - 1] === 0x0a) {
+        dataEnd -= 2;
+      } else if (rawBody[dataEnd - 1] === 0x0a) {
+        dataEnd -= 1;
+      }
+
+      const contentStart = headerEnd + headerSepLen;
+      const partBuffer =
+        dataEnd >= contentStart ? rawBody.subarray(contentStart, dataEnd) : Buffer.alloc(0);
+
+      const dispMatch = headersText.match(/content-disposition:\s*([^\r\n]+)/i);
+      const disp = dispMatch?.[1] || '';
+      const fieldNameMatch = disp.match(/\bname="([^"]+)"/i);
+      const filenameMatch = disp.match(/\bfilename="([^"]*)"/i);
+      const ctMatch = headersText.match(/content-type:\s*([^\r\n;]+)/i);
+
+      const fieldName = (fieldNameMatch?.[1] || '').trim().toLowerCase();
+      const filename = (filenameMatch?.[1] || '').trim();
+      const mimeType = (ctMatch?.[1] || '').trim().toLowerCase();
+
+      if (partBuffer.byteLength > 0 && (filename || mimeType.startsWith('image/'))) {
+        const candidate = { buffer: partBuffer, mimeType, filename };
+        if (fieldName === 'file' || fieldName === 'image' || fieldName === 'photo') {
+          return candidate;
+        }
+        if (!fallbackCandidate) {
+          fallbackCandidate = candidate;
+        }
+      }
+    }
+
+    cursor = nextBoundary;
+  }
+
+  return fallbackCandidate;
+}
+
+export async function readUploadedFileBuffer(
+  req: UnifiedRequest,
+  maxBytes: number
+): Promise<{ buffer: Buffer; mimeType: string; filename: string }> {
+  const rawCt = req.headers['content-type'];
+  const contentType = (Array.isArray(rawCt) ? rawCt[0] : rawCt || '').trim();
+  const contentTypeLower = contentType.toLowerCase();
+
+  const rawLen = req.headers['content-length'];
+  const declaredLen = Number(Array.isArray(rawLen) ? rawLen[0] : rawLen || '');
+  const multipartAllowance = 64 * 1024;
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes + multipartAllowance) {
+    throw new HttpError(413, 'Görsel boyutu izin verilen sınırı aşıyor (en fazla 4 MB).');
+  }
+
+  if (contentTypeLower.includes('multipart/form-data')) {
+    const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+    const boundary = boundaryMatch?.[1] || boundaryMatch?.[2] || '';
+    if (!boundary) {
+      throw new HttpError(400, 'Geçersiz multipart form verisi.');
+    }
+
+    const rawBody = await readRawRequestBuffer(req, maxBytes + multipartAllowance);
+    const parsed = parseMultipartFilePart(rawBody, boundary);
+    if (!parsed) {
+      throw new HttpError(400, 'Yüklenecek görsel dosyası bulunamadı.');
+    }
+    if (parsed.buffer.byteLength > maxBytes) {
+      throw new HttpError(413, 'Görsel boyutu en fazla 4 MB olabilir.');
+    }
+    return parsed;
+  }
+
+  if (contentTypeLower.startsWith('image/')) {
+    const rawBody = await readRawRequestBuffer(req, maxBytes);
+    const rawName = req.headers['x-filename'];
+    const filename = (Array.isArray(rawName) ? rawName[0] : rawName || 'upload').trim();
+    return {
+      buffer: rawBody,
+      mimeType: contentTypeLower.split(';')[0].trim(),
+      filename,
+    };
+  }
+
+  throw new HttpError(400, 'Görsel yüklemek için geçerli bir görsel dosyası seçin.');
+}
+
 export function getBearerToken(req: UnifiedRequest): string | null {
   const raw = req.headers.authorization;
   const header = Array.isArray(raw) ? raw[0] : raw;

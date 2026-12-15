@@ -12,6 +12,7 @@ export function buildPlaceShareUrl(placeId: string): string {
 }
 
 export function buildPlaceShareText(place: PlaceItem): string {
+  const isCatalog = place.visitStatus === 'catalog' && place.reviewCount === 0;
   const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
   const headerParts = [getCategoryLabel(place.category)];
   if (place.locationArea) {
@@ -20,7 +21,9 @@ export function buildPlaceShareText(place: PlaceItem): string {
 
   const lines: string[] = [`📍 ${place.name} (${headerParts.join(' · ')})`];
 
-  if (isWishlist) {
+  if (isCatalog) {
+    lines.push('🧭 Keşfet Kaydı · Henüz puanlanmadı');
+  } else if (isWishlist) {
     lines.push('🔖 Gitmek İstiyorum Listesi');
   } else {
     const ratingLine = `⭐ Puan: ${place.avgRating.toFixed(1)}/5 (${place.reviewCount} değerlendirme)`;

@@ -48,6 +48,7 @@ import {
   resolveGoogleMapsLink,
   toTurkishTitleCase,
 } from '../lib/mapsLink';
+import { compressAndUploadImageDataUrl } from '../lib/imageUtils';
 import { sharePlaceDetails } from '../lib/sharePlace';
 import {
   addReview,
@@ -71,6 +72,7 @@ import {
   PRODUCT_TYPE_PRESETS,
   STORAGE_LIMITS,
   getCategoryLabel,
+  isUnreviewedPlace,
   type PlaceCategory,
   type PlaceItem,
   type PromoLinkItem,
@@ -159,6 +161,9 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [photos, setPhotos] = useState<string[]>([]);
   const [receiptImage, setReceiptImage] = useState('');
   const [receiptNote, setReceiptNote] = useState('');
+  const [uploadingNewPhoto, setUploadingNewPhoto] = useState(false);
+  const [uploadingNewReceipt, setUploadingNewReceipt] = useState(false);
+  const uploadingNewMedia = uploadingNewPhoto || uploadingNewReceipt;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -175,6 +180,9 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [editReviewPhotos, setEditReviewPhotos] = useState<string[]>([]);
   const [editReviewReceiptImage, setEditReviewReceiptImage] = useState('');
   const [editReviewReceiptNote, setEditReviewReceiptNote] = useState('');
+  const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
+  const [uploadingEditReceipt, setUploadingEditReceipt] = useState(false);
+  const uploadingEditMedia = uploadingEditPhoto || uploadingEditReceipt;
   const [editReviewError, setEditReviewError] = useState<string | null>(null);
   const [savingReviewEdit, setSavingReviewEdit] = useState(false);
 
@@ -269,16 +277,19 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const canAddReview = Boolean(actor);
   const canManagePlace = actor ? place.ownerId === actor.uid || isAdmin : isLocalPlace;
   const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+  const isUnreviewed = isUnreviewedPlace(place);
   const hasUserVisited = Boolean(
-    actor && (place.ownerId === actor.uid || reviews.some((r) => r.ownerId === actor.uid))
+    actor &&
+      ((place.ownerId === actor.uid && place.visitStatus === 'visited') ||
+        reviews.some((r) => r.ownerId === actor.uid))
   );
-  const canRevertToWishlist = !isWishlist && (actor ? hasUserVisited : isLocalPlace);
+  const canRevertToWishlist = !isUnreviewed && (actor ? hasUserVisited : isLocalPlace);
 
   const distinctReviewerCount = new Set(reviews.map((r) => r.ownerId).filter(Boolean)).size;
   const visitorCount =
     !loadingReviews && reviews.length > 0
       ? Math.max(place.visitorCount ?? 0, distinctReviewerCount)
-      : place.visitorCount ?? (isWishlist ? 0 : place.reviewCount > 0 ? 1 : 0);
+      : place.visitorCount ?? (isUnreviewed ? 0 : place.reviewCount > 0 ? 1 : 0);
 
   const hasAnyReceipt = Boolean(
     place.hasReceipt || reviews.some((r) => Boolean(r.receiptImage || r.receiptNote))
@@ -517,13 +528,26 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      let submitPhotos = photos;
+      let submitReceiptImage = receiptImage;
+      if (actor) {
+        const prepared: string[] = [];
+        for (const p of photos) {
+          prepared.push(p.startsWith('data:image/') ? await compressAndUploadImageDataUrl(p) : p);
+        }
+        submitPhotos = prepared;
+        if (submitReceiptImage.startsWith('data:image/')) {
+          submitReceiptImage = await compressAndUploadImageDataUrl(submitReceiptImage);
+        }
+      }
+
       await addReview(actor, {
         placeId: place.id,
         rating,
         priceRating,
         comment: trimmed,
-        photos,
-        receiptImage,
+        photos: submitPhotos,
+        receiptImage: submitReceiptImage,
         receiptNote: receiptNote.trim().slice(0, STORAGE_LIMITS.RECEIPT_NOTE_MAX),
       });
       setComment('');
@@ -584,14 +608,27 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setEditReviewError(null);
     setError(null);
     try {
+      let submitPhotos = editReviewPhotos;
+      let submitReceiptImage = editReviewReceiptImage;
+      if (actor) {
+        const prepared: string[] = [];
+        for (const p of editReviewPhotos) {
+          prepared.push(p.startsWith('data:image/') ? await compressAndUploadImageDataUrl(p) : p);
+        }
+        submitPhotos = prepared;
+        if (submitReceiptImage.startsWith('data:image/')) {
+          submitReceiptImage = await compressAndUploadImageDataUrl(submitReceiptImage);
+        }
+      }
+
       await updateReview(actor, {
         placeId: place.id,
         reviewId: rev.id,
         rating: editReviewRating,
         priceRating: editReviewPriceRating,
         comment: trimmed,
-        photos: editReviewPhotos,
-        receiptImage: editReviewReceiptImage,
+        photos: submitPhotos,
+        receiptImage: submitReceiptImage,
         receiptNote: editReviewReceiptNote.trim().slice(0, STORAGE_LIMITS.RECEIPT_NOTE_MAX),
         socialUrl: '',
         socialUrls: [],
@@ -936,7 +973,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setCoverPhotoError(null);
     setError(null);
     try {
-      await updateCoverImage(actor, place.id, coverPhotoDraft, isWishlist);
+      const nextCover =
+        actor && coverPhotoDraft.startsWith('data:image/')
+          ? await compressAndUploadImageDataUrl(coverPhotoDraft)
+          : coverPhotoDraft;
+      await updateCoverImage(actor, place.id, nextCover, isWishlist);
       setEditingCoverPhoto(false);
     } catch (err) {
       setCoverPhotoError(formatFriendlyFirestoreError(err, 'Mekân fotoğrafı kaydedilemedi.'));
@@ -1409,7 +1450,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           onSubmit={(e) => void handleSubmitReview(e)}
           className="rounded-2xl bg-[var(--app-surface-soft)] border border-emerald-500/40 dark:border-emerald-400/35 p-4 space-y-3.5 shadow-xs"
         >
-          {isWishlist && (
+          {isUnreviewed && (
             <div className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--app-border)]">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1501,6 +1542,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           <PhotoUploader
             photos={photos}
             onChange={setPhotos}
+            onProcessingChange={setUploadingNewPhoto}
             enableGlobalPaste={!editingCoverPhoto && !editingReviewId}
           />
 
@@ -1509,6 +1551,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
             receiptNote={receiptNote}
             onImageChange={setReceiptImage}
             onNoteChange={setReceiptNote}
+            onProcessingChange={setUploadingNewReceipt}
           />
 
           {error && (
@@ -1519,16 +1562,18 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || uploadingNewMedia}
             className="w-full min-h-[44px] rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 flex items-center justify-center gap-2 disabled:opacity-50"
           >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            {(submitting || uploadingNewMedia) && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
               {submitting
                 ? 'Kaydediliyor...'
-                : isWishlist
-                  ? 'Gidildi Olarak Kaydet & Puanla'
-                  : 'Yorumu Kaydet'}
+                : uploadingNewMedia
+                  ? 'Görsel yükleniyor...'
+                  : isUnreviewed
+                    ? 'Gidildi Olarak Kaydet & Puanla'
+                    : 'Yorumu Kaydet'}
             </span>
           </button>
         </form>
@@ -1994,7 +2039,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   </div>
                 ) : null}
 
-            {isWishlist && (
+            {isUnreviewed && (
               actor ? (
                 <div
                   className={`rounded-2xl border p-4 space-y-2.5 ${
@@ -2021,7 +2066,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       <span>
                         {isInUserWishlist
                           ? 'Kişisel Gitmek İstiyorum Listenizde · Henüz puanlanmadı'
-                          : 'Henüz değerlendirme paylaşılmadı'}
+                          : 'Keşfet kaydı · Henüz değerlendirme paylaşılmadı'}
                       </span>
                     </div>
                   </div>
@@ -2096,13 +2141,15 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               )
             )}
 
-            {isWishlist && showReviewForm && renderReviewFormPanel()}
+            {isUnreviewed && showReviewForm && renderReviewFormPanel()}
 
             <div className="space-y-3 pb-4 border-b border-[var(--app-border)]">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {isWishlist ? (
+                {isUnreviewed ? (
                   <span className="text-xs font-medium text-slate-500 dark:text-zinc-400">
-                    {actor ? 'Henüz gidilmedi' : 'Henüz değerlendirme paylaşılmadı'}
+                    {actor && isInUserWishlist
+                      ? 'Henüz gidilmedi'
+                      : 'Henüz değerlendirme paylaşılmadı'}
                   </span>
                 ) : (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -2121,7 +2168,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 )}
               </div>
 
-              {!isWishlist && visitorCount > 0 && (
+              {!isUnreviewed && visitorCount > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50/75 dark:bg-sky-500/12 border border-sky-200/80 dark:border-sky-400/35 px-3 py-2">
                   <div className="inline-flex items-center gap-2 text-xs font-medium text-sky-950 dark:text-sky-100">
                     <Users className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" />
@@ -2144,7 +2191,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 </div>
               )}
 
-              {actor && !isWishlist && !hasUserVisited && (
+              {actor && !isUnreviewed && !hasUserVisited && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/60 dark:bg-orange-500/12 border border-amber-200/80 dark:border-orange-400/35 px-3 py-2">
                   <span className="text-xs text-amber-950 dark:text-orange-100">
                     {isInUserWishlist
@@ -3069,7 +3116,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                           <span>{mergingPlaceOpen ? 'Kapat' : 'Çift Kaydı Birleştir'}</span>
                         </button>
                       )}
-                      {!isWishlist && (place.favoriteCount ?? 0) > 0 && (
+                      {!isUnreviewed && (place.favoriteCount ?? 0) > 0 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -3441,7 +3488,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     </div>
                   )}
 
-                  {confirmClearFavoritesOpen && !isWishlist && (place.favoriteCount ?? 0) > 0 && (
+                  {confirmClearFavoritesOpen && !isUnreviewed && (place.favoriteCount ?? 0) > 0 && (
                     <div className="space-y-2.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-500/25">
                       <p className="text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
                         <span className="font-semibold">{place.name}</span> kaydında görünen{' '}
@@ -3504,7 +3551,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                     Yorumlar ({place.reviewCount})
                   </h3>
-                  {!isWishlist && actor && onToggleFavorite && (
+                  {!isUnreviewed && actor && onToggleFavorite && (
                     <button
                       type="button"
                       aria-pressed={isFavorited}
@@ -3523,7 +3570,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       <span>{isFavorited ? 'Favorimde' : 'Favoriye Ekle'}</span>
                     </button>
                   )}
-                  {!isWishlist && (place.favoriteCount ?? 0) > 0 && (
+                  {!isUnreviewed && (place.favoriteCount ?? 0) > 0 && (
                     isAdmin ? (
                       <button
                         type="button"
@@ -3580,7 +3627,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 )}
               </div>
 
-              {!isWishlist && showReviewForm && renderReviewFormPanel()}
+              {!isUnreviewed && showReviewForm && renderReviewFormPanel()}
 
               {loadingReviews ? (
                 <div className="py-6 flex justify-center text-slate-400 dark:text-zinc-400">
@@ -3680,6 +3727,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                             <PhotoUploader
                               photos={editReviewPhotos}
                               onChange={setEditReviewPhotos}
+                              onProcessingChange={setUploadingEditPhoto}
                               enableGlobalPaste={!editingCoverPhoto}
                             />
                             <ReceiptUploader
@@ -3687,6 +3735,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                               receiptNote={editReviewReceiptNote}
                               onImageChange={setEditReviewReceiptImage}
                               onNoteChange={setEditReviewReceiptNote}
+                              onProcessingChange={setUploadingEditReceipt}
                             />
                             {editReviewError && (
                               <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium break-words">
@@ -3706,11 +3755,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                               </button>
                               <button
                                 type="submit"
-                                disabled={savingReviewEdit}
+                                disabled={savingReviewEdit || uploadingEditMedia}
                                 className="min-h-[40px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center gap-1.5"
                               >
-                                {savingReviewEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                <span>Güncelle</span>
+                                {(savingReviewEdit || uploadingEditMedia) && (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                )}
+                                <span>{uploadingEditMedia ? 'Görsel yükleniyor...' : 'Güncelle'}</span>
                               </button>
                             </div>
                           </div>
@@ -3921,7 +3972,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
             </a>
 
-            {actor && !isWishlist && onToggleFavorite && (
+            {actor && !isUnreviewed && onToggleFavorite && (
               <button
                 type="button"
                 aria-pressed={isFavorited}
@@ -3941,7 +3992,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               </button>
             )}
 
-            {actor && (isWishlist || !hasUserVisited) && onToggleUserWishlist && (
+            {actor && (isUnreviewed || !hasUserVisited) && onToggleUserWishlist && (
               <button
                 type="button"
                 aria-pressed={isInUserWishlist}
@@ -3969,7 +4020,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               >
                 <MessageSquarePlus className="w-4 h-4 shrink-0" />
                 <span className="truncate">
-                  {isWishlist ? 'Gittim & Puanla' : 'Puanla / Yorum'}
+                  {isUnreviewed ? 'Gittim & Puanla' : 'Puanla / Yorum'}
                 </span>
               </button>
             ) : onRequestSignIn ? (

@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { AddPlaceModal, type SelectExistingPlaceOptions } from './components/AddPlaceModal';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
+import { BlobMigrationModal } from './components/BlobMigrationModal';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { GourmandLogo } from './components/GourmandLogo';
@@ -102,12 +103,14 @@ import {
   findUserReviewedPlaceIds,
   importBackupToTurso,
   migrateLegacyPersonalCloudToShared,
+  refreshTursoBootstrap,
   resolveSafeAuthorName,
   type UserReviewLookupCacheEntry,
 } from './lib/tursoService';
 import {
   PRODUCT_TYPE_PRESETS,
   getCategoryLabel,
+  isUnreviewedPlace,
   type PlaceItem,
   type SortDirection,
   type SortField,
@@ -259,6 +262,7 @@ export default function App() {
   const [detailPlace, setDetailPlace] = useState<PlaceItem | null>(null);
   const [detailDraftOptions, setDetailDraftOptions] = useState<SelectExistingPlaceOptions | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [blobMigrationOpen, setBlobMigrationOpen] = useState(false);
   const [pendingSharePrefill, setPendingSharePrefill] = useState<SharedPlacePrefill | null>(() => {
     if (typeof window === 'undefined') return null;
     return readSharedPayloadFromLocation(window.location.search);
@@ -340,7 +344,7 @@ export default function App() {
       'tab:all': {
         title: 'Tümü',
         text: actor
-          ? 'Gidecekleriniz, gittikleriniz, favorileriniz ve henüz gitmediğiniz keşfet mekânları dahil ortak listedeki tüm kayıtları gösterir.'
+          ? 'Gidecekleriniz, gittikleriniz, favorileriniz ve henüz gidildi/gidilecek işareti olmayan keşfet kayıtları dahil ortak listedeki tüm mekânları gösterir.'
           : 'Ortak listedeki tüm mekânları gösterir.',
       },
       'tab:wishlist': {
@@ -357,7 +361,7 @@ export default function App() {
       },
       'tab:explore': {
         title: 'Keşfet',
-        text: 'Başka kullanıcıların gidip değerlendirdiği ve favorilerine eklediği, ancak sizin henüz gitmediğiniz yeni mekânları burada keşfedebilirsiniz.',
+        text: 'Diğer kullanıcıların eklediği veya henüz Gidildi / Gidilecek işareti konulmamış sade mekân kayıtlarını burada keşfedebilirsiniz.',
       },
       'action:near': {
         title: 'Yakınımdakiler',
@@ -369,7 +373,7 @@ export default function App() {
       },
       legend: {
         title: 'Kart Renkleri ve İkonlar',
-        text: 'Mavi kartlar ve mavi tik gittiğiniz mekânları gösterir. İçi dolu kalp favorilerinize eklediklerinizi, içi boş kalp ise gidip henüz favorilemediklerinizi belirtir. Turuncu kartlar gitmek istediklerinizi, nötr kartlar ise henüz gitmediğiniz keşfet mekânlarını gösterir.',
+        text: 'Mavi kartlar ve mavi tik gittiğiniz mekânları gösterir. İçi dolu kalp favorilerinize eklediklerinizi, turuncu kartlar gitmek istediklerinizi, nötr kartlar ise henüz gidildi/gidilecek işareti konulmamış keşfet kayıtlarını gösterir.',
       },
     }),
     [actor]
@@ -1156,8 +1160,7 @@ export default function App() {
   const mineVisitedCount = useMemo(() => {
     if (!actor) return 0;
     return allPlaces.filter((p) => {
-      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
-      if (isWish) return false;
+      if (isUnreviewedPlace(p)) return false;
       return p.ownerId === actor.uid || myReviewedPlaceIds.has(p.id);
     }).length;
   }, [allPlaces, actor, myReviewedPlaceIds]);
@@ -1165,8 +1168,7 @@ export default function App() {
   const myFavoritesCount = useMemo(() => {
     if (!actor) return 0;
     return allPlaces.filter((p) => {
-      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
-      if (isWish) return false;
+      if (isUnreviewedPlace(p)) return false;
       return favoritePlaceIdSet.has(p.id);
     }).length;
   }, [allPlaces, actor, favoritePlaceIdSet]);
@@ -1174,15 +1176,21 @@ export default function App() {
   const exploreCount = useMemo(() => {
     if (!actor) return totalCatalogCount;
     return allPlaces.filter((p) => {
-      const isWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
-      if (isWish) return false;
+      if (p.visitStatus === 'catalog' && p.reviewCount === 0) {
+        return !myWishlistPlaceIds.has(p.id);
+      }
+      if (p.visitStatus === 'wishlist' && p.reviewCount === 0) {
+        return false;
+      }
       return p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
     }).length;
-  }, [allPlaces, actor, myReviewedPlaceIds, totalCatalogCount]);
+  }, [allPlaces, actor, myReviewedPlaceIds, myWishlistPlaceIds, totalCatalogCount]);
 
   const statusScopedPlaces = useMemo(() => {
     return allPlaces.filter((p) => {
-      const isCatalogWish = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+      const isCatalogOnly = p.visitStatus === 'catalog' && p.reviewCount === 0;
+      const isWishOnly = p.visitStatus === 'wishlist' && p.reviewCount === 0;
+      const isUnreviewed = isCatalogOnly || isWishOnly;
 
       if (!actor) {
         return true;
@@ -1194,11 +1202,13 @@ export default function App() {
         case 'wishlist':
           return myWishlistPlaceIds.has(p.id);
         case 'visited':
-          return !isCatalogWish && (p.ownerId === actor.uid || myReviewedPlaceIds.has(p.id));
+          return !isUnreviewed && (p.ownerId === actor.uid || myReviewedPlaceIds.has(p.id));
         case 'favorites':
-          return !isCatalogWish && favoritePlaceIdSet.has(p.id);
+          return !isUnreviewed && favoritePlaceIdSet.has(p.id);
         case 'explore':
-          return !isCatalogWish && p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
+          if (isCatalogOnly) return !myWishlistPlaceIds.has(p.id);
+          if (isWishOnly) return false;
+          return p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
         default:
           return true;
       }
@@ -1669,7 +1679,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
-              className="hidden md:inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="hidden md:inline-flex min-h-[44px] items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-sm hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>Yeni Ekle</span>
@@ -1705,13 +1715,15 @@ export default function App() {
                     {loggedInDisplayName}
                   </span>
                   {actor?.isAdmin && (
-                    <span
-                      title="Yönetici (Admin) Yetkisi Aktif"
-                      className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-lg bg-emerald-700 text-white text-[10px] font-semibold leading-none shrink-0"
+                    <button
+                      type="button"
+                      onClick={() => setBlobMigrationOpen(true)}
+                      title="Yönetici (Admin) Yetkisi Aktif — Eski Fotoğrafları Blob'a Aktar"
+                      className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-semibold leading-none shrink-0 transition-colors cursor-pointer"
                     >
                       <ShieldCheck className="w-3 h-3 shrink-0" />
                       <span>Admin</span>
-                    </span>
+                    </button>
                   )}
                   {unverifiedUser && (
                     <button
@@ -1791,6 +1803,20 @@ export default function App() {
                     <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                     <span>Yedek Yükle</span>
                   </button>
+                  {actor?.isAdmin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setBlobMigrationOpen(true);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
+                    >
+                      <CloudUpload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span>Blob&apos;a Fotoğraf Aktar</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -3022,7 +3048,7 @@ export default function App() {
                     className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap"
                   >
                     <Plus className="w-4 h-4 shrink-0" />
-                    <span>{listFilter === 'wishlist' ? 'Gitmek İstediğim Yer Ekle' : 'Yeni Mekan Ekle'}</span>
+                    <span>Yeni Mekân Ekle</span>
                   </button>
                   {(productFilter !== 'all' ||
                     regionFilter !== 'all' ||
@@ -3086,17 +3112,18 @@ export default function App() {
                 }
               >
                 {sortedAndFilteredPlaces.map(({ place, distanceKm }) => {
-                  const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+                  const isWishlistOrigin = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+                  const isUnreviewed = isUnreviewedPlace(place);
                   const isMyReviewed = actor
                     ? (place.ownerId === actor.uid && place.visitStatus === 'visited') ||
                       myReviewedPlaceIds.has(place.id)
                     : false;
                   const isMarkedWishlist = actor ? myWishlistPlaceIds.has(place.id) : false;
-                  const isFavorited = Boolean(actor && !isWishlist && favoritePlaceIdSet.has(place.id));
+                  const isFavorited = Boolean(actor && !isUnreviewed && favoritePlaceIdSet.has(place.id));
 
                   return (
                     <PlaceCard
-                      key={`${place.id}-${isWishlist ? 'w' : 'v'}-${listDensity}`}
+                      key={`${place.id}-${isWishlistOrigin ? 'w' : place.visitStatus === 'catalog' ? 'c' : 'v'}-${listDensity}`}
                       place={place}
                       distanceKm={distanceKm}
                       actor={actor}
@@ -3137,7 +3164,11 @@ export default function App() {
           userCoords={userCoords}
           onUserCoordsDetected={setUserCoords}
           defaultVisitStatus={
-            actor && listFilter === 'wishlist' ? 'wishlist' : 'visited'
+            actor && listFilter === 'wishlist'
+              ? 'wishlist'
+              : actor && listFilter === 'favorites'
+                ? 'visited'
+                : 'catalog'
           }
           defaultFavorite={Boolean(actor && listFilter === 'favorites')}
           initialPrefill={activeSharePrefill}
@@ -3166,6 +3197,14 @@ export default function App() {
           onCreated={(_createdId, createdStatus, addedFavorite) => {
             setShowAddModal(false);
             setActiveSharePrefill(null);
+            if (createdStatus === 'catalog') {
+              if (actor && listFilter !== 'all' && listFilter !== 'explore') {
+                setListFilter('explore');
+              }
+              setNotice('Mekân Keşfet listesine kaydedildi.');
+              window.setTimeout(() => setNotice(null), 2600);
+              return;
+            }
             if (actor) {
               if (createdStatus === 'wishlist') {
                 setListFilter('wishlist');
@@ -3193,7 +3232,7 @@ export default function App() {
           isInUserWishlist={actor ? myWishlistPlaceIds.has(liveDetailPlace.id) : false}
           isFavorited={
             actor
-              ? !(liveDetailPlace.visitStatus === 'wishlist' && liveDetailPlace.reviewCount === 0) &&
+              ? !isUnreviewedPlace(liveDetailPlace) &&
                 favoritePlaceIdSet.has(liveDetailPlace.id)
               : false
           }
@@ -3334,13 +3373,24 @@ export default function App() {
         onConfirm={handleConfirmDeletePlace}
       />
 
+      <BlobMigrationModal
+        open={blobMigrationOpen}
+        isAdmin={Boolean(actor?.isAdmin)}
+        onClose={() => setBlobMigrationOpen(false)}
+        onCompleted={() => {
+          clearFirestoreReadCaches();
+          void refreshTursoBootstrap(true);
+          setNotice('Eski fotoğraflar Vercel Blob depolamasına aktarıldı.');
+        }}
+      />
+
       {/* Native Mobile App Bottom Navigation Bar */}
       <nav
         aria-label="Mobil hızlı işlemler"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--app-surface-translucent)] backdrop-blur-md border-t border-[var(--app-border)] pb-[env(safe-area-inset-bottom)]"
       >
         {actor ? (
-          <div className="h-[60px] px-1.5 grid grid-cols-5 items-center gap-1">
+          <div className="h-[60px] px-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1">
             <button
               type="button"
               onClick={() => {
@@ -3376,11 +3426,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
-              aria-label="Yeni Mekan Ekle"
-              className="min-h-[44px] mx-0.5 inline-flex items-center justify-center gap-1 px-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold shadow-sm hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap"
+              aria-label="Yeni Mekân Ekle"
+              className="min-h-[50px] -mt-2 px-2.5 inline-flex items-center justify-center gap-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[11px] sm:text-xs font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.97] transition-all whitespace-nowrap cursor-pointer"
             >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>Ekle</span>
+              <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
+              <span>Yeni Ekle</span>
             </button>
 
             <button
@@ -3438,9 +3488,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
-              className="min-h-[44px] flex-[1.4] inline-flex items-center justify-center gap-1.5 px-4 rounded-xl bg-emerald-700 text-white text-sm font-semibold shadow-sm hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap"
+              className="min-h-[50px] -mt-1.5 flex-[1.55] inline-flex items-center justify-center gap-1.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
             >
-              <Plus className="w-4 h-4 shrink-0" />
+              <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
               <span>Yeni Ekle</span>
             </button>
 

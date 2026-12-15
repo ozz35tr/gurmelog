@@ -308,12 +308,17 @@ function computeLocalHasInstagram(place: PlaceItem, reviews: ReviewItem[]): bool
 function normalizePlace(raw: Partial<PlaceItem> & { id: string }): PlaceItem {
   const now = Date.now();
   const category = normalizeCategory(raw.category);
-  const visitStatus: VisitStatus = raw.visitStatus === 'wishlist' ? 'wishlist' : 'visited';
+  const visitStatus: VisitStatus =
+    raw.visitStatus === 'wishlist'
+      ? 'wishlist'
+      : raw.visitStatus === 'catalog'
+        ? 'catalog'
+        : 'visited';
   const { cuisineTypes, cuisineType } = normalizeCuisineTags(raw.cuisineTypes, raw.cuisineType);
   const reviewCount =
     typeof raw.reviewCount === 'number' && Number.isFinite(raw.reviewCount)
       ? raw.reviewCount
-      : visitStatus === 'wishlist'
+      : visitStatus === 'wishlist' || visitStatus === 'catalog'
         ? 0
         : 1;
 
@@ -613,7 +618,12 @@ export async function createLocalPlaceWithInitialReview(input: {
 }): Promise<string> {
   const placeId = generateId();
   const now = Date.now();
-  const visitStatus: VisitStatus = input.visitStatus === 'wishlist' ? 'wishlist' : 'visited';
+  const visitStatus: VisitStatus =
+    input.visitStatus === 'wishlist'
+      ? 'wishlist'
+      : input.visitStatus === 'catalog'
+        ? 'catalog'
+        : 'visited';
 
   const cleanName = toTurkishTitleCase(input.name).slice(0, STORAGE_LIMITS.NAME_MAX);
   const { cuisineTypes, cuisineType } = normalizeCuisineTags(input.cuisineTypes, input.cuisineType);
@@ -635,14 +645,14 @@ export async function createLocalPlaceWithInitialReview(input: {
     .trim()
     .slice(0, STORAGE_LIMITS.RECEIPT_NOTE_MAX);
 
-  if (visitStatus === 'wishlist') {
+  if (visitStatus === 'wishlist' || visitStatus === 'catalog') {
     const place: PlaceItem = {
       id: placeId,
       ownerId: LOCAL_OWNER_ID,
       authorName: 'Bu Cihaz',
       name: cleanName,
       category: normalizeCategory(input.category),
-      visitStatus: 'wishlist',
+      visitStatus,
       cuisineType,
       cuisineTypes,
       locationArea: cleanLocationArea,
@@ -1679,8 +1689,10 @@ export async function importBackupToLocal(jsonText: string): Promise<number> {
     if (!p || typeof p.name !== 'string' || p.name.trim().length < 2) continue;
     const relatedReviews = p.id ? reviewsByPlace.get(p.id) || [] : [];
     const firstRev = relatedReviews[0];
+    const isCatalog = p.visitStatus === 'catalog' && relatedReviews.length === 0;
     const isWishlist = p.visitStatus === 'wishlist' && relatedReviews.length === 0;
-    const comment = (firstRev?.comment || p.latestComment || (isWishlist ? '' : 'Ziyaret notu')).trim();
+    const isUnreviewed = isCatalog || isWishlist;
+    const comment = (firstRev?.comment || p.latestComment || (isUnreviewed ? '' : 'Ziyaret notu')).trim();
     const avg = typeof p.avgRating === 'number' ? p.avgRating : 5;
     const rating: 1 | 2 | 3 | 4 | 5 =
       firstRev?.rating ||
@@ -1714,7 +1726,7 @@ export async function importBackupToLocal(jsonText: string): Promise<number> {
     const placeId = await createLocalPlaceWithInitialReview({
       name: p.name,
       category: normalizeCategory(p.category),
-      visitStatus: isWishlist ? 'wishlist' : 'visited',
+      visitStatus: isCatalog ? 'catalog' : isWishlist ? 'wishlist' : 'visited',
       cuisineType: typeof p.cuisineType === 'string' ? p.cuisineType : '',
       cuisineTypes: Array.isArray(p.cuisineTypes) ? p.cuisineTypes : undefined,
       locationArea: typeof p.locationArea === 'string' ? p.locationArea : '',
@@ -1723,8 +1735,8 @@ export async function importBackupToLocal(jsonText: string): Promise<number> {
       mapsUrl: typeof p.mapsUrl === 'string' ? p.mapsUrl : '',
       promoUrl: typeof p.promoUrl === 'string' ? p.promoUrl : '',
       initialRating: rating,
-      initialPriceRating: isWishlist ? undefined : derivedPriceRating,
-      initialComment: isWishlist ? comment : comment.length >= 2 ? comment : 'Ziyaret notu',
+      initialPriceRating: isUnreviewed ? undefined : derivedPriceRating,
+      initialComment: isUnreviewed ? comment : comment.length >= 2 ? comment : 'Ziyaret notu',
       photos: firstRev?.photos || (p.coverImage ? [p.coverImage] : []),
       initialSocialUrls: firstSocials,
     });

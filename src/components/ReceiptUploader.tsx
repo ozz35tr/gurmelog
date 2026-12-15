@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, Loader2, Receipt, X } from 'lucide-react';
-import { compressImageFile } from '../lib/imageUtils';
+import { auth } from '../lib/firebase';
+import { compressAndUploadImageFile, compressImageFile } from '../lib/imageUtils';
 import { STORAGE_LIMITS } from '../types/place';
 
 interface ReceiptUploaderProps {
@@ -8,6 +9,7 @@ interface ReceiptUploaderProps {
   receiptNote: string;
   onImageChange: (nextImage: string) => void;
   onNoteChange: (nextNote: string) => void;
+  onProcessingChange?: (processing: boolean) => void;
 }
 
 export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
@@ -15,11 +17,16 @@ export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
   receiptNote,
   onImageChange,
   onNoteChange,
+  onProcessingChange,
 }) => {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    onProcessingChange?.(isProcessing);
+  }, [isProcessing, onProcessingChange]);
 
   const handleFile = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -27,8 +34,11 @@ export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
     setIsProcessing(true);
 
     try {
-      const dataUrl = await compressImageFile(files[0]);
-      onImageChange(dataUrl);
+      const isVerifiedSignedIn = Boolean(auth.currentUser && auth.currentUser.emailVerified);
+      const nextImage = isVerifiedSignedIn
+        ? await compressAndUploadImageFile(files[0])
+        : await compressImageFile(files[0]);
+      onImageChange(nextImage);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Belge yüklenirken hata oluştu.');
     } finally {
@@ -64,6 +74,7 @@ export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
           <img
             src={receiptImage}
             alt="Adisyon veya ödeme belgesi"
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
           <button

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ClipboardPaste, ImagePlus, Loader2, X } from 'lucide-react';
-import { compressImageFile } from '../lib/imageUtils';
+import { auth } from '../lib/firebase';
+import { compressAndUploadImageFile, compressImageFile } from '../lib/imageUtils';
 import { STORAGE_LIMITS } from '../types/place';
 
 interface PhotoUploaderProps {
@@ -52,10 +53,13 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
       try {
         const selected = fileList.slice(0, remaining);
         const compressed: string[] = [];
+        const isVerifiedSignedIn = Boolean(auth.currentUser && auth.currentUser.emailVerified);
 
         for (const file of selected) {
-          const dataUrl = await compressImageFile(file);
-          compressed.push(dataUrl);
+          const uploadedOrDataUrl = isVerifiedSignedIn
+            ? await compressAndUploadImageFile(file)
+            : await compressImageFile(file);
+          compressed.push(uploadedOrDataUrl);
         }
 
         if (compressed.length > 0) {

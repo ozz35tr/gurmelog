@@ -1515,8 +1515,10 @@ export async function togglePlaceFavorite(
   place: PlaceItem,
   desiredFavorite?: boolean
 ): Promise<TogglePlaceFavoriteResult> {
-  const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
-  if (isWishlist) {
+  const isUnreviewed =
+    (place.visitStatus === 'wishlist' || place.visitStatus === 'catalog') &&
+    place.reviewCount === 0;
+  if (isUnreviewed) {
     throw new Error('Yalnızca gidilen mekânlar favorilere eklenebilir.');
   }
 
@@ -1734,3 +1736,51 @@ export async function importBackupToTurso(jsonText: string): Promise<number> {
   await refreshTursoBootstrap(true);
   return res.imported;
 }
+
+export interface LegacyImageMigrationStatus {
+  blobConfigured: boolean;
+  placesCount: number;
+  reviewsCount: number;
+  wishlistCount: number;
+  totalRemaining: number;
+}
+
+export interface LegacyImageMigrationBatchResult {
+  migratedPlaces: number;
+  migratedReviews: number;
+  migratedWishlist: number;
+  uploadedBlobs: number;
+  failedReviewIds: string[];
+  failedPlaceIds: string[];
+  failedWishlistKeys: string[];
+  status: LegacyImageMigrationStatus;
+}
+
+export async function fetchLegacyImageMigrationStatus(): Promise<LegacyImageMigrationStatus> {
+  return apiRequest<LegacyImageMigrationStatus>('/api/migrate?action=legacyImagesStatus', {
+    method: 'GET',
+    requireAuth: true,
+  });
+}
+
+export async function runLegacyImageMigrationBatch(options?: {
+  limit?: number;
+  skipPlaceIds?: string[];
+  skipReviewIds?: string[];
+  skipWishlistKeys?: string[];
+}): Promise<LegacyImageMigrationBatchResult> {
+  const result = await apiRequest<LegacyImageMigrationBatchResult>('/api/migrate', {
+    method: 'POST',
+    body: {
+      action: 'migrateImagesToBlob',
+      limit: options?.limit ?? 8,
+      skipPlaceIds: options?.skipPlaceIds ?? [],
+      skipReviewIds: options?.skipReviewIds ?? [],
+      skipWishlistKeys: options?.skipWishlistKeys ?? [],
+    },
+    requireAuth: true,
+  });
+  markRecentServerMutation();
+  return result;
+}
+

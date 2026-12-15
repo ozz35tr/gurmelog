@@ -295,7 +295,7 @@ export async function createPlace(
   }
   return createLocalPlaceWithInitialReview({
     ...input,
-    visitStatus: 'visited',
+    visitStatus: input.visitStatus === 'catalog' ? 'catalog' : 'visited',
   });
 }
 

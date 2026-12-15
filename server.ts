@@ -11,6 +11,7 @@ import {
   handlePlaces,
   handleReviewLikes,
   handleReviews,
+  handleUpload,
   handleWishlist,
 } from './server/apiHandlers.js';
 import {
@@ -29,6 +30,7 @@ async function startServer() {
 
   app.all('/api/bootstrap', (req, res) => void handleBootstrap(req, res));
   app.get('/api/image', (req, res) => void handleImage(req, res));
+  app.all('/api/upload', (req, res) => void handleUpload(req, res));
   app.all('/api/places', (req, res) => void handlePlaces(req, res));
   app.all('/api/reviews', (req, res) => void handleReviews(req, res));
   app.all('/api/favorites', (req, res) => void handleFavorites(req, res));
