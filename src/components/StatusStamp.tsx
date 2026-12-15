@@ -18,7 +18,7 @@ const STAMP_META: Record<StampVariant, { label: string; colorClass: string }> = 
   },
   explore: {
     label: 'KEŞFET',
-    colorClass: 'text-slate-700 dark:text-zinc-300 opacity-[0.24] dark:opacity-[0.30]',
+    colorClass: 'text-[#16525d] dark:text-teal-400 opacity-[0.28] dark:opacity-[0.36]',
   },
 };
 
