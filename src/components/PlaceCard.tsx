@@ -191,6 +191,25 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         ? 'Gidildi'
         : '';
 
+  const stampConfig =
+    visualTone === 'visited'
+      ? {
+          src: '/assets/aistudio/gittim_4bd5e1c0.webp',
+          alt: 'Gittim damgası',
+          imgClass: 'opacity-[0.22] dark:opacity-[0.32] dark:brightness-125',
+        }
+      : visualTone === 'wishlist'
+        ? {
+            src: '/assets/aistudio/gidilecek_1f804f5c.webp',
+            alt: 'Gidilecek damgası',
+            imgClass: 'opacity-[0.24] dark:opacity-[0.30] dark:brightness-110',
+          }
+        : {
+            src: '/assets/aistudio/kesfet_b69b9374.webp',
+            alt: 'Keşfet damgası',
+            imgClass: 'opacity-[0.18] dark:invert dark:opacity-[0.24]',
+          };
+
   const formattedDate = new Date(place.createdAt || place.updatedAt).toLocaleDateString('tr-TR', {
     day: '2-digit',
     month: '2-digit',
@@ -486,9 +505,23 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       </button>
 
       {/* Card Content */}
-      <div className="p-3.5 sm:p-4 flex-1 flex flex-col gap-2">
+      <div className="relative p-3.5 sm:p-4 flex-1 flex flex-col gap-2">
+        {/* Non-intrusive Status Stamp Watermark above the bottom-right Puanla/Detay button */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute bottom-[62px] sm:bottom-[68px] right-3 sm:right-3.5 z-0"
+        >
+          <img
+            src={stampConfig.src}
+            alt={stampConfig.alt}
+            loading="lazy"
+            decoding="async"
+            className={`w-14 h-14 sm:w-16 sm:h-16 object-contain -rotate-12 ${stampConfig.imgClass}`}
+          />
+        </div>
+
         {/* Quiet 1-line Status & Category Kicker */}
-        <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="relative z-[1] flex items-center justify-between gap-2 text-xs">
           <div className={`inline-flex items-center gap-1.5 font-semibold min-w-0 ${statusTextClass}`}>
             {visualTone === 'wishlist' ? (
               <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
@@ -546,7 +579,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
-          className="text-left focus-visible:outline-none group/title cursor-pointer"
+          className="relative z-[1] text-left focus-visible:outline-none group/title cursor-pointer"
         >
           <h3 className="font-display text-[17px] font-bold text-slate-900 dark:text-zinc-50 leading-snug line-clamp-1 group-hover/title:text-emerald-700 dark:group-hover/title:text-emerald-300 transition-colors">
             {place.name}
@@ -554,7 +587,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </button>
 
         {/* Rating & Price Row */}
-        <div className="flex items-center justify-between gap-2 min-h-[22px]">
+        <div className="relative z-[1] flex items-center justify-between gap-2 min-h-[22px]">
           {isUnreviewed ? (
             actor ? (
               <button
@@ -593,7 +626,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </div>
 
         {/* Product & Location Unboxed Metadata */}
-        <div className="space-y-1 text-xs text-slate-700 dark:text-zinc-200">
+        <div className="relative z-[1] space-y-1 text-xs text-slate-700 dark:text-zinc-200">
           {(place.cuisineTypes.length > 0 || actor || canDeletePlace) && (
             <div className="flex items-center gap-1.5 min-w-0">
               {place.cuisineTypes.length > 0 ? (
@@ -627,7 +660,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
-          className="text-left focus-visible:outline-none cursor-pointer"
+          className="relative z-[1] text-left focus-visible:outline-none cursor-pointer"
         >
           <p className="text-[13px] text-slate-600 dark:text-zinc-300 leading-relaxed line-clamp-2">
             {place.latestComment ||
@@ -640,7 +673,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </button>
 
         {/* Author, Visitor & Favorite Count */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+        <div className="relative z-[1] flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
           <p className="truncate min-w-0">
             Ekleyen: {maskAuthorName(place.authorName)}
             {actor && place.ownerId === actor.uid ? ' (Siz)' : ''}
@@ -686,7 +719,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </div>
 
         {/* Unified Single-Row Icon-First Action Bar */}
-        <div className="pt-2.5 mt-auto border-t border-[var(--app-border)] flex items-center justify-between gap-1.5 flex-nowrap">
+        <div className="relative z-[1] pt-2.5 mt-auto border-t border-[var(--app-border)] flex items-center justify-between gap-1.5 flex-nowrap">
           <div className="flex items-center gap-1 shrink-0">
             {hasLink ? (
               <a
