@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
@@ -1599,7 +1600,7 @@ export default function App() {
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--app-bg)] text-slate-900 dark:text-zinc-100">
       {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 pt-safe text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
@@ -1615,7 +1616,7 @@ export default function App() {
         </div>
       )}
       {/* Compact Safe-Area Header */}
-      <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-md border-b border-[var(--app-border)] pt-safe">
+      <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-xl border-b border-[var(--app-border)] pt-safe px-safe select-none">
         <div className="h-14 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             <button
@@ -1757,59 +1758,86 @@ export default function App() {
               </button>
             )}
 
-            {/* Mobile overflow menu for backup import/export */}
+            {/* Mobile overflow button + native iOS Bottom Action Sheet for backup import/export */}
             <div className="relative md:hidden shrink-0" data-mobile-menu="true">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
                 aria-label="Diğer işlemler"
                 aria-expanded={mobileMenuOpen}
-                className="h-[38px] w-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] shrink-0 transition-colors"
+                className="h-[38px] w-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] active:scale-95 shrink-0 transition-all"
               >
                 <MoreVertical className="w-4 h-4" />
               </button>
 
-              {mobileMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-12 w-44 rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-xl p-1.5 z-50 space-y-1"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      void handleExport();
-                    }}
-                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
+              {mobileMenuOpen &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Diğer işlemler"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm animate-ios-backdrop"
                   >
-                    <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span>Yedek İndir</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] text-left"
-                  >
-                    <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span>Yedek Yükle</span>
-                  </button>
-                </div>
-              )}
+                    <div
+                      data-mobile-menu="true"
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full rounded-t-3xl bg-[var(--app-surface)] border-t border-x border-[var(--app-border)] shadow-2xl px-4 pt-3 pb-safe animate-ios-sheet"
+                    >
+                      <div className="pb-3 flex justify-center">
+                        <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
+                      </div>
+                      <p className="px-2 pb-2 text-xs font-semibold text-slate-500 dark:text-zinc-400">
+                        Yedekleme ve Veri İşlemleri
+                      </p>
+                      <div role="menu" className="space-y-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            void handleExport();
+                          }}
+                          className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
+                        >
+                          <Download className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                          <span>Yedek İndir</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            fileInputRef.current?.click();
+                          }}
+                          className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
+                        >
+                          <Upload className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                          <span>Yedek Yükle</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="mt-3 w-full min-h-[46px] rounded-2xl bg-[var(--app-surface-subtle)] text-sm font-semibold text-slate-700 dark:text-zinc-200 hover:opacity-90 active:scale-95 transition-all"
+                      >
+                        Vazgeç
+                      </button>
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4 pb-24 md:pb-12">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12">
         {notice && (
           <div
             role="status"
-            className="fixed bottom-20 md:bottom-6 right-4 left-4 md:left-auto md:max-w-sm z-[60] rounded-xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] text-white dark:text-zinc-100 shadow-lg border border-slate-700 dark:border-[var(--app-border-strong)] px-4 py-2.5 text-xs font-medium"
+            className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-6 right-4 left-4 md:left-auto md:max-w-sm z-[60] rounded-xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] text-white dark:text-zinc-100 shadow-lg border border-slate-700 dark:border-[var(--app-border-strong)] px-4 py-2.5 text-xs font-medium"
           >
             {notice}
           </div>
@@ -3271,7 +3299,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed inset-0 z-[80] bg-[var(--app-bg)]/90 backdrop-blur-md flex items-center justify-center p-6"
+          className="fixed inset-0 z-[80] bg-[var(--app-bg)]/90 backdrop-blur-md flex items-center justify-center p-6 pt-safe pb-safe"
         >
           <div className="w-full max-w-xs rounded-3xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-2xl p-6 text-center space-y-4">
             <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
@@ -3310,7 +3338,7 @@ export default function App() {
         <div
           role="status"
           data-info-tip-panel="true"
-          className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:max-w-md z-[60] rounded-2xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] border border-slate-700 dark:border-[var(--app-border-strong)] text-white dark:text-zinc-100 px-4 py-3 text-xs flex items-start justify-between gap-3 shadow-2xl"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:max-w-md z-[60] rounded-2xl bg-slate-900 dark:bg-[var(--app-surface-subtle)] border border-slate-700 dark:border-[var(--app-border-strong)] text-white dark:text-zinc-100 px-4 py-3 text-xs flex items-start justify-between gap-3 shadow-2xl"
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -3357,23 +3385,27 @@ export default function App() {
       {/* Native Mobile App Bottom Navigation Bar */}
       <nav
         aria-label="Mobil hızlı işlemler"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--app-surface-translucent)] backdrop-blur-md border-t border-[var(--app-border)] pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--app-surface-translucent)] backdrop-blur-xl border-t border-[var(--app-border)] pb-[env(safe-area-inset-bottom,0px)] px-safe select-none shadow-[0_-4px_20px_rgba(0,0,0,0.06)] dark:shadow-[0_-6px_24px_rgba(0,0,0,0.35)]"
       >
         {actor ? (
-          <div className="h-[60px] px-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1">
+          <div className="h-[58px] px-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1">
             <button
               type="button"
               onClick={() => {
                 setListFilter('all');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              aria-current={listFilter === 'all' ? 'page' : undefined}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
                 listFilter === 'all'
-                  ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
+                  ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
-              <Compass className="w-4 h-4 shrink-0" />
+              {listFilter === 'all' && (
+                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+              )}
+              <Compass className="w-[18px] h-[18px] shrink-0" />
               <span>Tümü</span>
             </button>
 
@@ -3383,13 +3415,17 @@ export default function App() {
                 setListFilter('wishlist');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              aria-current={listFilter === 'wishlist' ? 'page' : undefined}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
                 listFilter === 'wishlist'
                   ? 'text-orange-700 dark:text-orange-300 bg-orange-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
-              <Bookmark className="w-4 h-4 shrink-0" />
+              {listFilter === 'wishlist' && (
+                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-orange-500 dark:bg-orange-400" />
+              )}
+              <Bookmark className={`w-[18px] h-[18px] shrink-0 ${listFilter === 'wishlist' ? 'fill-current' : ''}`} />
               <span>Gidilecek</span>
             </button>
 
@@ -3397,7 +3433,7 @@ export default function App() {
               type="button"
               onClick={() => setShowAddModal(true)}
               aria-label="Yeni Mekân Ekle"
-              className="min-h-[50px] -mt-2 px-2.5 inline-flex items-center justify-center gap-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[11px] sm:text-xs font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.97] transition-all whitespace-nowrap cursor-pointer"
+              className="min-h-[46px] -mt-1.5 px-2.5 inline-flex items-center justify-center gap-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
               <span>Ekle</span>
@@ -3409,13 +3445,17 @@ export default function App() {
                 setListFilter('visited');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              aria-current={listFilter === 'visited' ? 'page' : undefined}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
                 listFilter === 'visited'
                   ? 'text-sky-700 dark:text-sky-300 bg-sky-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
-              <Check className="w-4 h-4 shrink-0 stroke-[2.5]" />
+              {listFilter === 'visited' && (
+                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-sky-600 dark:bg-sky-400" />
+              )}
+              <Check className="w-[18px] h-[18px] shrink-0 stroke-[2.5]" />
               <span>Gittim</span>
             </button>
 
@@ -3425,14 +3465,18 @@ export default function App() {
                 setListFilter('favorites');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              aria-current={listFilter === 'favorites' ? 'page' : undefined}
+              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
                 listFilter === 'favorites'
                   ? 'text-rose-600 dark:text-rose-300 bg-rose-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
+              {listFilter === 'favorites' && (
+                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-rose-500 dark:bg-rose-400" />
+              )}
               <Heart
-                className={`w-4 h-4 shrink-0 ${
+                className={`w-[18px] h-[18px] shrink-0 ${
                   listFilter === 'favorites' ? 'fill-rose-500 text-rose-500' : ''
                 }`}
               />
@@ -3445,11 +3489,11 @@ export default function App() {
             </button>
           </div>
         ) : (
-          <div className="h-[60px] px-3 flex items-center justify-around gap-2">
+          <div className="h-[58px] px-3 flex items-center justify-around gap-2">
             <button
               type="button"
               onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10"
+              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 active:scale-95 transition-all"
             >
               <Compass className="w-4 h-4 shrink-0" />
               <span>Keşfet</span>
@@ -3458,7 +3502,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
-              className="min-h-[50px] -mt-1.5 flex-[1.55] inline-flex items-center justify-center gap-1.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+              className="min-h-[46px] -mt-1.5 flex-[1.55] inline-flex items-center justify-center gap-1.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
               <span>Ekle</span>
@@ -3468,7 +3512,7 @@ export default function App() {
               type="button"
               onClick={() => openAuthModal('login')}
               disabled={signingIn}
-              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-50 transition-colors"
+              className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] active:scale-95 disabled:opacity-50 transition-all"
             >
               {signingIn ? (
                 <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400 shrink-0" />

@@ -45,7 +45,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
           createPortal(
             <div
               ref={backdropRef}
-              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4"
+              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4 animate-ios-backdrop"
               role="dialog"
               aria-modal="true"
               aria-labelledby="ios-install-title"
@@ -53,7 +53,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
             >
               <div
                 ref={sheetRef}
-                className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[var(--app-surface)] shadow-2xl border border-[var(--app-border)] overflow-hidden will-change-transform"
+                className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[var(--app-surface)] shadow-2xl border border-[var(--app-border)] overflow-hidden will-change-transform animate-ios-sheet"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div

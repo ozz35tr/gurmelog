@@ -46,7 +46,7 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-950/60 dark:bg-black/75 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-950/60 dark:bg-black/75 backdrop-blur-xs sm:p-4 animate-ios-backdrop"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-delete-title"
@@ -58,7 +58,7 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
       <div
         ref={sheetRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl overflow-hidden overscroll-contain will-change-transform"
+        className="w-full sm:max-w-md bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl overflow-hidden overscroll-contain will-change-transform animate-ios-sheet"
       >
         <div
           ref={headerRef}

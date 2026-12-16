@@ -140,14 +140,14 @@ export const MigrationModal: React.FC<MigrationModalProps> = ({
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4 animate-ios-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="turso-migration-title"
     >
       <div
         ref={sheetRef}
-        className="w-full sm:max-w-lg max-h-[92dvh] bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform"
+        className="w-full sm:max-w-lg max-h-[92dvh] bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform animate-ios-sheet"
       >
         <div
           ref={headerRef}
@@ -190,7 +190,10 @@ export const MigrationModal: React.FC<MigrationModalProps> = ({
           </div>
         </div>
 
-        <div ref={contentScrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4">
+        <div
+          ref={contentScrollRef}
+          className="flex-1 overflow-y-auto overscroll-contain p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4"
+        >
           {/* Turso Live Connection & Counts */}
           <div className="rounded-2xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">

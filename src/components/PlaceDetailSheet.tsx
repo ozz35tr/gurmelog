@@ -1598,7 +1598,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           }
           backdropPointerDownRef.current = false;
         }}
-        className="fixed inset-0 z-50 flex items-end lg:items-stretch lg:justify-end bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-end lg:items-stretch lg:justify-end bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm animate-ios-backdrop"
         role="dialog"
         aria-modal="true"
         aria-labelledby="detail-place-title"
@@ -1608,7 +1608,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           style={!isDesktopDrawer ? { height: `${heightDvh}dvh` } : undefined}
           className={`w-full lg:max-w-lg lg:h-full lg:max-h-full bg-[var(--app-surface)] ${
             isFullHeight ? 'rounded-t-none' : 'rounded-t-3xl'
-          } lg:rounded-none lg:border-l border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-[transform,height]`}
+          } lg:rounded-none lg:border-l border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-[transform,height] animate-ios-sheet lg:animate-ios-drawer`}
         >
           <div
             ref={headerRef}

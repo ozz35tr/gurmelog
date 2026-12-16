@@ -212,7 +212,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm sm:p-4 animate-ios-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
@@ -224,7 +224,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     >
       <div
         ref={sheetRef}
-        className="w-full sm:max-w-md max-h-[92dvh] bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform"
+        className="w-full sm:max-w-md max-h-[92dvh] bg-[var(--app-surface)] rounded-t-3xl sm:rounded-2xl border border-[var(--app-border)] shadow-2xl flex flex-col overflow-hidden will-change-transform animate-ios-sheet"
       >
         <div
           ref={headerRef}
@@ -259,7 +259,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         </div>
 
-        <div ref={contentScrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4">
+        <div
+          ref={contentScrollRef}
+          className="flex-1 overflow-y-auto overscroll-contain p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4"
+        >
           {unverifiedUser ? (
             <div className="space-y-4">
               <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 p-4 space-y-2">
