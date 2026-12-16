@@ -1679,7 +1679,7 @@ export default function App() {
               className="hidden md:inline-flex min-h-[44px] items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-sm hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>Yeni Ekle</span>
+              <span>Ekle</span>
             </button>
 
             {activeAuthUser ? (
@@ -3400,7 +3400,7 @@ export default function App() {
               className="min-h-[50px] -mt-2 px-2.5 inline-flex items-center justify-center gap-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[11px] sm:text-xs font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.97] transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
-              <span>Yeni Ekle</span>
+              <span>Ekle</span>
             </button>
 
             <button
@@ -3461,7 +3461,7 @@ export default function App() {
               className="min-h-[50px] -mt-1.5 flex-[1.55] inline-flex items-center justify-center gap-1.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
-              <span>Yeni Ekle</span>
+              <span>Ekle</span>
             </button>
 
             <button

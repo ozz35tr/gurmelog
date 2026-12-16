@@ -6,7 +6,11 @@ import {
   uploadDataUrlImageToVercelBlob,
 } from './blobStorage.js';
 import { HttpError } from './httpUtils.js';
-import { ensureTursoSchema } from './turso.js';
+import {
+  ensureTursoSchema,
+  isLegacyOzanUidsMarkedDone,
+  markLegacyOzanUidsDone,
+} from './turso.js';
 import {
   assertValidDocId,
   computeStoredImageMeta,
@@ -157,22 +161,25 @@ async function cleanupUnreferencedBlobs(
   if (uniqueBlobUrls.length === 0) return;
 
   const unreferenced: string[] = [];
-  for (const url of uniqueBlobUrls) {
-    try {
-      const refRes = await client.execute({
+  try {
+    const refResults = await client.batch(
+      uniqueBlobUrls.map((url) => ({
         sql: `SELECT
                 EXISTS(SELECT 1 FROM places WHERE cover_image = ?) OR
                 EXISTS(SELECT 1 FROM user_wishlist WHERE cover_image = ?) OR
                 EXISTS(SELECT 1 FROM reviews WHERE receipt_image = ?) OR
                 EXISTS(SELECT 1 FROM reviews WHERE INSTR(photos_json, ?) > 0) AS is_used`,
         args: [url, url, url, url],
-      });
-      if (Number(refRes.rows[0]?.is_used || 0) === 0) {
+      })),
+      'read'
+    );
+    uniqueBlobUrls.forEach((url, idx) => {
+      if (Number(refResults[idx]?.rows[0]?.is_used || 0) === 0) {
         unreferenced.push(url);
       }
-    } catch (err) {
-      console.warn('[Blob Reference Check Warning]', err instanceof Error ? err.message : err);
-    }
+    });
+  } catch (err) {
+    console.warn('[Blob Reference Check Warning]', err instanceof Error ? err.message : err);
   }
 
   if (unreferenced.length > 0) {
@@ -739,17 +746,32 @@ async function recomputePlaceAggregates(
   now = Date.now(),
   preserveUpdatedAt = false
 ): Promise<PlaceDto | null> {
-  const placeRes = await client.execute({
-    sql: `SELECT * FROM places WHERE id = ?`,
-    args: [placeId],
-  });
+  const [placeRes, revRes, favRes] = await client.batch(
+    [
+      {
+        sql: `SELECT * FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT id, place_id, owner_id, author_name, rating, price_rating, comment,
+                     photos_json, receipt_note, social_url, social_urls_json, like_count,
+                     created_at, updated_at,
+                     CASE WHEN receipt_image != '' OR receipt_note != '' THEN 1 ELSE 0 END AS has_receipt_flag
+              FROM reviews
+              WHERE place_id = ?
+              ORDER BY created_at DESC`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
+        args: [placeId],
+      },
+    ],
+    'read'
+  );
   const placeRow = placeRes.rows[0];
   if (!placeRow) return null;
 
-  const revRes = await client.execute({
-    sql: `SELECT * FROM reviews WHERE place_id = ? ORDER BY created_at DESC`,
-    args: [placeId],
-  });
   const reviews = revRes.rows.map((row) => rowToReview(row));
 
   const reviewCount = reviews.length;
@@ -763,7 +785,7 @@ async function recomputePlaceAggregates(
     priceRatingCount > 0 ? Math.round((priceRatingSum / priceRatingCount) * 100) / 100 : 0;
 
   const visitorCount = new Set(reviews.map((r) => r.ownerId).filter(Boolean)).size;
-  const hasReceipt = reviews.some((r) => Boolean(r.receiptImage || r.receiptNote)) ? 1 : 0;
+  const hasReceipt = revRes.rows.some((r) => Number(r.has_receipt_flag || 0) === 1) ? 1 : 0;
   const likeCount = reviews.reduce((acc, r) => acc + Math.max(0, r.likeCount || 0), 0);
   const latestComment = reviews[0]?.comment ?? '';
   const photoReview = reviews.find((r) => r.photos.length > 0);
@@ -793,8 +815,8 @@ async function recomputePlaceAggregates(
     Number(placeRow.created_at || now)
   );
   const hasInstagram = computePlaceHasInstagram(placePromoLinks, reviews) ? 1 : 0;
-
   const coverImageHash = computeStoredImageMeta(coverImage);
+  const favCount = Number(favRes.rows[0]?.cnt || 0);
 
   await client.execute({
     sql: `UPDATE places
@@ -808,6 +830,7 @@ async function recomputePlaceAggregates(
               has_receipt = ?,
               has_instagram = ?,
               like_count = ?,
+              favorite_count = ?,
               latest_comment = ?,
               cover_image = ?,
               cover_image_hash = ?,
@@ -826,6 +849,7 @@ async function recomputePlaceAggregates(
       hasReceipt,
       hasInstagram,
       likeCount,
+      favCount,
       latestComment,
       coverImage,
       coverImageHash,
@@ -836,17 +860,29 @@ async function recomputePlaceAggregates(
     ],
   });
 
-  const favRes = await client.execute({
-    sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
-    args: [placeId],
-  });
-  const favCount = Number(favRes.rows[0]?.cnt || 0);
+  const mergedRow = {
+    ...placeRow,
+    avg_rating: avgRating,
+    review_count: reviewCount,
+    rating_sum: ratingSum,
+    avg_price_rating: avgPriceRating,
+    price_rating_count: priceRatingCount,
+    price_rating_sum: priceRatingSum,
+    visitor_count: visitorCount,
+    has_receipt: hasReceipt,
+    has_instagram: hasInstagram,
+    like_count: likeCount,
+    favorite_count: favCount,
+    latest_comment: latestComment,
+    cover_image: coverImage,
+    cover_image_hash: coverImageHash,
+    cover_image_meta: coverImageHash || coverImage,
+    cover_image_owner_id: coverImageOwnerId,
+    visit_status: nextVisitStatus,
+    updated_at: nextUpdatedAt,
+  } as unknown as Row;
 
-  const refreshed = await client.execute({
-    sql: `SELECT * FROM places WHERE id = ?`,
-    args: [placeId],
-  });
-  return refreshed.rows[0] ? rowToPlace(refreshed.rows[0], favCount, { externalizeImages: true }) : null;
+  return rowToPlace(mergedRow, favCount, { externalizeImages: true });
 }
 
 const OZAN_PRIMARY_UID = 'ZtOc5mHZI6hUKvb6AL4U7CagXb03';
@@ -862,7 +898,10 @@ const globalForRepo = globalThis as unknown as {
 };
 
 async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> {
-  if (globalForRepo._legacyOzanUidsConsolidated) return;
+  if (globalForRepo._legacyOzanUidsConsolidated || isLegacyOzanUidsMarkedDone()) {
+    globalForRepo._legacyOzanUidsConsolidated = true;
+    return;
+  }
   if (!globalForRepo._legacyOzanConsolidationPromise) {
     globalForRepo._legacyOzanConsolidationPromise = (async () => {
       try {
@@ -894,6 +933,7 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
 
         const totalLegacyRows = Number(checkRes.rows[0]?.total || 0);
         if (totalLegacyRows === 0) {
+          await markLegacyOzanUidsDone(client);
           globalForRepo._legacyOzanUidsConsolidated = true;
           return;
         }
@@ -1010,6 +1050,7 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
           await recomputePlaceAggregates(client, pid, Date.now(), true);
         }
 
+        await markLegacyOzanUidsDone(client);
         globalForRepo._legacyOzanUidsConsolidated = true;
       } catch (err) {
         globalForRepo._legacyOzanConsolidationPromise = undefined;
@@ -1073,7 +1114,7 @@ const PUBLIC_PLACE_LIGHT_COLUMNS = `
   p.promo_links_json, p.extra_info, p.cover_image_owner_id,
   p.latest_comment, p.avg_rating, p.review_count, p.rating_sum,
   p.avg_price_rating, p.price_rating_count, p.price_rating_sum,
-  p.visitor_count, p.has_receipt, p.has_instagram, p.like_count,
+  p.visitor_count, p.has_receipt, p.has_instagram, p.like_count, p.favorite_count,
   p.created_at, p.updated_at,
   CASE
     WHEN p.cover_image = '' THEN ''
@@ -1087,13 +1128,8 @@ export async function getPublicPlacesData(): Promise<PlaceDto[]> {
   await ensureLegacyOwnerUidsConsolidated(client);
 
   const res = await client.execute({
-    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}, COALESCE(fc.cnt, 0) AS favorite_count
+    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}
           FROM places p
-          LEFT JOIN (
-            SELECT place_id, COUNT(*) AS cnt
-            FROM place_favorites
-            GROUP BY place_id
-          ) fc ON fc.place_id = p.id
           ORDER BY p.created_at DESC, p.updated_at DESC`,
     args: [],
   });
@@ -1108,42 +1144,45 @@ export async function getUserBootstrapState(
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
 
-  const [wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
-                   w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
-                   w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
-                   w.promo_links_json, w.extra_info, w.cover_image_owner_id,
-                   w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
-                   CASE
-                     WHEN w.cover_image = '' THEN ''
-                     WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
-                     ELSE w.cover_image
-                   END AS cover_image_meta,
-                   CASE
-                     WHEN sp.cover_image IS NULL OR sp.cover_image = '' THEN ''
-                     WHEN sp.cover_image_hash != '' THEN sp.cover_image_hash
-                     ELSE sp.cover_image
-                   END AS shared_cover_image_meta
-            FROM user_wishlist w
-            LEFT JOIN places sp ON sp.id = w.place_id
-            WHERE w.user_id = ?
-            ORDER BY w.created_at DESC, w.updated_at DESC`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
-      args: [userId],
-    }),
-  ]);
+  const [wishlistRes, favRes, reviewedRes, likesRes] = await client.batch(
+    [
+      {
+        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
+                     w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+                     w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
+                     w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                     w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
+                     CASE
+                       WHEN w.cover_image = '' THEN ''
+                       WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
+                       ELSE w.cover_image
+                     END AS cover_image_meta,
+                     CASE
+                       WHEN sp.cover_image IS NULL OR sp.cover_image = '' THEN ''
+                       WHEN sp.cover_image_hash != '' THEN sp.cover_image_hash
+                       ELSE sp.cover_image
+                     END AS shared_cover_image_meta
+              FROM user_wishlist w
+              LEFT JOIN places sp ON sp.id = w.place_id
+              WHERE w.user_id = ?
+              ORDER BY w.created_at DESC, w.updated_at DESC`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
+        args: [userId],
+      },
+    ],
+    'read'
+  );
 
   const sharedPlaceCoverMap = new Map<string, string>();
   for (const row of wishlistRes.rows) {
@@ -1169,20 +1208,15 @@ export async function getBootstrapData(
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
 
-  const placesQuery = client.execute({
-    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}, COALESCE(fc.cnt, 0) AS favorite_count
+  const placesStmt = {
+    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}
           FROM places p
-          LEFT JOIN (
-            SELECT place_id, COUNT(*) AS cnt
-            FROM place_favorites
-            GROUP BY place_id
-          ) fc ON fc.place_id = p.id
           ORDER BY p.created_at DESC, p.updated_at DESC`,
-    args: [],
-  });
+    args: [] as Array<string | number | null>,
+  };
 
   if (!userId) {
-    const res = await placesQuery;
+    const res = await client.execute(placesStmt);
     return {
       places: res.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true })),
       myWishlistPlaces: [],
@@ -1193,38 +1227,41 @@ export async function getBootstrapData(
     };
   }
 
-  const [placesRes, wishlistRes, favRes, reviewedRes, likesRes] = await Promise.all([
-    placesQuery,
-    client.execute({
-      sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
-                   w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
-                   w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
-                   w.promo_links_json, w.extra_info, w.cover_image_owner_id,
-                   w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
-                   CASE
-                     WHEN w.cover_image = '' THEN ''
-                     WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
-                     ELSE w.cover_image
-                   END AS cover_image_meta
-            FROM user_wishlist w
-            LEFT JOIN places sp ON sp.id = w.place_id
-            WHERE w.user_id = ?
-            ORDER BY w.created_at DESC, w.updated_at DESC`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
-      args: [userId],
-    }),
-    client.execute({
-      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
-      args: [userId],
-    }),
-  ]);
+  const [placesRes, wishlistRes, favRes, reviewedRes, likesRes] = await client.batch(
+    [
+      placesStmt,
+      {
+        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
+                     w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+                     w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
+                     w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                     w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
+                     CASE
+                       WHEN w.cover_image = '' THEN ''
+                       WHEN sp.cover_image_hash != '' AND w.cover_image_hash = sp.cover_image_hash THEN w.cover_image_hash
+                       ELSE w.cover_image
+                     END AS cover_image_meta
+              FROM user_wishlist w
+              LEFT JOIN places sp ON sp.id = w.place_id
+              WHERE w.user_id = ?
+              ORDER BY w.created_at DESC, w.updated_at DESC`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT place_id FROM place_favorites WHERE user_id = ?`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT DISTINCT place_id FROM reviews WHERE owner_id = ?`,
+        args: [userId],
+      },
+      {
+        sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
+        args: [userId],
+      },
+    ],
+    'read'
+  );
 
   const sharedPlaceCoverMap = new Map<string, string>();
   for (const row of placesRes.rows) {
@@ -1628,10 +1665,17 @@ async function mergePlacesAsAdmin(
     throw new HttpError(400, 'Aynı mekân kendisiyle birleştirilemez.');
   }
 
-  const [sourceRes, targetRes] = await Promise.all([
-    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [sourcePlaceId] }),
-    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [targetPlaceId] }),
-  ]);
+  const [sourceRes, targetRes, sourceReviewsRes, targetReviewsRes, sourceWishRes] =
+    await client.batch(
+      [
+        { sql: `SELECT * FROM places WHERE id = ?`, args: [sourcePlaceId] },
+        { sql: `SELECT * FROM places WHERE id = ?`, args: [targetPlaceId] },
+        { sql: `SELECT * FROM reviews WHERE place_id = ?`, args: [sourcePlaceId] },
+        { sql: `SELECT id, owner_id FROM reviews WHERE place_id = ?`, args: [targetPlaceId] },
+        { sql: `SELECT user_id FROM user_wishlist WHERE place_id = ?`, args: [sourcePlaceId] },
+      ],
+      'read'
+    );
 
   const sourceRow = sourceRes.rows[0];
   const targetRow = targetRes.rows[0];
@@ -1641,12 +1685,6 @@ async function mergePlacesAsAdmin(
   if (!targetRow) {
     throw new HttpError(404, 'Hedef mekân bulunamadı.');
   }
-
-  const [sourceReviewsRes, targetReviewsRes, sourceWishRes] = await Promise.all([
-    client.execute({ sql: `SELECT * FROM reviews WHERE place_id = ?`, args: [sourcePlaceId] }),
-    client.execute({ sql: `SELECT id, owner_id FROM reviews WHERE place_id = ?`, args: [targetPlaceId] }),
-    client.execute({ sql: `SELECT user_id FROM user_wishlist WHERE place_id = ?`, args: [sourcePlaceId] }),
-  ]);
 
   const targetOwnerId = String(targetRow.owner_id || '');
   const sourceOwnerId = String(sourceRow.owner_id || '');
@@ -1906,13 +1944,13 @@ export async function updatePlace(
     return mergePlacesAsAdmin(client, userId, authorName, placeId, targetPlaceId, now);
   }
 
-  const [placeRes, wishRes] = await Promise.all([
-    client.execute({ sql: `SELECT * FROM places WHERE id = ?`, args: [placeId] }),
-    client.execute({
-      sql: `SELECT * FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
-      args: [userId, placeId],
-    }),
-  ]);
+  const [placeRes, wishRes] = await client.batch(
+    [
+      { sql: `SELECT * FROM places WHERE id = ?`, args: [placeId] },
+      { sql: `SELECT * FROM user_wishlist WHERE user_id = ? AND place_id = ?`, args: [userId, placeId] },
+    ],
+    'read'
+  );
   const placeRow = placeRes.rows[0];
   const wishRow = wishRes.rows[0];
 
@@ -2809,16 +2847,19 @@ export async function deletePlace(
   await ensureLegacyOwnerUidsConsolidated(client);
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
 
-  const [placeRes, wishRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT id, name, owner_id, review_count, cover_image FROM places WHERE id = ?`,
-      args: [placeId],
-    }),
-    client.execute({
-      sql: `SELECT place_id, cover_image FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
-      args: [userId, placeId],
-    }),
-  ]);
+  const [placeRes, wishRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, name, owner_id, review_count, cover_image FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT place_id, cover_image FROM user_wishlist WHERE user_id = ? AND place_id = ?`,
+        args: [userId, placeId],
+      },
+    ],
+    'read'
+  );
 
   const placeRow = placeRes.rows[0];
   const wishRow = wishRes.rows[0];
@@ -2853,16 +2894,19 @@ export async function deletePlace(
     if (placeRow?.cover_image) {
       blobCandidates.push(String(placeRow.cover_image));
     }
-    const [revMediaRes, wishMediaRes] = await Promise.all([
-      client.execute({
-        sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ?`,
-        args: [placeId],
-      }),
-      client.execute({
-        sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
-        args: [placeId],
-      }),
-    ]);
+    const [revMediaRes, wishMediaRes] = await client.batch(
+      [
+        {
+          sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ?`,
+          args: [placeId],
+        },
+        {
+          sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
+          args: [placeId],
+        },
+      ],
+      'read'
+    );
     for (const r of revMediaRes.rows) {
       blobCandidates.push(...parseJsonStringArray(r.photos_json));
       if (r.receipt_image) blobCandidates.push(String(r.receipt_image));
@@ -2917,16 +2961,19 @@ async function assertNoDuplicatePlaceLinks(
   const candidateKeys = new Set(candidateUrls.map((u) => normalizeLinkDedupeKey(u)).filter(Boolean));
   if (candidateKeys.size === 0) return;
 
-  const [placeRes, reviewsRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT promo_url, promo_links_json FROM places WHERE id = ?`,
-      args: [placeId],
-    }),
-    client.execute({
-      sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
-      args: [placeId],
-    }),
-  ]);
+  const [placeRes, reviewsRes] = await client.batch(
+    [
+      {
+        sql: `SELECT promo_url, promo_links_json FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT id, social_url, social_urls_json, comment FROM reviews WHERE place_id = ?`,
+        args: [placeId],
+      },
+    ],
+    'read'
+  );
 
   const placeRow = placeRes.rows[0];
   if (placeRow) {
@@ -3234,16 +3281,19 @@ export async function deleteReviewFromPlace(
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
   const reviewId = assertValidDocId(reviewIdRaw, 'yorum');
 
-  const [existingRes, placeCoverRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT owner_id, author_name, photos_json, receipt_image FROM reviews WHERE id = ? AND place_id = ?`,
-      args: [reviewId, placeId],
-    }),
-    client.execute({
-      sql: `SELECT cover_image, cover_image_owner_id, owner_id FROM places WHERE id = ?`,
-      args: [placeId],
-    }),
-  ]);
+  const [existingRes, placeCoverRes] = await client.batch(
+    [
+      {
+        sql: `SELECT owner_id, author_name, photos_json, receipt_image FROM reviews WHERE id = ? AND place_id = ?`,
+        args: [reviewId, placeId],
+      },
+      {
+        sql: `SELECT cover_image, cover_image_owner_id, owner_id FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+    ],
+    'read'
+  );
   const existing = existingRes.rows[0];
   if (!existing) {
     throw new HttpError(404, 'Silinecek yorum bulunamadı.');
@@ -3329,9 +3379,15 @@ export async function togglePlaceFavorite(
           args: [placeId, userId],
         };
 
-    const [, placeRes, countRes, userFavsRes] = await client.batch(
+    const [, , placeRes, countRes, userFavsRes] = await client.batch(
       [
         mutateStmt,
+        {
+          sql: `UPDATE places
+                SET favorite_count = (SELECT COUNT(*) FROM place_favorites WHERE place_id = ?)
+                WHERE id = ?`,
+          args: [placeId, placeId],
+        },
         {
           sql: `SELECT id, visit_status, review_count FROM places WHERE id = ?`,
           args: [placeId],
@@ -3366,16 +3422,19 @@ export async function togglePlaceFavorite(
     };
   }
 
-  const [placeRes, existingFavRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT id, visit_status, review_count FROM places WHERE id = ?`,
-      args: [placeId],
-    }),
-    client.execute({
-      sql: `SELECT 1 AS ok FROM place_favorites WHERE place_id = ? AND user_id = ?`,
-      args: [placeId, userId],
-    }),
-  ]);
+  const [placeRes, existingFavRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, visit_status, review_count FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT 1 AS ok FROM place_favorites WHERE place_id = ? AND user_id = ?`,
+        args: [placeId, userId],
+      },
+    ],
+    'read'
+  );
 
   const placeRow = placeRes.rows[0];
   if (!placeRow) {
@@ -3391,7 +3450,7 @@ export async function togglePlaceFavorite(
   const currentlyFavorited = existingFavRes.rows.length > 0;
   const targetFavorited = !currentlyFavorited;
 
-  const [, countRes, userFavsRes] = await client.batch(
+  const [, , countRes, userFavsRes] = await client.batch(
     [
       targetFavorited
         ? {
@@ -3402,6 +3461,12 @@ export async function togglePlaceFavorite(
             sql: `DELETE FROM place_favorites WHERE place_id = ? AND user_id = ?`,
             args: [placeId, userId],
           },
+      {
+        sql: `UPDATE places
+              SET favorite_count = (SELECT COUNT(*) FROM place_favorites WHERE place_id = ?)
+              WHERE id = ?`,
+        args: [placeId, placeId],
+      },
       {
         sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE place_id = ?`,
         args: [placeId],
@@ -3430,16 +3495,19 @@ export async function clearPlaceFavoritesAsAdmin(
   await ensureLegacyOwnerUidsConsolidated(client);
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
 
-  const [placeRes, existingFavUsersRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT id, name FROM places WHERE id = ?`,
-      args: [placeId],
-    }),
-    client.execute({
-      sql: `SELECT user_id FROM place_favorites WHERE place_id = ?`,
-      args: [placeId],
-    }),
-  ]);
+  const [placeRes, existingFavUsersRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, name FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT user_id FROM place_favorites WHERE place_id = ?`,
+        args: [placeId],
+      },
+    ],
+    'read'
+  );
 
   const placeRow = placeRes.rows[0];
   if (!placeRow) {
@@ -3450,10 +3518,14 @@ export async function clearPlaceFavoritesAsAdmin(
     .map((r) => String(r.user_id || ''))
     .filter(Boolean);
 
-  const [, userFavsRes] = await client.batch(
+  const [, , userFavsRes] = await client.batch(
     [
       {
         sql: `DELETE FROM place_favorites WHERE place_id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `UPDATE places SET favorite_count = 0 WHERE id = ?`,
         args: [placeId],
       },
       {
@@ -3494,16 +3566,19 @@ export async function toggleReviewLike(
   const placeId = assertValidDocId(placeIdRaw, 'mekân');
   const reviewId = assertValidDocId(reviewIdRaw, 'yorum');
 
-  const [reviewRes, existingLikeRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT id, owner_id FROM reviews WHERE id = ? AND place_id = ?`,
-      args: [reviewId, placeId],
-    }),
-    client.execute({
-      sql: `SELECT 1 AS ok FROM review_likes WHERE review_id = ? AND user_id = ?`,
-      args: [reviewId, userId],
-    }),
-  ]);
+  const [reviewRes, existingLikeRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, owner_id FROM reviews WHERE id = ? AND place_id = ?`,
+        args: [reviewId, placeId],
+      },
+      {
+        sql: `SELECT 1 AS ok FROM review_likes WHERE review_id = ? AND user_id = ?`,
+        args: [reviewId, userId],
+      },
+    ],
+    'read'
+  );
 
   const reviewRow = reviewRes.rows[0];
   if (!reviewRow) {
@@ -3516,46 +3591,44 @@ export async function toggleReviewLike(
   const currentlyLiked = existingLikeRes.rows.length > 0;
   const targetLiked = typeof desiredLiked === 'boolean' ? desiredLiked : !currentlyLiked;
 
+  const writeStmts = [];
   if (targetLiked !== currentlyLiked) {
     if (targetLiked) {
-      await client.execute({
+      writeStmts.push({
         sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
         args: [reviewId, placeId, userId, Date.now()],
       });
     } else {
-      await client.execute({
+      writeStmts.push({
         sql: `DELETE FROM review_likes WHERE review_id = ? AND user_id = ?`,
         args: [reviewId, userId],
       });
     }
   }
-
-  await client.batch(
-    [
-      {
-        sql: `UPDATE reviews
-              SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_id = ?)
-              WHERE id = ?`,
-        args: [reviewId, reviewId],
-      },
-      {
-        sql: `UPDATE places
-              SET like_count = (SELECT COALESCE(SUM(like_count), 0) FROM reviews WHERE place_id = ?)
-              WHERE id = ?`,
-        args: [placeId, placeId],
-      },
-    ],
-    'write'
+  writeStmts.push(
+    {
+      sql: `UPDATE reviews
+            SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_id = ?)
+            WHERE id = ?`,
+      args: [reviewId, reviewId],
+    },
+    {
+      sql: `UPDATE places
+            SET like_count = (SELECT COALESCE(SUM(like_count), 0) FROM reviews WHERE place_id = ?)
+            WHERE id = ?`,
+      args: [placeId, placeId],
+    }
   );
+  await client.batch(writeStmts, 'write');
 
-  const [revCntRes, placeCntRes, userLikesRes] = await Promise.all([
-    client.execute({ sql: `SELECT like_count FROM reviews WHERE id = ?`, args: [reviewId] }),
-    client.execute({ sql: `SELECT like_count FROM places WHERE id = ?`, args: [placeId] }),
-    client.execute({
-      sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
-      args: [userId],
-    }),
-  ]);
+  const [revCntRes, placeCntRes, userLikesRes] = await client.batch(
+    [
+      { sql: `SELECT like_count FROM reviews WHERE id = ?`, args: [reviewId] },
+      { sql: `SELECT like_count FROM places WHERE id = ?`, args: [placeId] },
+      { sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`, args: [userId] },
+    ],
+    'read'
+  );
 
   return {
     liked: targetLiked,
@@ -3755,30 +3828,25 @@ export async function getMigrationCounts(userId?: string | null): Promise<{
   myWishlistCount: number;
 }> {
   const client = await ensureTursoSchema();
-  const [pRes, rRes, fRes, myFRes, myWRes] = await Promise.all([
-    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM places`, args: [] }),
-    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM reviews`, args: [] }),
-    client.execute({ sql: `SELECT COUNT(*) AS cnt FROM place_favorites`, args: [] }),
-    userId
-      ? client.execute({
-          sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE user_id = ?`,
-          args: [userId],
-        })
-      : Promise.resolve({ rows: [{ cnt: 0 }] }),
-    userId
-      ? client.execute({
-          sql: `SELECT COUNT(*) AS cnt FROM user_wishlist WHERE user_id = ?`,
-          args: [userId],
-        })
-      : Promise.resolve({ rows: [{ cnt: 0 }] }),
-  ]);
+  const readStmts = [
+    { sql: `SELECT COUNT(*) AS cnt FROM places`, args: [] as Array<string | number | null> },
+    { sql: `SELECT COUNT(*) AS cnt FROM reviews`, args: [] as Array<string | number | null> },
+    { sql: `SELECT COUNT(*) AS cnt FROM place_favorites`, args: [] as Array<string | number | null> },
+  ];
+  if (userId) {
+    readStmts.push(
+      { sql: `SELECT COUNT(*) AS cnt FROM place_favorites WHERE user_id = ?`, args: [userId] },
+      { sql: `SELECT COUNT(*) AS cnt FROM user_wishlist WHERE user_id = ?`, args: [userId] }
+    );
+  }
+  const results = await client.batch(readStmts, 'read');
 
   return {
-    placesCount: Number(pRes.rows[0]?.cnt || 0),
-    reviewsCount: Number(rRes.rows[0]?.cnt || 0),
-    favoritesCount: Number(fRes.rows[0]?.cnt || 0),
-    myFavoritesCount: Number(myFRes.rows[0]?.cnt || 0),
-    myWishlistCount: Number(myWRes.rows[0]?.cnt || 0),
+    placesCount: Number(results[0]?.rows[0]?.cnt || 0),
+    reviewsCount: Number(results[1]?.rows[0]?.cnt || 0),
+    favoritesCount: Number(results[2]?.rows[0]?.cnt || 0),
+    myFavoritesCount: userId ? Number(results[3]?.rows[0]?.cnt || 0) : 0,
+    myWishlistCount: userId ? Number(results[4]?.rows[0]?.cnt || 0) : 0,
   };
 }
 
@@ -4148,9 +4216,11 @@ export async function migrateChunkToTurso(
 
   const favIds = Array.isArray(chunk.favoritePlaceIds) ? chunk.favoritePlaceIds.slice(0, 500) : [];
   if (favIds.length > 0) {
+    const validFavIds: string[] = [];
     const favStmts = [];
     for (const id of favIds) {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) continue;
+      validFavIds.push(id);
       favStmts.push({
         sql: `INSERT OR IGNORE INTO place_favorites (place_id, user_id, created_at)
               SELECT id, ?, ? FROM places WHERE id = ? AND NOT (visit_status IN ('wishlist', 'catalog') AND review_count = 0)`,
@@ -4159,6 +4229,14 @@ export async function migrateChunkToTurso(
       favoritesUpserted += 1;
     }
     if (favStmts.length > 0) {
+      const uniqueFavIds = Array.from(new Set(validFavIds));
+      const placeholders = uniqueFavIds.map(() => '?').join(', ');
+      favStmts.push({
+        sql: `UPDATE places
+              SET favorite_count = (SELECT COUNT(*) FROM place_favorites pf WHERE pf.place_id = places.id)
+              WHERE id IN (${placeholders})`,
+        args: uniqueFavIds,
+      });
       await client.batch(favStmts, 'write');
     }
   }
@@ -4200,24 +4278,26 @@ export async function exportBackupData(userId?: string | null): Promise<{
 }> {
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
-  const [placesRes, reviewsRes, wishlistRes] = await Promise.all([
-    client.execute({
-      sql: `SELECT p.*, COALESCE(fc.cnt, 0) AS favorite_count
-            FROM places p
-            LEFT JOIN (
-              SELECT place_id, COUNT(*) AS cnt FROM place_favorites GROUP BY place_id
-            ) fc ON fc.place_id = p.id
-            ORDER BY p.updated_at DESC`,
-      args: [],
-    }),
-    client.execute({ sql: `SELECT * FROM reviews ORDER BY created_at DESC`, args: [] }),
-    userId
-      ? client.execute({
-          sql: `SELECT * FROM user_wishlist WHERE user_id = ? ORDER BY updated_at DESC`,
-          args: [userId],
-        })
-      : Promise.resolve({ rows: [] }),
-  ]);
+  const readStmts = [
+    {
+      sql: `SELECT p.* FROM places p ORDER BY p.updated_at DESC`,
+      args: [] as Array<string | number | null>,
+    },
+    {
+      sql: `SELECT * FROM reviews ORDER BY created_at DESC`,
+      args: [] as Array<string | number | null>,
+    },
+  ];
+  if (userId) {
+    readStmts.push({
+      sql: `SELECT * FROM user_wishlist WHERE user_id = ? ORDER BY updated_at DESC`,
+      args: [userId],
+    });
+  }
+  const exportRes = await client.batch(readStmts, 'read');
+  const placesRes = exportRes[0];
+  const reviewsRes = exportRes[1];
+  const wishlistRes = userId ? exportRes[2] : { rows: [] };
 
   const placeMap = new Map<string, PlaceDto>();
   for (const row of placesRes.rows) {

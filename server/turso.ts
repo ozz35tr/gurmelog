@@ -6,11 +6,27 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
+const CURRENT_SCHEMA_VERSION = '2026-12-16-v2';
+export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
+
 const globalForTurso = globalThis as unknown as {
   _tursoClient?: Client;
   _tursoClientUrl?: string;
   _tursoSchemaPromise?: Promise<void>;
+  _legacyOzanUidsMarkedDone?: boolean;
 };
+
+export function isLegacyOzanUidsMarkedDone(): boolean {
+  return Boolean(globalForTurso._legacyOzanUidsMarkedDone);
+}
+
+export async function markLegacyOzanUidsDone(client: Client): Promise<void> {
+  globalForTurso._legacyOzanUidsMarkedDone = true;
+  await client.execute({
+    sql: `INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, '1')`,
+    args: [LEGACY_OZAN_UIDS_META_KEY],
+  });
+}
 
 export function normalizeTursoUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -66,6 +82,10 @@ export function getTursoClient(): Client {
 }
 
 const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS schema_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS places (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -98,6 +118,7 @@ const SCHEMA_STATEMENTS = [
     has_receipt INTEGER NOT NULL DEFAULT 0,
     has_instagram INTEGER NOT NULL DEFAULT 0,
     like_count INTEGER NOT NULL DEFAULT 0,
+    favorite_count INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -188,6 +209,7 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit_logs(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action)`,
 ];
 
 export async function ensureTursoSchema(): Promise<Client> {
@@ -195,20 +217,45 @@ export async function ensureTursoSchema(): Promise<Client> {
   if (!globalForTurso._tursoSchemaPromise) {
     globalForTurso._tursoSchemaPromise = (async () => {
       try {
+        // Fast path for serverless cold starts: 1 PK lookup instead of running 25+ DDL/PRAGMA/scan statements
+        try {
+          const metaRes = await client.execute({
+            sql: `SELECT key, value FROM schema_meta WHERE key IN ('schema_version', ?)`,
+            args: [LEGACY_OZAN_UIDS_META_KEY],
+          });
+          let schemaVersion = '';
+          for (const row of metaRes.rows) {
+            const k = String(row.key || '');
+            const v = String(row.value || '');
+            if (k === 'schema_version') schemaVersion = v;
+            if (k === LEGACY_OZAN_UIDS_META_KEY && v === '1') {
+              globalForTurso._legacyOzanUidsMarkedDone = true;
+            }
+          }
+          if (schemaVersion === CURRENT_SCHEMA_VERSION) {
+            return;
+          }
+        } catch {
+          // schema_meta does not exist yet on a fresh/pre-v2 database; proceed with full schema setup
+        }
+
         await client.batch(
           SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
           'write'
         );
 
-        const [placesCols, wishlistCols, reviewsCols] = await Promise.all([
-          client.execute({ sql: `PRAGMA table_info(places)`, args: [] }),
-          client.execute({ sql: `PRAGMA table_info(user_wishlist)`, args: [] }),
-          client.execute({ sql: `PRAGMA table_info(reviews)`, args: [] }),
-        ]);
+        const [placesColsRes, wishlistColsRes, reviewsColsRes] = await client.batch(
+          [
+            { sql: `PRAGMA table_info(places)`, args: [] },
+            { sql: `PRAGMA table_info(user_wishlist)`, args: [] },
+            { sql: `PRAGMA table_info(reviews)`, args: [] },
+          ],
+          'read'
+        );
 
-        const placesColNames = new Set(placesCols.rows.map((r) => String(r.name || '')));
-        const wishlistColNames = new Set(wishlistCols.rows.map((r) => String(r.name || '')));
-        const reviewsColNames = new Set(reviewsCols.rows.map((r) => String(r.name || '')));
+        const placesColNames = new Set(placesColsRes.rows.map((r) => String(r.name || '')));
+        const wishlistColNames = new Set(wishlistColsRes.rows.map((r) => String(r.name || '')));
+        const reviewsColNames = new Set(reviewsColsRes.rows.map((r) => String(r.name || '')));
 
         const alterStmts = [];
         for (const col of [
@@ -244,6 +291,12 @@ export async function ensureTursoSchema(): Promise<Client> {
         if (addedWishlistHasInstagram) {
           alterStmts.push({
             sql: `ALTER TABLE user_wishlist ADD COLUMN has_instagram INTEGER NOT NULL DEFAULT 0`,
+            args: [],
+          });
+        }
+        if (!placesColNames.has('favorite_count')) {
+          alterStmts.push({
+            sql: `ALTER TABLE places ADD COLUMN favorite_count INTEGER NOT NULL DEFAULT 0`,
             args: [],
           });
         }
@@ -382,11 +435,23 @@ export async function ensureTursoSchema(): Promise<Client> {
           );
         }
 
-        // Remove any invalid empty-uid favorite rows if present
-        await client.execute({
-          sql: `DELETE FROM place_favorites WHERE TRIM(user_id) = ''`,
-          args: [],
-        });
+        // Clean empty-uid favorites and synchronize denormalized places.favorite_count
+        await client.batch(
+          [
+            {
+              sql: `DELETE FROM place_favorites WHERE TRIM(user_id) = ''`,
+              args: [],
+            },
+            {
+              sql: `UPDATE places
+                    SET favorite_count = (
+                      SELECT COUNT(*) FROM place_favorites pf WHERE pf.place_id = places.id
+                    )`,
+              args: [],
+            },
+          ],
+          'write'
+        );
 
         // One-time sentinel-guarded cleanup for stray favorite(s) on "Nafi usta"
         const nafiSentinelRes = await client.execute({
@@ -415,6 +480,10 @@ export async function ensureTursoSchema(): Promise<Client> {
               args: [pid],
             });
             clearedRows += Number(delRes.rowsAffected || 0);
+            await client.execute({
+              sql: `UPDATE places SET favorite_count = 0 WHERE id = ?`,
+              args: [pid],
+            });
           }
           await client.execute({
             sql: `INSERT INTO admin_audit_logs (
@@ -435,6 +504,11 @@ export async function ensureTursoSchema(): Promise<Client> {
             ],
           });
         }
+
+        await client.execute({
+          sql: `INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)`,
+          args: [CURRENT_SCHEMA_VERSION],
+        });
       } catch (err) {
         globalForTurso._tursoSchemaPromise = undefined;
         throw err;

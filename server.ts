@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import {
   handleBackup,
   handleBootstrap,
@@ -46,14 +46,26 @@ async function startServer() {
   app.post('/api/autofill-place', (req, res) => void handleAutofillPlace(req, res));
 
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    let resolvedVite: ViteDevServer | null = null;
+    const vitePromise = createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+    }).then((vite) => {
+      resolvedVite = vite;
+      return vite;
     });
+
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev server:', err);
+      process.exit(1);
+    });
+
+    const getVite = () => (resolvedVite ? Promise.resolve(resolvedVite) : vitePromise);
 
     if (process.env.DISABLE_HMR === 'true') {
       app.get('/@vite/client', async (_req, res, next) => {
         try {
+          const vite = await getVite();
           const result = await vite.transformRequest('/@vite/client');
           if (!result?.code) {
             next();
@@ -72,7 +84,14 @@ async function startServer() {
       });
     }
 
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await getVite();
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
@@ -98,4 +117,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

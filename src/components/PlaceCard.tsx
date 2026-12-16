@@ -212,19 +212,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           if ((e.target as Element).closest('a, button')) return;
           onOpenDetail(place);
         }}
-        className={`relative overflow-hidden group rounded-2xl border p-2.5 sm:p-3 flex items-center gap-3 transition-colors duration-150 shadow-2xs cursor-pointer ${cardSurfaceClass}`}
+        className={`relative overflow-hidden group rounded-2xl border p-2.5 sm:p-3 flex items-stretch gap-3 transition-all duration-200 ease-out shadow-2xs hover:-translate-y-0.5 hover:scale-[1.006] hover:shadow-md dark:hover:shadow-black/35 active:scale-[0.996] cursor-pointer ${cardSurfaceClass}`}
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none select-none absolute right-2 top-1/2 -translate-y-1/2 z-0"
-        >
-          <StatusStamp variant={stampVariant} className="w-11 h-11" />
-        </div>
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
           aria-label={`${place.name} detaylarını aç`}
-          className="relative z-[1] w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border border-[var(--app-border)] shrink-0 flex items-center justify-center bg-gradient-to-br cursor-pointer"
+          className="relative self-center w-[68px] h-[68px] sm:w-[76px] sm:h-[76px] rounded-xl overflow-hidden border border-[var(--app-border)] shrink-0 flex items-center justify-center bg-gradient-to-br cursor-pointer"
         >
           {hasPhoto ? (
             <ResilientImage
@@ -234,7 +228,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               loading="lazy"
               decoding="async"
               onPermanentError={() => setImgError(true)}
-              className="w-full h-full object-cover"
+              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
             />
           ) : (
             <div className={`w-full h-full bg-gradient-to-br ${placeholderSurfaceClass} flex items-center justify-center`}>
@@ -259,112 +253,134 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => onOpenDetail(place)}
-          className="relative z-[1] flex-1 min-w-0 text-left space-y-1 cursor-pointer focus-visible:outline-none"
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 dark:text-zinc-50 truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
-              {place.name}
-            </h3>
-            {isFavorited && (
-              <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" aria-label="Favorim" />
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-zinc-300 tabular-nums">
-            {!isUnreviewed && place.avgRating > 0 ? (
-              <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-900 dark:text-zinc-100">
-                <Star className="w-3 h-3 fill-amber-500 text-amber-500 shrink-0" />
-                {place.avgRating.toFixed(1)}
-              </span>
-            ) : (
-              <span className={`font-medium ${statusTextClass}`}>
-                {statusLabel || 'Keşfet'}
-              </span>
-            )}
-            {!isUnreviewed && (place.avgPriceRating ?? 0) > 0 && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
-                <PriceRatingDisplay rating={place.avgPriceRating || 0} size="sm" />
-              </>
-            )}
-            {place.cuisineTypes.length > 0 && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
-                <span className="truncate max-w-[140px]">{place.cuisineTypes[0]}</span>
-              </>
-            )}
-            {(place.locationArea || distanceKm !== null) && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
-                <span className="truncate max-w-[160px]">
-                  {place.locationArea || categoryLabel}
-                  {distanceKm !== null ? ` (${formatDistanceLabel(distanceKm)})` : ''}
-                </span>
-              </>
-            )}
-          </div>
-        </button>
-
-        <div className="relative z-[1] flex items-center gap-1 shrink-0">
-          {Boolean(actor) && !isUnreviewed && (
+        <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+          {/* Top row: Title + Rating/Meta on left, unobstructed StatusStamp on right */}
+          <div className="flex items-start justify-between gap-2 min-w-0">
             <button
               type="button"
-              aria-pressed={isFavorited}
-              onClick={() => onToggleFavorite(place)}
-              title={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
-              aria-label={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
-              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
-                isFavorited
-                  ? 'border-rose-300 dark:border-rose-400/50 bg-rose-500/10 text-rose-500'
-                  : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-rose-500'
-              }`}
+              onClick={() => onOpenDetail(place)}
+              className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer focus-visible:outline-none"
             >
-              <Heart className={`w-4 h-4 ${isFavorited ? 'fill-rose-500 text-rose-500' : ''}`} />
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 dark:text-zinc-50 truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
+                  {place.name}
+                </h3>
+                {isFavorited && (
+                  <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" aria-label="Favorim" />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600 dark:text-zinc-300 tabular-nums">
+                {!isUnreviewed && place.avgRating > 0 ? (
+                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-900 dark:text-zinc-100">
+                    <Star className="w-3 h-3 fill-amber-500 text-amber-500 shrink-0" />
+                    {place.avgRating.toFixed(1)}
+                  </span>
+                ) : (
+                  <span className={`font-medium ${statusTextClass}`}>
+                    {statusLabel || 'Keşfet'}
+                  </span>
+                )}
+                {!isUnreviewed && (place.avgPriceRating ?? 0) > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                    <PriceRatingDisplay rating={place.avgPriceRating || 0} size="sm" />
+                  </>
+                )}
+                {place.cuisineTypes.length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                    <span className="truncate max-w-[140px]">{place.cuisineTypes[0]}</span>
+                  </>
+                )}
+              </div>
             </button>
-          )}
-          {canToggleAsWishlist && (
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none shrink-0 flex items-center justify-center"
+            >
+              <StatusStamp
+                variant={stampVariant}
+                surface="badge"
+                className="w-10 h-10 sm:w-11 sm:h-11"
+              />
+            </div>
+          </div>
+
+          {/* Bottom row: Location / Category on left, Action buttons on right */}
+          <div className="flex items-center justify-between gap-2 min-w-0 pt-1 border-t border-[var(--app-border)]/65">
             <button
               type="button"
-              aria-pressed={isMarkedWishlist}
-              onClick={() => onToggleWishlist(place)}
-              title={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
-              aria-label={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
-              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
-                isMarkedWishlist
-                  ? 'border-orange-300 dark:border-orange-400/50 bg-orange-500/12 text-orange-600 dark:text-orange-300'
-                  : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-orange-600'
-              }`}
+              onClick={() => onOpenDetail(place)}
+              className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400 min-w-0 text-left cursor-pointer focus-visible:outline-none"
             >
-              {isMarkedWishlist ? (
-                <BookmarkCheck className="w-4 h-4 text-orange-600 dark:text-orange-300" />
-              ) : (
-                <BookmarkPlus className="w-4 h-4" />
+              <MapPin className="w-3 h-3 shrink-0 opacity-75" />
+              <span className="truncate">
+                {place.locationArea || categoryLabel}
+                {distanceKm !== null ? ` · ${formatDistanceLabel(distanceKm)}` : ''}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {Boolean(actor) && !isUnreviewed && (
+                <button
+                  type="button"
+                  aria-pressed={isFavorited}
+                  onClick={() => onToggleFavorite(place)}
+                  title={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                  aria-label={isFavorited ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                  className={`h-8 w-8 sm:h-9 sm:w-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                    isFavorited
+                      ? 'border-rose-300 dark:border-rose-400/50 bg-rose-500/10 text-rose-500'
+                      : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-rose-500'
+                  }`}
+                >
+                  <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isFavorited ? 'fill-rose-500 text-rose-500' : ''}`} />
+                </button>
               )}
-            </button>
-          )}
-          {hasLink && (
-            <a
-              href={place.mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Haritada Aç"
-              aria-label={`${place.name} - Haritada Aç`}
-              className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] flex items-center justify-center transition-colors"
-            >
-              <MapPin className="w-4 h-4" />
-            </a>
-          )}
-          <button
-            type="button"
-            onClick={() => onOpenDetail(place)}
-            aria-label={`${place.name} detaylarını aç`}
-            className="min-h-[40px] min-w-[32px] hidden sm:inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+              {canToggleAsWishlist && (
+                <button
+                  type="button"
+                  aria-pressed={isMarkedWishlist}
+                  onClick={() => onToggleWishlist(place)}
+                  title={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
+                  aria-label={isMarkedWishlist ? 'Listemden çıkar' : 'Gideceklerime ekle'}
+                  className={`h-8 w-8 sm:h-9 sm:w-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                    isMarkedWishlist
+                      ? 'border-orange-300 dark:border-orange-400/50 bg-orange-500/12 text-orange-600 dark:text-orange-300'
+                      : 'border-[var(--app-border)] bg-[var(--app-surface-soft)] text-slate-500 dark:text-zinc-300 hover:text-orange-600'
+                  }`}
+                >
+                  {isMarkedWishlist ? (
+                    <BookmarkCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-600 dark:text-orange-300" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  )}
+                </button>
+              )}
+              {hasLink && (
+                <a
+                  href={place.mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Haritada Aç"
+                  aria-label={`${place.name} - Haritada Aç`}
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-emerald-700 dark:text-emerald-400 hover:bg-[var(--app-surface-subtle)] flex items-center justify-center transition-colors"
+                >
+                  <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenDetail(place)}
+                aria-label={`${place.name} detaylarını aç`}
+                className="h-8 w-6 sm:h-9 sm:w-7 hidden sm:inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
         </div>
       </article>
     );
@@ -376,7 +392,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         if ((e.target as Element).closest('a, button')) return;
         onOpenDetail(place);
       }}
-      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-colors duration-150 shadow-2xs cursor-pointer ${cardSurfaceClass}`}
+      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-all duration-200 ease-out shadow-2xs hover:-translate-y-1 hover:scale-[1.012] hover:shadow-lg dark:hover:shadow-black/40 active:scale-[0.995] cursor-pointer ${cardSurfaceClass}`}
     >
       {/* Corner Status Badges */}
       {!isUnreviewed && (Boolean(actor) || visualTone === 'visited') && (
