@@ -4,8 +4,20 @@ import { HttpError } from './httpUtils.js';
 
 export const MAX_IMAGE_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB (under Vercel 4.5 MB limit)
 
+export function getNormalizedBlobToken(): string | null {
+  const raw = process.env.BLOB_READ_WRITE_TOKEN?.trim() || '';
+  const unquoted = raw.replace(/^["']+|["']+$/g, '').trim();
+  return unquoted || null;
+}
+
+export function getNormalizedBlobStoreId(): string | null {
+  const raw = process.env.BLOB_STORE_ID?.trim() || '';
+  const unquoted = raw.replace(/^["']+|["']+$/g, '').trim();
+  return unquoted || null;
+}
+
 export function isBlobStorageConfigured(): boolean {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+  return Boolean(getNormalizedBlobToken() || getNormalizedBlobStoreId());
 }
 
 export function isVercelBlobUrl(rawUrl: unknown): boolean {
@@ -85,10 +97,12 @@ export async function uploadImageToVercelBlob(params: {
   actorUid: string;
   claimedMime?: string;
 }): Promise<string> {
-  if (!isBlobStorageConfigured()) {
+  const token = getNormalizedBlobToken();
+  const storeId = getNormalizedBlobStoreId();
+  if (!token && !storeId) {
     throw new HttpError(
       503,
-      'Görsel depolama hizmeti (BLOB_READ_WRITE_TOKEN) sunucu ayarlarında tanımlanmamış.'
+      'Görsel depolama hizmeti (BLOB_READ_WRITE_TOKEN veya BLOB_STORE_ID) sunucu ayarlarında tanımlanmamış.'
     );
   }
 
@@ -118,14 +132,53 @@ export async function uploadImageToVercelBlob(params: {
   const safeUid = actorUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'user';
   const pathname = `places/${safeUid}/${crypto.randomUUID()}.${detected.ext}`;
 
-  const blob = await put(pathname, buffer, {
-    access: 'public',
+  const putBaseOptions = {
+    access: 'public' as const,
     contentType: detected.mime,
     addRandomSuffix: true,
     cacheControlMaxAge: 31536000,
-  });
+  };
 
-  return blob.url;
+  try {
+    // Prefer OIDC when BLOB_STORE_ID is present alongside Vercel OIDC, or fall back to explicit token
+    if (token) {
+      try {
+        const blob = await put(pathname, buffer, { ...putBaseOptions, token });
+        return blob.url;
+      } catch (tokenErr) {
+        if (!storeId) {
+          throw tokenErr;
+        }
+        const blob = await put(pathname, buffer, putBaseOptions);
+        return blob.url;
+      }
+    }
+
+    const blob = await put(pathname, buffer, putBaseOptions);
+    return blob.url;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    const lower = rawMsg.toLowerCase();
+    if (
+      lower.includes('access denied') ||
+      lower.includes('valid token') ||
+      lower.includes('unauthorized') ||
+      lower.includes('forbidden') ||
+      lower.includes('oidc')
+    ) {
+      throw new HttpError(
+        503,
+        'Vercel Blob erişimi reddedildi. Vercel panelinde projeyi Redeploy edin (yeni Store ID / OIDC ayarı için) ve Blob Store türünün Public olduğundan emin olun.'
+      );
+    }
+    if (lower.includes('store') && (lower.includes('not found') || lower.includes('suspended'))) {
+      throw new HttpError(
+        503,
+        'Vercel Blob deposu bulunamadı veya askıya alınmış. Storage sekmesinden yeni bir Public Blob Store bağlayın.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function uploadDataUrlImageToVercelBlob(
@@ -147,7 +200,9 @@ export async function uploadDataUrlImageToVercelBlob(
 }
 
 export async function deleteVercelBlobsSafely(urls: Iterable<string>): Promise<void> {
-  if (!isBlobStorageConfigured()) return;
+  const token = getNormalizedBlobToken();
+  const storeId = getNormalizedBlobStoreId();
+  if (!token && !storeId) return;
 
   const targets = Array.from(
     new Set(
@@ -160,6 +215,18 @@ export async function deleteVercelBlobsSafely(urls: Iterable<string>): Promise<v
   if (targets.length === 0) return;
 
   try {
+    if (token) {
+      try {
+        await del(targets, { token });
+        return;
+      } catch (tokenErr) {
+        if (!storeId) {
+          throw tokenErr;
+        }
+        await del(targets);
+        return;
+      }
+    }
     await del(targets);
   } catch (err) {
     console.warn('[Blob Delete Warning]', err instanceof Error ? err.message : err);
