@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Bookmark,
   BookmarkCheck,
   BookmarkPlus,
   Camera,
-  Check,
   CheckCircle2,
   ChevronRight,
   Coffee,
@@ -24,7 +22,7 @@ import {
 import { PriceRatingDisplay } from './PriceRating';
 import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ResilientImage } from './ResilientImage';
-import { StatusStamp, type StampVariant } from './StatusStamp';
+import { StatusRibbonBadge, type StatusRibbonVariant } from './StatusRibbonBadge';
 import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../lib/mapsLink';
 import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
 import {
@@ -192,7 +190,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         ? 'Gidildi'
         : '';
 
-  const stampVariant: StampVariant =
+  const stampVariant: StatusRibbonVariant =
     visualTone === 'visited'
       ? 'visited'
       : visualTone === 'wishlist'
@@ -212,8 +210,10 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           if ((e.target as Element).closest('a, button')) return;
           onOpenDetail(place);
         }}
-        className={`relative overflow-hidden group rounded-2xl border p-2.5 sm:p-3 flex items-stretch gap-3 transition-all duration-200 ease-out shadow-2xs hover:-translate-y-0.5 hover:scale-[1.006] hover:shadow-md dark:hover:shadow-black/35 active:scale-[0.996] cursor-pointer ${cardSurfaceClass}`}
+        className={`relative group rounded-2xl border p-2.5 sm:p-3 flex items-stretch gap-3 transition-all duration-200 ease-out shadow-2xs hover:-translate-y-0.5 hover:scale-[1.006] hover:shadow-md dark:hover:shadow-black/35 active:scale-[0.996] cursor-pointer ${cardSurfaceClass}`}
       >
+        <StatusRibbonBadge variant={stampVariant} compact />
+
         <button
           type="button"
           onClick={() => onOpenDetail(place)}
@@ -235,27 +235,11 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               <CategoryIllustration category={place.category} className="w-5 h-5" />
             </div>
           )}
-          {visualTone === 'visited' && (
-            <span
-              title="Gidildi"
-              className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-sky-600 text-white flex items-center justify-center shadow-xs"
-            >
-              <Check className="w-2.5 h-2.5 stroke-[3]" />
-            </span>
-          )}
-          {visualTone === 'wishlist' && (
-            <span
-              title="Gidilecek"
-              className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-orange-500 text-white flex items-center justify-center shadow-xs"
-            >
-              <Bookmark className="w-2.5 h-2.5 fill-white/30" />
-            </span>
-          )}
         </button>
 
         <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-          {/* Top row: Title + Rating/Meta on left, unobstructed StatusStamp on right */}
-          <div className="flex items-start justify-between gap-2 min-w-0">
+          {/* Top row: Title + Rating/Meta with right clearance for top-right folded corner ribbon */}
+          <div className="flex items-start justify-between gap-2 min-w-0 pr-[62px]">
             <button
               type="button"
               onClick={() => onOpenDetail(place)}
@@ -295,17 +279,6 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 )}
               </div>
             </button>
-
-            <div
-              aria-hidden="true"
-              className="pointer-events-none select-none shrink-0 flex items-center justify-center"
-            >
-              <StatusStamp
-                variant={stampVariant}
-                surface="badge"
-                className="w-10 h-10 sm:w-11 sm:h-11"
-              />
-            </div>
           </div>
 
           {/* Bottom row: Location / Category on left, Action buttons on right */}
@@ -392,62 +365,44 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         if ((e.target as Element).closest('a, button')) return;
         onOpenDetail(place);
       }}
-      className={`relative group rounded-2xl border overflow-hidden flex flex-col transition-all duration-200 ease-out shadow-2xs hover:-translate-y-1 hover:scale-[1.012] hover:shadow-lg dark:hover:shadow-black/40 active:scale-[0.995] cursor-pointer ${cardSurfaceClass}`}
+      className={`relative group rounded-2xl border flex flex-col transition-all duration-200 ease-out shadow-2xs hover:-translate-y-1 hover:scale-[1.012] hover:shadow-lg dark:hover:shadow-black/40 active:scale-[0.995] cursor-pointer ${cardSurfaceClass}`}
     >
-      {/* Corner Status Badges */}
-      {!isUnreviewed && (Boolean(actor) || visualTone === 'visited') && (
-        <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
-          {Boolean(actor) && (
-            <button
-              type="button"
-              aria-pressed={isFavorited}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleFavorite(place);
-              }}
-              title={
-                isFavorited
-                  ? 'Favorilerimde — kaldırmak için dokunun'
-                  : 'Beğen — Favorilerime ekle'
-              }
-              aria-label={
-                isFavorited
-                  ? `${place.name} kaydını favorilerimden çıkar`
-                  : `${place.name} kaydını favorilerime ekle`
-              }
-              className={`w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 cursor-pointer ${
-                isFavorited
-                  ? 'bg-white/95 dark:bg-zinc-900/90 border-rose-300 dark:border-rose-400/55 text-rose-500 hover:scale-105'
-                  : 'bg-white/85 dark:bg-zinc-900/75 border-white/75 dark:border-white/25 text-slate-600 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-500'
-              }`}
-            >
-              <Heart
-                className={`w-4.5 h-4.5 transition-transform duration-150 ${
-                  isFavorited ? 'fill-rose-500 text-rose-500 scale-110' : ''
-                }`}
-              />
-            </button>
-          )}
-          {visualTone === 'visited' && (
-            <div
-              title="Gidildi"
-              aria-label="Durum: Gidildi"
-              className="pointer-events-none w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center bg-sky-600/95 text-white border-white/60 dark:border-white/25"
-            >
-              <Check className="w-4.5 h-4.5 stroke-[2.75]" />
-            </div>
-          )}
-        </div>
-      )}
+      {/* Top-Right 3D Folded Corner Status Badge */}
+      <StatusRibbonBadge variant={stampVariant} />
 
-      {visualTone === 'wishlist' && (
-        <div
-          title={statusLabel}
-          aria-label={`Durum: ${statusLabel}`}
-          className="pointer-events-none absolute top-2.5 right-2.5 z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center bg-orange-500/95 text-white border-white/60 dark:border-white/25"
+      {/* Interactive Favorite Button (repositioned cleanly away from top-right ribbon) */}
+      {!isUnreviewed && Boolean(actor) && (
+        <button
+          type="button"
+          aria-pressed={isFavorited}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(place);
+          }}
+          title={
+            isFavorited
+              ? 'Favorilerimde — kaldırmak için dokunun'
+              : 'Beğen — Favorilerime ekle'
+          }
+          aria-label={
+            isFavorited
+              ? `${place.name} kaydını favorilerimden çıkar`
+              : `${place.name} kaydını favorilerime ekle`
+          }
+          className={`absolute z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 cursor-pointer right-[80px] ${
+            hasPhoto ? 'top-2.5' : 'top-3'
+          } ${
+            isFavorited
+              ? 'bg-white/95 dark:bg-zinc-900/90 border-rose-300 dark:border-rose-400/55 text-rose-500 hover:scale-105'
+              : 'bg-white/85 dark:bg-zinc-900/75 border-white/75 dark:border-white/25 text-slate-600 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-500'
+          }`}
         >
-          <Bookmark className="w-4.5 h-4.5 fill-white/25" />
-        </div>
+          <Heart
+            className={`w-4.5 h-4.5 transition-transform duration-150 ${
+              isFavorited ? 'fill-rose-500 text-rose-500 scale-110' : ''
+            }`}
+          />
+        </button>
       )}
 
       {/* Photo Showcase / Compact Category Header */}
@@ -455,7 +410,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         type="button"
         onClick={() => onOpenDetail(place)}
         aria-label={`${place.name} detaylarını aç`}
-        className="relative w-full text-left overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 cursor-pointer"
+        className="relative w-full text-left rounded-t-[15px] overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 cursor-pointer"
       >
         {hasPhoto ? (
           <div className="relative aspect-[16/9] w-full bg-slate-900/5 overflow-hidden">
@@ -485,12 +440,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           </div>
         ) : (
           <div
-            className={`relative min-h-[60px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
-              visualTone === 'visited'
-                ? 'pr-24'
-                : visualTone === 'wishlist' || (!isUnreviewed && Boolean(actor))
-                  ? 'pr-14'
-                  : 'pr-4'
+            className={`relative min-h-[64px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
+              !isUnreviewed && Boolean(actor) ? 'pr-[122px]' : 'pr-[82px]'
             } flex items-center border-b border-[var(--app-border)]`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -715,15 +666,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
         </div>
 
-        {/* Unified Single-Row Icon-First Action Bar with Status Stamp anchored cleanly above right button */}
+        {/* Unified Single-Row Icon-First Action Bar */}
         <div className="relative mt-auto">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none select-none absolute bottom-full mb-1.5 right-0 z-0"
-          >
-            <StatusStamp variant={stampVariant} className="w-14 h-14 sm:w-16 sm:h-16" />
-          </div>
-
           <div className="relative z-[1] pt-2.5 border-t border-[var(--app-border)] flex items-center justify-between gap-1.5 flex-nowrap">
             <div className="flex items-center gap-1 shrink-0">
               {hasLink ? (
