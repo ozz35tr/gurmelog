@@ -10,11 +10,8 @@ interface StatusRibbonBadgeProps {
 
 interface RibbonPalette {
   label: string;
-  edgeStop: string;
-  midStop: string;
-  crestStop: string;
-  foldLight: string;
-  foldDark: string;
+  surfaceColor: string;
+  foldColor: string;
   strokeColor: string;
   textColor: string;
 }
@@ -22,32 +19,23 @@ interface RibbonPalette {
 const RIBBON_PALETTES: Record<StatusRibbonVariant, RibbonPalette> = {
   visited: {
     label: 'GİTTİM',
-    edgeStop: '#0284c7',
-    midStop: '#38bdf8',
-    crestStop: '#7dd3fc',
-    foldLight: '#075985',
-    foldDark: '#0c4a6e',
-    strokeColor: 'rgba(7, 89, 133, 0.35)',
+    surfaceColor: '#93c5fd',
+    foldColor: '#3b82f6',
+    strokeColor: 'rgba(30, 64, 175, 0.28)',
     textColor: '#041322',
   },
   wishlist: {
-    label: 'GİDİCEM',
-    edgeStop: '#ea580c',
-    midStop: '#fb923c',
-    crestStop: '#fdba74',
-    foldLight: '#9a3412',
-    foldDark: '#7c2d12',
-    strokeColor: 'rgba(154, 52, 18, 0.35)',
+    label: 'GİDİLECEK',
+    surfaceColor: '#fdba74',
+    foldColor: '#ea580c',
+    strokeColor: 'rgba(154, 52, 18, 0.28)',
     textColor: '#1a0902',
   },
   explore: {
     label: 'KEŞFET',
-    edgeStop: '#65a30d',
-    midStop: '#a3ff12',
-    crestStop: '#d9ff66',
-    foldLight: '#3f6212',
-    foldDark: '#365314',
-    strokeColor: 'rgba(63, 98, 18, 0.38)',
+    surfaceColor: '#bef264',
+    foldColor: '#65a30d',
+    strokeColor: 'rgba(63, 98, 18, 0.30)',
     textColor: '#071802',
   },
 };
@@ -60,15 +48,12 @@ export const StatusRibbonBadge: React.FC<StatusRibbonBadgeProps> = ({
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const palette = RIBBON_PALETTES[variant];
+  const isLongLabel = palette.label.length > 7;
 
   // 104x104 vector coordinate system where the card's top-right corner sits at (96, 8).
   // The 8-unit overhang lets both ends arch smoothly over and curl behind the card edges.
   const boxSize = compact ? 80 : 94;
   const overhang = compact ? 6 : 7;
-
-  const bandGradId = `ribbon-band-${safeId}`;
-  const foldTopGradId = `ribbon-fold-top-${safeId}`;
-  const foldRightGradId = `ribbon-fold-right-${safeId}`;
   const shadowFilterId = `ribbon-shadow-${safeId}`;
 
   return (
@@ -92,42 +77,24 @@ export const StatusRibbonBadge: React.FC<StatusRibbonBadgeProps> = ({
         className="w-full h-full overflow-visible block"
       >
         <defs>
-          <linearGradient id={bandGradId} x1="16" y1="2" x2="102" y2="88" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={palette.edgeStop} />
-            <stop offset="22%" stopColor={palette.midStop} />
-            <stop offset="50%" stopColor={palette.crestStop} />
-            <stop offset="78%" stopColor={palette.midStop} />
-            <stop offset="100%" stopColor={palette.edgeStop} />
-          </linearGradient>
-
-          <linearGradient id={foldTopGradId} x1="12" y1="1.5" x2="23" y2="8.5" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={palette.foldLight} />
-            <stop offset="100%" stopColor={palette.foldDark} />
-          </linearGradient>
-
-          <linearGradient id={foldRightGradId} x1="102.5" y1="81" x2="95.5" y2="92" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={palette.foldLight} />
-            <stop offset="100%" stopColor={palette.foldDark} />
-          </linearGradient>
-
           <filter id={shadowFilterId} x="-15%" y="-15%" width="130%" height="130%">
-            <feDropShadow dx="-1.2" dy="2.4" stdDeviation="2.2" floodColor="#020617" floodOpacity="0.34" />
+            <feDropShadow dx="-1.2" dy="2.4" stdDeviation="2.2" floodColor="#020617" floodOpacity="0.32" />
           </filter>
         </defs>
 
         {/* Top-left curved fold-under flap tucked behind card's top border */}
         <path
           d="M 11.5 8.5 C 12 3.6, 15.5 1.2, 20 1.2 L 26.5 1.2 L 23.5 8.5 Z"
-          fill={`url(#${foldTopGradId})`}
+          fill={palette.foldColor}
         />
 
         {/* Bottom-right curved fold-under flap tucked behind card's right border */}
         <path
           d="M 95.5 92.5 C 100.4 92, 102.8 88.5, 102.8 84 L 102.8 77.5 L 95.5 80.5 Z"
-          fill={`url(#${foldRightGradId})`}
+          fill={palette.foldColor}
         />
 
-        {/* Front 3D curved diagonal ribbon band with soft crest highlights and drop shadow */}
+        {/* Front 3D curved diagonal ribbon band (solid pastel fill + subtle specular edge) */}
         <g filter={`url(#${shadowFilterId})`}>
           <path
             d="M 22 8
@@ -141,14 +108,13 @@ export const StatusRibbonBadge: React.FC<StatusRibbonBadgeProps> = ({
                C 102.8 87, 102.5 88.5, 101 87
                L 96 82
                Z"
-            fill={`url(#${bandGradId})`}
+            fill={palette.surfaceColor}
             stroke={palette.strokeColor}
             strokeWidth="0.65"
           />
-          {/* Subtle top specular ridge highlight for satin/vinyl 3D depth */}
           <path
             d="M 19.5 2 L 44.5 2 C 47.6 2, 50 3.2, 55.2 8.4 L 95.6 48.8 C 100.8 54, 102 56.4, 102 59.5 L 102 82.5"
-            stroke="rgba(255, 255, 255, 0.42)"
+            stroke="rgba(255, 255, 255, 0.48)"
             strokeWidth="0.75"
             strokeLinecap="round"
           />
@@ -164,9 +130,15 @@ export const StatusRibbonBadge: React.FC<StatusRibbonBadgeProps> = ({
           fill={palette.textColor}
           style={{
             fontFamily: 'var(--font-display, ui-sans-serif, system-ui, -apple-system, sans-serif)',
-            fontSize: compact ? '10.8px' : '11.2px',
+            fontSize: isLongLabel
+              ? compact
+                ? '9.3px'
+                : '9.6px'
+              : compact
+                ? '10.6px'
+                : '11.2px',
             fontWeight: 800,
-            letterSpacing: '0.075em',
+            letterSpacing: isLongLabel ? '0.045em' : '0.075em',
           }}
         >
           {palette.label}
