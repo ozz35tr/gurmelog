@@ -47,19 +47,19 @@ export default defineConfig(() => {
           },
           icons: [
             {
-              src: `${basePath}pin-taste-192.png?v=10`,
+              src: `${basePath}pin-taste-192.png?v=11`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pin-taste-512.png?v=10`,
+              src: `${basePath}pin-taste-512.png?v=11`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pin-taste-maskable-512.png?v=10`,
+              src: `${basePath}pin-taste-maskable-512.png?v=11`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

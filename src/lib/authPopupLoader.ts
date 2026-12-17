@@ -180,7 +180,7 @@ export async function runWithThemedAuthPopup<T>(
 
   const baseUrl = import.meta.env.BASE_URL || '/';
   const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const logoUrl = `${window.location.origin}${normalizedBase}pin-taste-192.png?v=10`;
+  const logoUrl = `${window.location.origin}${normalizedBase}pin-taste-192.png?v=11`;
 
   try {
     window.open = function themedAuthWindowOpen(
