@@ -1626,16 +1626,17 @@ export default function App() {
                 window.location.reload();
               }}
               title="Sayfayı yenile"
-              aria-label="Gurme Log - Sayfayı yenile"
+              aria-label="pin the taste - Sayfayı yenile"
               className="min-h-[44px] inline-flex items-center gap-2 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
             >
               <GourmandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
-              <span className="inline-flex flex-col leading-none">
-                <span className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap inline-flex items-baseline leading-none">
-                  Gurme&nbsp;
-                  <span className="text-amber-600 dark:text-amber-400">Log</span>
+              <span className="inline-flex flex-col items-center text-center leading-none">
+                <span className="font-sans text-[16px] sm:text-[20px] tracking-[-0.025em] text-[#1A2B42] dark:text-white whitespace-nowrap inline-flex items-baseline leading-none">
+                  <span className="font-bold">pin</span>
+                  <span className="font-normal mx-[0.2em]">the</span>
+                  <span className="font-bold">taste</span>
                 </span>
-                <span className="mt-1 font-sans text-[8px] sm:text-[9.5px] font-medium uppercase tracking-[0.16em] sm:tracking-[0.18em] text-slate-600 dark:text-zinc-300/90 whitespace-nowrap leading-none">
+                <span className="mt-1 pl-[0.20em] sm:pl-[0.22em] font-sans text-[7.5px] sm:text-[9px] font-semibold uppercase tracking-[0.20em] sm:tracking-[0.22em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
                   GOURMET GUIDE
                 </span>
               </span>
