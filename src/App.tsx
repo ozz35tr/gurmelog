@@ -1627,9 +1627,9 @@ export default function App() {
               }}
               title="Sayfayı yenile"
               aria-label="pin the taste - Sayfayı yenile"
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
+              className="min-h-[44px] inline-flex items-center gap-0.5 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
             >
-              <GourmandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
+              <GourmandLogo className="w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0" />
               <span className="inline-flex flex-col items-center text-center leading-none">
                 <span className="font-sans text-[16px] sm:text-[20px] tracking-[-0.025em] text-[#1A2B42] dark:text-white whitespace-nowrap inline-flex items-baseline leading-none">
                   <span className="font-bold">pin</span>
