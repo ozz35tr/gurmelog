@@ -1631,12 +1631,12 @@ export default function App() {
             >
               <GourmandLogo className="w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0" />
               <span className="inline-flex flex-col items-center text-center leading-none">
-                <span className="font-sans text-[16px] sm:text-[20px] tracking-[-0.025em] text-[#1A2B42] dark:text-white whitespace-nowrap inline-flex items-baseline leading-none">
+                <span className="font-sans text-[15px] sm:text-[20px] tracking-[-0.025em] text-[#1A2B42] dark:text-white whitespace-nowrap inline-flex items-baseline leading-none">
                   <span className="font-bold">pin</span>
                   <span className="font-normal mx-[0.2em]">the</span>
                   <span className="font-bold">taste</span>
                 </span>
-                <span className="mt-1 pl-[0.20em] sm:pl-[0.22em] font-sans text-[7.5px] sm:text-[9px] font-semibold uppercase tracking-[0.20em] sm:tracking-[0.22em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
+                <span className="mt-1 pl-[0.19em] sm:pl-[0.22em] font-sans text-[7px] sm:text-[9px] font-semibold uppercase tracking-[0.19em] sm:tracking-[0.22em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
                   GOURMET GUIDE
                 </span>
               </span>
@@ -1716,10 +1716,11 @@ export default function App() {
                   {actor?.isAdmin && (
                     <span
                       title="Yönetici (Admin) Yetkisi Aktif"
-                      className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-lg bg-emerald-700 text-white text-[10px] font-semibold leading-none shrink-0"
+                      aria-label="Yönetici (Admin)"
+                      className="inline-flex items-center justify-center gap-1 h-6 w-6 sm:w-auto sm:px-2 rounded-lg bg-emerald-700 text-white text-[10px] font-semibold leading-none shrink-0"
                     >
-                      <ShieldCheck className="w-3 h-3 shrink-0" />
-                      <span>Admin</span>
+                      <ShieldCheck className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                      <span className="hidden sm:inline">Admin</span>
                     </span>
                   )}
                   {unverifiedUser && (
@@ -1737,7 +1738,7 @@ export default function App() {
                   onClick={() => void handleSignOut()}
                   title="Çıkış Yap"
                   aria-label="Çıkış Yap"
-                  className="h-[38px] w-[36px] sm:h-[40px] sm:w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 shrink-0 transition-colors"
+                  className="hidden sm:flex h-[38px] w-[36px] sm:h-[40px] sm:w-[38px] items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 shrink-0 transition-colors"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -1817,6 +1818,25 @@ export default function App() {
                           <Upload className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                           <span>Yedek Yükle</span>
                         </button>
+                        {activeAuthUser && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              void handleSignOut();
+                            }}
+                            className="sm:hidden w-full min-h-[48px] px-3.5 rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 flex items-center justify-between gap-3 text-sm font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 dark:hover:bg-rose-500/20 active:scale-95 text-left transition-all"
+                          >
+                            <span className="inline-flex items-center gap-3 min-w-0">
+                              <LogOut className="w-4.5 h-4.5 shrink-0" />
+                              <span>Çıkış Yap</span>
+                            </span>
+                            <span className="text-xs font-medium text-rose-600/80 dark:text-rose-300/80 truncate max-w-[140px]">
+                              {loggedInDisplayName}
+                            </span>
+                          </button>
+                        )}
                       </div>
                       <button
                         type="button"
