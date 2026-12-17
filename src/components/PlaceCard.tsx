@@ -367,107 +367,112 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       }}
       className={`relative group rounded-2xl border flex flex-col transition-all duration-200 ease-out shadow-2xs hover:-translate-y-1 hover:scale-[1.012] hover:shadow-lg dark:hover:shadow-black/40 active:scale-[0.995] cursor-pointer ${cardSurfaceClass}`}
     >
-      {/* Top-Right 3D Folded Corner Status Badge */}
-      <StatusRibbonBadge variant={stampVariant} />
+      {/* Photo Showcase / Compact Category Header with Bottom-Right 3D Folded Status Badge */}
+      <div className="relative">
+        <StatusRibbonBadge
+          variant={stampVariant}
+          position="bottom-right"
+          compact={!hasPhoto}
+        />
 
-      {/* Interactive Favorite Button (repositioned cleanly away from top-right ribbon) */}
-      {!isUnreviewed && Boolean(actor) && (
+        {/* Interactive Favorite Button */}
+        {!isUnreviewed && Boolean(actor) && (
+          <button
+            type="button"
+            aria-pressed={isFavorited}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(place);
+            }}
+            title={
+              isFavorited
+                ? 'Favorilerimde — kaldırmak için dokunun'
+                : 'Beğen — Favorilerime ekle'
+            }
+            aria-label={
+              isFavorited
+                ? `${place.name} kaydını favorilerimden çıkar`
+                : `${place.name} kaydını favorilerime ekle`
+            }
+            className={`absolute z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 cursor-pointer ${
+              hasPhoto ? 'top-2.5 right-2.5' : 'top-3 right-[66px]'
+            } ${
+              isFavorited
+                ? 'bg-white/95 dark:bg-zinc-900/90 border-rose-300 dark:border-rose-400/55 text-rose-500 hover:scale-105'
+                : 'bg-white/85 dark:bg-zinc-900/75 border-white/75 dark:border-white/25 text-slate-600 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-500'
+            }`}
+          >
+            <Heart
+              className={`w-4.5 h-4.5 transition-transform duration-150 ${
+                isFavorited ? 'fill-rose-500 text-rose-500 scale-110' : ''
+              }`}
+            />
+          </button>
+        )}
+
         <button
           type="button"
-          aria-pressed={isFavorited}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleFavorite(place);
-          }}
-          title={
-            isFavorited
-              ? 'Favorilerimde — kaldırmak için dokunun'
-              : 'Beğen — Favorilerime ekle'
-          }
-          aria-label={
-            isFavorited
-              ? `${place.name} kaydını favorilerimden çıkar`
-              : `${place.name} kaydını favorilerime ekle`
-          }
-          className={`absolute z-10 w-9 h-9 rounded-xl border shadow-sm backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 cursor-pointer right-[80px] ${
-            hasPhoto ? 'top-2.5' : 'top-3'
-          } ${
-            isFavorited
-              ? 'bg-white/95 dark:bg-zinc-900/90 border-rose-300 dark:border-rose-400/55 text-rose-500 hover:scale-105'
-              : 'bg-white/85 dark:bg-zinc-900/75 border-white/75 dark:border-white/25 text-slate-600 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-500'
-          }`}
+          onClick={() => onOpenDetail(place)}
+          aria-label={`${place.name} detaylarını aç`}
+          className="relative w-full text-left rounded-t-[15px] overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 cursor-pointer block"
         >
-          <Heart
-            className={`w-4.5 h-4.5 transition-transform duration-150 ${
-              isFavorited ? 'fill-rose-500 text-rose-500 scale-110' : ''
-            }`}
-          />
-        </button>
-      )}
-
-      {/* Photo Showcase / Compact Category Header */}
-      <button
-        type="button"
-        onClick={() => onOpenDetail(place)}
-        aria-label={`${place.name} detaylarını aç`}
-        className="relative w-full text-left rounded-t-[15px] overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 cursor-pointer"
-      >
-        {hasPhoto ? (
-          <div className="relative aspect-[16/9] w-full bg-slate-900/5 overflow-hidden">
-            <ResilientImage
-              src={place.coverImage}
-              alt={place.name}
-              referrerPolicy="no-referrer"
-              loading="lazy"
-              decoding="async"
-              onPermanentError={() => setImgError(true)}
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-            />
-            <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
-              aria-hidden="true"
-            />
-            <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-medium text-white/95">
-              <span className="truncate drop-shadow-xs">
-                {place.locationArea || categoryLabel}
-              </span>
-              {distanceKm !== null && (
-                <span className="font-mono tabular-nums shrink-0 drop-shadow-xs">
-                  {formatDistanceLabel(distanceKm)}
+          {hasPhoto ? (
+            <div className="relative aspect-[16/9] w-full bg-slate-900/5 overflow-hidden">
+              <ResilientImage
+                src={place.coverImage}
+                alt={place.name}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                onPermanentError={() => setImgError(true)}
+                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+              <div
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+                aria-hidden="true"
+              />
+              <div className="absolute bottom-2.5 left-3 right-[70px] flex items-center justify-between gap-2 text-[11px] font-medium text-white/95">
+                <span className="truncate drop-shadow-xs">
+                  {place.locationArea || categoryLabel}
                 </span>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div
-            className={`relative min-h-[64px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
-              !isUnreviewed && Boolean(actor) ? 'pr-[122px]' : 'pr-[82px]'
-            } flex items-center border-b border-[var(--app-border)]`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-white/10 border border-white/80 dark:border-white/15 shadow-2xs flex items-center justify-center shrink-0">
-                <CategoryIllustration category={place.category} className="w-4.5 h-4.5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
-                  {categoryLabel}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 mt-0.5 min-w-0">
-                  <Camera className="w-3 h-3 shrink-0" />
-                  <span className="truncate">
-                    {actor || canDeletePlace
-                      ? 'Fotoğraf eklemek için dokunun'
-                      : 'Fotoğraflar ve detaylar'}
+                {distanceKm !== null && (
+                  <span className="font-mono tabular-nums shrink-0 drop-shadow-xs">
+                    {formatDistanceLabel(distanceKm)}
                   </span>
-                </p>
+                )}
               </div>
             </div>
-          </div>
-        )}
-      </button>
+          ) : (
+            <div
+              className={`relative min-h-[68px] py-2.5 w-full bg-gradient-to-br ${placeholderSurfaceClass} pl-4 ${
+                !isUnreviewed && Boolean(actor) ? 'pr-[112px]' : 'pr-[66px]'
+              } flex items-center border-b border-[var(--app-border)]`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-white/10 border border-white/80 dark:border-white/15 shadow-2xs flex items-center justify-center shrink-0">
+                  <CategoryIllustration category={place.category} className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
+                    {categoryLabel}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 mt-0.5 min-w-0">
+                    <Camera className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {actor || canDeletePlace
+                        ? 'Fotoğraf eklemek için dokunun'
+                        : 'Fotoğraflar ve detaylar'}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </button>
+      </div>
 
       {/* Card Content */}
-      <div className="relative p-3.5 sm:p-4 flex-1 flex flex-col gap-2">
+      <div className="relative pt-4 px-3.5 pb-3.5 sm:p-4 flex-1 flex flex-col gap-2">
         {/* Quiet 1-line Status & Category Kicker */}
         <div className="relative z-[1] flex items-center justify-between gap-2 text-xs">
           <div className={`inline-flex items-center gap-1.5 font-semibold min-w-0 ${statusTextClass}`}>
