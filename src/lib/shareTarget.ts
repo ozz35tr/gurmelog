@@ -148,9 +148,13 @@ export function parseSharedPlacePayload(input: {
     nameHint = cleanNameHint(rawText);
   }
 
-  // 4. Extract descriptive note hint (for optional note section only)
+  const hasInstagramLink =
+    (promoInput ? getPromoPlatformKind(promoInput) === 'instagram' : false) ||
+    urls.some((u) => getPromoPlatformKind(u) === 'instagram');
+
+  // 4. Extract descriptive note hint (for optional note section only; never from Instagram links)
   let noteHint = '';
-  if (rawText) {
+  if (rawText && !hasInstagramLink) {
     let candidateNote = extractCleanNoteFromClipboardText(rawText);
     if (
       candidateNote &&

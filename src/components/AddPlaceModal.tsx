@@ -199,11 +199,16 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [rating, setRating] = useState<1 | 2 | 3 | 4 | 5>(5);
   const [priceRating, setPriceRating] = useState<1 | 2 | 3 | 4 | 5>(3);
   const [ratingTab, setRatingTab] = useState<'venue' | 'price'>('venue');
-  const [comment, setComment] = useState(() =>
-    initialPrefill?.noteHint
+  const [comment, setComment] = useState(() => {
+    const prefillHasInstagram = Boolean(
+      initialPrefill?.promoInput &&
+        extractPromoLinkInput(initialPrefill.promoInput).kind === 'instagram'
+    );
+    if (prefillHasInstagram) return '';
+    return initialPrefill?.noteHint
       ? initialPrefill.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX)
-      : ''
-  );
+      : '';
+  });
   const [notePasteHint, setNotePasteHint] = useState<string | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
   const [receiptImage, setReceiptImage] = useState('');
@@ -481,7 +486,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       setCoords({ lat: data.lat as number, lng: data.lng as number });
     }
 
-    const snippet = data.noteSnippet?.trim() || '';
+    const isInstagramSource =
+      options.source === 'promo' ||
+      Boolean(data.promoUrl && extractPromoLinkInput(data.promoUrl).kind === 'instagram') ||
+      Boolean(current.promoInput && extractPromoLinkInput(current.promoInput).kind === 'instagram');
+
+    const snippet = isInstagramSource ? '' : data.noteSnippet?.trim() || '';
     if (snippet && current.effectiveVisitStatus !== 'visited' && !current.comment.trim()) {
       setComment((prev) => (prev.trim() ? prev : snippet.slice(0, STORAGE_LIMITS.COMMENT_MAX)));
       filledLabels.push('Not');
@@ -905,7 +915,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 locationArea: resolved.locationArea,
                 cuisineTypes: resolved.cuisineTypes,
                 mapsUrl: resolved.mapsUrl,
-                noteSnippet: resolved.noteSnippet,
+                promoUrl: resolved.resolvedUrl || resolvedUrl,
+                noteSnippet: '',
               },
               {
                 source: 'promo',
@@ -1062,7 +1073,15 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       autoFilledNameRef.current = titled;
       setName(titled);
     }
-    if (classified.noteHint && effectiveVisitStatus !== 'visited' && !latestFormRef.current.comment.trim()) {
+    const isInstagramClassification = Boolean(
+      classified.promoInput && extractPromoLinkInput(classified.promoInput).kind === 'instagram'
+    );
+    if (
+      !isInstagramClassification &&
+      classified.noteHint &&
+      effectiveVisitStatus !== 'visited' &&
+      !latestFormRef.current.comment.trim()
+    ) {
       setComment(classified.noteHint.slice(0, STORAGE_LIMITS.COMMENT_MAX));
     }
 
@@ -1656,6 +1675,22 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                     autoComplete="off"
                     value={smartInput}
                     onChange={(e) => applyUnifiedInput(e.target.value)}
+                    onBlur={() => {
+                      if (
+                        smartClassification.kind === 'name' &&
+                        !autoFilling &&
+                        smartInput.trim()
+                      ) {
+                        const titled = toTurkishTitleCase(smartInput).slice(
+                          0,
+                          STORAGE_LIMITS.NAME_MAX
+                        );
+                        setSmartInput(titled);
+                        if (!nameTouchedRef.current) {
+                          setName(titled);
+                        }
+                      }
+                    }}
                     onPaste={(e) => {
                       const pasted = e.clipboardData?.getData('text') || '';
                       if (pasted.trim()) {

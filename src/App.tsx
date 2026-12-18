@@ -1626,15 +1626,14 @@ export default function App() {
                 window.location.reload();
               }}
               title="Sayfayı yenile"
-              aria-label="pin the taste - Sayfayı yenile"
+              aria-label="gurmelog - Sayfayı yenile"
               className="min-h-[44px] inline-flex items-center gap-0.5 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
             >
               <GourmandLogo className="w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0" />
               <span className="inline-flex flex-col items-center text-center leading-none">
-                <span className="font-sans text-[15px] sm:text-[20px] tracking-[-0.025em] text-[#1A2B42] dark:text-white whitespace-nowrap inline-flex items-baseline leading-none">
-                  <span className="font-bold">pin</span>
-                  <span className="font-normal mx-[0.2em]">the</span>
-                  <span className="font-bold">taste</span>
+                <span className="font-sans text-[15px] sm:text-[20px] font-bold tracking-[-0.025em] whitespace-nowrap inline-flex items-baseline leading-none">
+                  <span className="text-[#1A2B42] dark:text-white">gurme</span>
+                  <span className="text-[#FF5A36]">log</span>
                 </span>
                 <span className="mt-1 pl-[0.19em] sm:pl-[0.22em] font-sans text-[7px] sm:text-[9px] font-semibold uppercase tracking-[0.19em] sm:tracking-[0.22em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
                   GOURMET GUIDE
