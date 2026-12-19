@@ -1635,8 +1635,8 @@ export default function App() {
                   <span className="text-[#1A2B42] dark:text-white">gurme</span>
                   <span className="text-[#FF5A36]">log</span>
                 </span>
-                <span className="mt-1 pl-[0.19em] sm:pl-[0.22em] font-sans text-[7px] sm:text-[9px] font-semibold uppercase tracking-[0.19em] sm:tracking-[0.22em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
-                  GOURMET GUIDE
+                <span className="mt-1 pl-[0.02em] sm:pl-[0.03em] font-sans text-[6.5px] sm:text-[8.5px] font-semibold tracking-[0.02em] sm:tracking-[0.03em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
+                  Lezzet Rehberi &amp; Günlüğü
                 </span>
               </span>
             </button>
