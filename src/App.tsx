@@ -1569,6 +1569,10 @@ export default function App() {
 
   const sortedAndFilteredPlaces = bestInAreaResult.items;
 
+  const filterTransitionKey = `${listFilter}|${productFilter}|${regionFilter}|${
+    instagramOnly ? 'ig1' : 'ig0'
+  }|${bestInAreaActive ? 'best1' : 'best0'}|${userCoords ? 'loc1' : 'loc0'}|${sortField}|${sortDir}|${listDensity}`;
+
   const handleExport = async () => {
     const payload = await exportBackup(actor);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -1618,7 +1622,7 @@ export default function App() {
       {/* Compact Safe-Area Header */}
       <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-xl border-b border-[var(--app-border)] pt-safe px-safe select-none">
         <div className="h-14 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="flex items-center min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1627,18 +1631,17 @@ export default function App() {
               }}
               title="Sayfayı yenile"
               aria-label="gurmelog - Sayfayı yenile"
-              className="min-h-[44px] inline-flex items-center gap-0.5 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
+              className="h-[40px] sm:h-[44px] md:h-[48px] px-1.5 sm:px-2 py-[3px] inline-flex items-center justify-center rounded-xl bg-[#2C3239] hover:opacity-90 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer shrink-0 overflow-hidden"
             >
-              <GourmandLogo className="w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0" />
-              <span className="inline-flex flex-col items-center text-center leading-none">
-                <span className="font-sans text-[15px] sm:text-[20px] font-bold tracking-[-0.025em] whitespace-nowrap inline-flex items-baseline leading-none">
-                  <span className="text-[#1A2B42] dark:text-white">gurme</span>
-                  <span className="text-[#FF5A36]">log</span>
-                </span>
-                <span className="mt-1 pl-[0.02em] sm:pl-[0.03em] font-sans text-[6.5px] sm:text-[8.5px] font-semibold tracking-[0.02em] sm:tracking-[0.03em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
-                  Lezzet Rehberi &amp; Günlüğü
-                </span>
-              </span>
+              <img
+                src="/assets/aistudio/image_c982aca2.png"
+                alt="gurmelog - Lezzet Rehberi & Günlüğü"
+                width={817}
+                height={279}
+                decoding="async"
+                fetchPriority="high"
+                className="h-full w-auto object-contain block select-none pointer-events-none"
+              />
             </button>
           </div>
 
@@ -2000,28 +2003,29 @@ export default function App() {
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    data-active={active ? 'true' : 'false'}
                     onClick={() => setListFilter(key)}
-                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs whitespace-nowrap shrink-0 tabular-nums transition-all cursor-pointer ${
+                    className={`filter-btn-motion min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                       active
                         ? key === 'favorites'
-                          ? 'bg-rose-500/12 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/50 font-semibold text-rose-900 dark:text-rose-100 shadow-2xs'
+                          ? 'bg-rose-500/12 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/50 font-semibold text-rose-900 dark:text-rose-100 shadow-sm shadow-rose-500/10'
                           : key === 'wishlist'
-                            ? 'bg-orange-500/12 dark:bg-orange-500/20 border-orange-300 dark:border-orange-400/45 font-semibold text-orange-950 dark:text-orange-100 shadow-2xs'
+                            ? 'bg-orange-500/12 dark:bg-orange-500/20 border-orange-300 dark:border-orange-400/45 font-semibold text-orange-950 dark:text-orange-100 shadow-sm shadow-orange-500/10'
                             : key === 'visited'
-                              ? 'bg-sky-500/12 dark:bg-sky-500/20 border-sky-300 dark:border-sky-400/45 font-semibold text-sky-950 dark:text-sky-100 shadow-2xs'
-                              : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40 font-semibold text-emerald-900 dark:text-emerald-200 shadow-2xs'
+                              ? 'bg-sky-500/12 dark:bg-sky-500/20 border-sky-300 dark:border-sky-400/45 font-semibold text-sky-950 dark:text-sky-100 shadow-sm shadow-sky-500/10'
+                              : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40 font-semibold text-emerald-900 dark:text-emerald-200 shadow-sm shadow-emerald-600/10'
                         : 'bg-[var(--app-surface)] border-[var(--app-border)] font-medium text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)]'
                     }`}
                   >
                     {icon === 'bookmark' && (
-                      <Bookmark className="w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
+                      <Bookmark className="filter-btn-icon w-3.5 h-3.5 text-orange-600 dark:text-orange-300 shrink-0" />
                     )}
                     {icon === 'check' && (
-                      <Check className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300 stroke-[2.5] shrink-0" />
+                      <Check className="filter-btn-icon w-3.5 h-3.5 text-sky-600 dark:text-sky-300 stroke-[2.5] shrink-0" />
                     )}
                     {icon === 'heart' && (
                       <Heart
-                        className={`w-3.5 h-3.5 shrink-0 ${
+                        className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${
                           active || myFavoritesCount > 0
                             ? 'fill-rose-500 text-rose-500'
                             : 'text-rose-500'
@@ -2029,11 +2033,11 @@ export default function App() {
                       />
                     )}
                     {icon === 'compass' && (
-                      <Compass className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <Compass className="filter-btn-icon w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                     )}
                     <span>{label}</span>
                     <span
-                      className={`inline-flex items-center justify-center min-w-[18px] px-1 rounded text-[10px] tabular-nums ${
+                      className={`inline-flex items-center justify-center min-w-[18px] px-1 rounded text-[10px] tabular-nums transition-colors duration-200 ${
                         active
                           ? key === 'favorites'
                             ? 'bg-rose-200/80 dark:bg-rose-500/30 text-rose-950 dark:text-rose-50 font-semibold'
@@ -2142,46 +2146,49 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={viewMode === 'list' && listDensity === 'card'}
+                data-active={viewMode === 'list' && listDensity === 'card' ? 'true' : 'false'}
                 onClick={() => {
                   setViewMode('list');
                   setListDensity('card');
                 }}
-                className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`filter-btn-motion min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   viewMode === 'list' && listDensity === 'card'
-                    ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 shadow-2xs'
+                    ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 shadow-sm'
                     : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <LayoutGrid className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                 <span>Kart</span>
               </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'list' && listDensity === 'compact'}
+                data-active={viewMode === 'list' && listDensity === 'compact' ? 'true' : 'false'}
                 onClick={() => {
                   setViewMode('list');
                   setListDensity('compact');
                 }}
-                className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`filter-btn-motion min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   viewMode === 'list' && listDensity === 'compact'
-                    ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 shadow-2xs'
+                    ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 shadow-sm'
                     : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <List className="w-3.5 h-3.5 shrink-0" />
+                <List className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                 <span>Liste</span>
               </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'map'}
+                data-active={viewMode === 'map' ? 'true' : 'false'}
                 onClick={() => setViewMode('map')}
-                className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`filter-btn-motion min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-[10px] text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   viewMode === 'map'
-                    ? 'bg-emerald-700 text-white shadow-2xs'
+                    ? 'bg-emerald-700 text-white shadow-sm shadow-emerald-700/20'
                     : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <MapIcon className="w-3.5 h-3.5 shrink-0" />
+                <MapIcon className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                 <span>Harita</span>
               </button>
             </div>
@@ -2206,16 +2213,17 @@ export default function App() {
                   type="button"
                   onClick={handleToggleNearMe}
                   disabled={locatingUser || locatingBestInArea}
-                  className={`flex-1 min-w-0 min-h-[38px] px-2.5 inline-flex items-center justify-start gap-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  data-active={Boolean(userCoords && !bestInAreaActive) ? 'true' : 'false'}
+                  className={`filter-btn-motion flex-1 min-w-0 min-h-[38px] px-2.5 inline-flex items-center justify-start gap-2 rounded-xl border text-xs font-semibold cursor-pointer ${
                     userCoords && !bestInAreaActive
-                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm shadow-emerald-700/20'
                       : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
                   }`}
                 >
                   {locatingUser ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Navigation className="w-3.5 h-3.5 shrink-0" />
+                    <Navigation className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                   )}
                   <span className="truncate">
                     {userCoords && !bestInAreaActive ? 'Yakınımda Aktif' : 'Yakınımdakiler'}
@@ -2227,7 +2235,7 @@ export default function App() {
                   onClick={() => toggleInfoTip('action:near')}
                   aria-label="Yakınımdakiler hakkında bilgi"
                   aria-expanded={activeInfoTip === 'action:near'}
-                  className={`min-h-[34px] min-w-[28px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                  className={`filter-btn-motion min-h-[34px] min-w-[28px] inline-flex items-center justify-center rounded-lg shrink-0 ${
                     activeInfoTip === 'action:near'
                       ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
                       : 'text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-400'
@@ -2242,9 +2250,10 @@ export default function App() {
                   type="button"
                   onClick={handleToggleBestInArea}
                   disabled={locatingUser || locatingBestInArea}
-                  className={`flex-1 min-w-0 min-h-[38px] px-2.5 inline-flex items-center justify-start gap-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  data-active={bestInAreaActive ? 'true' : 'false'}
+                  className={`filter-btn-motion flex-1 min-w-0 min-h-[38px] px-2.5 inline-flex items-center justify-start gap-2 rounded-xl border text-xs font-semibold cursor-pointer ${
                     bestInAreaActive
-                      ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                      ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100 shadow-sm'
                       : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
                   }`}
                 >
@@ -2252,7 +2261,7 @@ export default function App() {
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
                     <Star
-                      className={`w-3.5 h-3.5 shrink-0 ${
+                      className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${
                         bestInAreaActive
                           ? 'fill-amber-400 text-amber-400 dark:fill-amber-500 dark:text-amber-500'
                           : 'fill-amber-500 text-amber-500'
@@ -2267,7 +2276,7 @@ export default function App() {
                   onClick={() => toggleInfoTip('action:best')}
                   aria-label="Bölgenin En İyileri hakkında bilgi"
                   aria-expanded={activeInfoTip === 'action:best'}
-                  className={`min-h-[34px] min-w-[28px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                  className={`filter-btn-motion min-h-[34px] min-w-[28px] inline-flex items-center justify-center rounded-lg shrink-0 ${
                     activeInfoTip === 'action:best'
                       ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
                       : 'text-slate-400 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-400'
@@ -2280,17 +2289,18 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={instagramOnly}
+                data-active={instagramOnly ? 'true' : 'false'}
                 onClick={() => setInstagramOnly((prev) => !prev)}
-                className={`w-full min-h-[38px] inline-flex items-center justify-between gap-2 px-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`filter-btn-motion w-full min-h-[38px] inline-flex items-center justify-between gap-2 px-2.5 rounded-xl text-xs font-semibold border cursor-pointer ${
                   instagramOnly
-                    ? 'bg-pink-600 text-white border-pink-600 shadow-2xs'
+                    ? 'bg-pink-600 text-white border-pink-600 shadow-sm shadow-pink-600/20'
                     : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
                 }`}
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <PromoPlatformIcon
                     url="https://www.instagram.com/"
-                    className={`w-3.5 h-3.5 shrink-0 ${instagramOnly ? '!text-white' : ''}`}
+                    className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${instagramOnly ? '!text-white' : ''}`}
                   />
                   <span>Instagram Kayıtlı</span>
                 </span>
@@ -2310,19 +2320,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] transition-colors cursor-pointer"
+                    className="filter-btn-motion inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] cursor-pointer"
                   >
-                    {sortDir === 'asc' ? (
-                      <>
-                        <ArrowUp className="w-3 h-3" />
-                        <span>Artan</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowDown className="w-3 h-3" />
-                        <span>Azalan</span>
-                      </>
-                    )}
+                    <ArrowUp
+                      className={`w-3 h-3 transition-transform duration-250 ease-out ${
+                        sortDir === 'desc' ? 'rotate-180' : 'rotate-0'
+                      }`}
+                    />
+                    <span>{sortDir === 'asc' ? 'Artan' : 'Azalan'}</span>
                   </button>
                 </div>
 
@@ -2333,35 +2338,36 @@ export default function App() {
                       <button
                         key={field}
                         type="button"
+                        data-active={active ? 'true' : 'false'}
                         onClick={() => handleSort(field)}
-                        className={`w-full min-h-[34px] px-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        className={`filter-btn-motion w-full min-h-[34px] px-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
                           active
-                            ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-semibold'
+                            ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-semibold shadow-sm'
                             : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] hover:text-slate-900 dark:hover:text-zinc-100'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                           {field === 'rating' && (
-                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
+                            <Star className="filter-btn-icon w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
                           )}
                           {field === 'price' && (
                             <BadgeTurkishLira
-                              className={`w-3.5 h-3.5 shrink-0 ${
+                              className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${
                                 active ? 'text-emerald-300 dark:text-emerald-700' : 'text-emerald-700 dark:text-emerald-400'
                               }`}
                             />
                           )}
                           {field === 'mostFavorited' && (
-                            <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
+                            <Heart className="filter-btn-icon w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
                           )}
                           <span className="truncate">{label}</span>
                         </span>
                         {active ? (
-                          sortDir === 'asc' ? (
-                            <ArrowUp className="w-3.5 h-3.5 shrink-0" />
-                          ) : (
-                            <ArrowDown className="w-3.5 h-3.5 shrink-0" />
-                          )
+                          <ArrowUp
+                            className={`w-3.5 h-3.5 shrink-0 transition-transform duration-250 ease-out ${
+                              sortDir === 'desc' ? 'rotate-180' : 'rotate-0'
+                            }`}
+                          />
                         ) : (
                           <ArrowUpDown className="w-3 h-3 opacity-40 shrink-0" />
                         )}
@@ -2385,7 +2391,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setRegionFilter('all')}
-                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
                     Tümü
                   </button>
@@ -2395,7 +2401,7 @@ export default function App() {
                 id="desktop-region-select-filter"
                 value={regionFilter}
                 onChange={(e) => setRegionFilter(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
               >
                 <option value="all">Tüm Bölgeler</option>
                 {regionFilterOptions.map((opt) => (
@@ -2419,7 +2425,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setProductFilter('all')}
-                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
                     Tümü
                   </button>
@@ -2429,7 +2435,7 @@ export default function App() {
                 id="desktop-product-select-filter"
                 value={productFilter}
                 onChange={(e) => setProductFilter(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
               >
                 <option value="all">Tüm Lezzetler</option>
                 {productFilterOptions.map((opt) => (
@@ -2441,16 +2447,25 @@ export default function App() {
               </select>
 
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {visibleWebProductPills.map((opt) => {
+                {visibleWebProductPills.map((opt, idx) => {
                   const active = productFilter === opt.key;
+                  const isNewlyExpanded = showAllProductPills && idx >= 8;
                   return (
                     <button
                       key={opt.key}
                       type="button"
+                      data-active={active ? 'true' : 'false'}
+                      style={
+                        isNewlyExpanded
+                          ? { animationDelay: `${Math.min(idx - 8, 8) * 18}ms` }
+                          : undefined
+                      }
                       onClick={() => setProductFilter(active ? 'all' : opt.key)}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-medium border tabular-nums transition-colors cursor-pointer ${
+                      className={`filter-btn-motion ${
+                        isNewlyExpanded ? 'animate-filter-chip-in' : ''
+                      } min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-medium border tabular-nums cursor-pointer ${
                         active
-                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm shadow-emerald-700/20'
                           : 'bg-[var(--app-surface-subtle)] text-slate-600 dark:text-zinc-300 border-[var(--app-border)] hover:text-slate-900 dark:hover:text-zinc-100'
                       }`}
                     >
@@ -2463,9 +2478,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowAllProductPills((prev) => !prev)}
-                    className="min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-dashed border-[var(--app-border-strong)] bg-transparent text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                    className="filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-dashed border-[var(--app-border-strong)] bg-transparent text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 cursor-pointer"
                   >
-                    {showAllProductPills ? 'Daha az' : `+${hiddenProductPillsCount} daha`}
+                    <span>{showAllProductPills ? 'Daha az' : `+${hiddenProductPillsCount} daha`}</span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform duration-250 ease-out ${
+                        showAllProductPills ? 'rotate-180' : 'rotate-0'
+                      }`}
+                    />
                   </button>
                 )}
               </div>
@@ -2542,22 +2562,23 @@ export default function App() {
                   type="button"
                   onClick={() => setMobileFiltersOpen((prev) => !prev)}
                   aria-expanded={mobileFiltersOpen}
-                  className={`min-h-[38px] px-2.5 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  data-active={mobileFiltersOpen ? 'true' : 'false'}
+                  className={`filter-btn-motion min-h-[38px] px-2.5 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                     mobileFiltersOpen || activeMobileFilterCount > 0
-                      ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/45 text-emerald-900 dark:text-emerald-200'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/45 text-emerald-900 dark:text-emerald-200 shadow-sm shadow-emerald-600/10'
                       : 'bg-[var(--app-surface)] border-[var(--app-border)] text-slate-700 dark:text-zinc-200'
                   }`}
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <SlidersHorizontal className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                   <span>Filtreler</span>
                   {activeMobileFilterCount > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 text-white text-[10px] font-bold tabular-nums">
+                    <span className="animate-filter-chip-in inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 text-white text-[10px] font-bold tabular-nums">
                       {activeMobileFilterCount}
                     </span>
                   )}
                   <ChevronDown
-                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                      mobileFiltersOpen ? 'rotate-180' : ''
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-250 ease-out ${
+                      mobileFiltersOpen ? 'rotate-180' : 'rotate-0'
                     }`}
                   />
                 </button>
@@ -2566,16 +2587,17 @@ export default function App() {
                   type="button"
                   onClick={handleToggleNearMe}
                   disabled={locatingUser || locatingBestInArea}
-                  className={`min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  data-active={Boolean(userCoords && !bestInAreaActive) ? 'true' : 'false'}
+                  className={`filter-btn-motion min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                     userCoords && !bestInAreaActive
-                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm shadow-emerald-700/20'
                       : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)]'
                   }`}
                 >
                   {locatingUser ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Navigation className="w-3.5 h-3.5 shrink-0" />
+                    <Navigation className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                   )}
                   <span>Yakınımda</span>
                 </button>
@@ -2584,9 +2606,10 @@ export default function App() {
                   type="button"
                   onClick={handleToggleBestInArea}
                   disabled={locatingUser || locatingBestInArea}
-                  className={`min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  data-active={bestInAreaActive ? 'true' : 'false'}
+                  className={`filter-btn-motion min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                     bestInAreaActive
-                      ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                      ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100 shadow-sm'
                       : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)]'
                   }`}
                 >
@@ -2594,7 +2617,7 @@ export default function App() {
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
                     <Star
-                      className={`w-3.5 h-3.5 shrink-0 ${
+                      className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${
                         bestInAreaActive
                           ? 'fill-amber-400 text-amber-400 dark:fill-amber-500 dark:text-amber-500'
                           : 'fill-amber-500 text-amber-500'
@@ -2607,14 +2630,15 @@ export default function App() {
                 {actor && (
                   <button
                     type="button"
+                    data-active={listFilter === 'explore' ? 'true' : 'false'}
                     onClick={() => setListFilter(listFilter === 'explore' ? 'all' : 'explore')}
-                    className={`md:hidden min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    className={`filter-btn-motion md:hidden min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                       listFilter === 'explore'
-                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm shadow-emerald-700/20'
                         : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)]'
                     }`}
                   >
-                    <Compass className="w-3.5 h-3.5 shrink-0" />
+                    <Compass className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
                     <span>Keşfet</span>
                     <span className="text-[10px] opacity-80 tabular-nums">({exploreCount})</span>
                   </button>
@@ -2623,144 +2647,151 @@ export default function App() {
                 <button
                   type="button"
                   aria-pressed={instagramOnly}
+                  data-active={instagramOnly ? 'true' : 'false'}
                   onClick={() => setInstagramOnly((prev) => !prev)}
-                  className={`min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                  className={`filter-btn-motion min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                     instagramOnly
-                      ? 'bg-pink-600 text-white border-pink-600'
+                      ? 'bg-pink-600 text-white border-pink-600 shadow-sm shadow-pink-600/20'
                       : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)]'
                   }`}
                 >
                   <PromoPlatformIcon
                     url="https://www.instagram.com/"
-                    className={`w-3.5 h-3.5 shrink-0 ${instagramOnly ? '!text-white' : ''}`}
+                    className={`filter-btn-icon w-3.5 h-3.5 shrink-0 ${instagramOnly ? '!text-white' : ''}`}
                   />
                   <span>Instagram</span>
                 </button>
               </div>
 
-              {mobileFiltersOpen && (
-                <div className="rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] p-3 space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label htmlFor="product-select-filter" className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
-                        Lezzetler
-                      </label>
-                      <select
-                        id="product-select-filter"
-                        value={productFilter}
-                        onChange={(e) => setProductFilter(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-sm sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      >
-                        <option value="all">Tüm Lezzetler</option>
-                        {productFilterOptions.map((opt) => (
-                          <option key={opt.key} value={opt.key}>
-                            {opt.label}
-                            {opt.count > 0 ? ` (${opt.count})` : ''}
-                          </option>
-                        ))}
-                      </select>
+              <div
+                data-open={mobileFiltersOpen ? 'true' : 'false'}
+                aria-hidden={!mobileFiltersOpen}
+                className="filter-collapse-grid"
+              >
+                <div className="filter-collapse-inner">
+                  <div className="rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] p-3 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="product-select-filter" className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                          Lezzetler
+                        </label>
+                        <select
+                          id="product-select-filter"
+                          value={productFilter}
+                          onChange={(e) => setProductFilter(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-sm sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
+                        >
+                          <option value="all">Tüm Lezzetler</option>
+                          {productFilterOptions.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {opt.label}
+                              {opt.count > 0 ? ` (${opt.count})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="region-select-filter" className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                          Bölgeler
+                        </label>
+                        <select
+                          id="region-select-filter"
+                          value={regionFilter}
+                          onChange={(e) => setRegionFilter(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-sm sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
+                        >
+                          <option value="all">Tüm Bölgeler</option>
+                          {regionFilterOptions.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {opt.label} ({opt.count})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
-                    <div>
-                      <label htmlFor="region-select-filter" className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
-                        Bölgeler
-                      </label>
-                      <select
-                        id="region-select-filter"
-                        value={regionFilter}
-                        onChange={(e) => setRegionFilter(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-sm sm:text-xs font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      >
-                        <option value="all">Tüm Bölgeler</option>
-                        {regionFilterOptions.map((opt) => (
-                          <option key={opt.key} value={opt.key}>
-                            {opt.label} ({opt.count})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {viewMode === 'list' && (
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="mobile-sort-select" className="sr-only">
+                          Sıralama ölçütü
+                        </label>
+                        <select
+                          id="mobile-sort-select"
+                          value={sortField}
+                          onChange={(e) => {
+                            const nextField = e.target.value as SortField;
+                            setSortField(nextField);
+                            setSortDir(
+                              nextField === 'rating' ||
+                                nextField === 'price' ||
+                                nextField === 'date' ||
+                                nextField === 'mostFavorited'
+                                ? 'desc'
+                                : 'asc'
+                            );
+                          }}
+                          className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
+                        >
+                          {sortOptions.map(([field, label]) => (
+                            <option key={field} value={field}>
+                              Sırala: {label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                          aria-label={sortDir === 'asc' ? 'Artan sıralama' : 'Azalan sıralama'}
+                          className="filter-btn-motion min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 shrink-0 cursor-pointer"
+                        >
+                          <ArrowUp
+                            className={`w-4 h-4 transition-transform duration-250 ease-out ${
+                              sortDir === 'desc' ? 'rotate-180' : 'rotate-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    )}
+
+                    {actor && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 border-t border-[var(--app-border)] text-[11px] font-medium text-slate-600 dark:text-zinc-300">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="w-2.5 h-2.5 rounded-xs bg-sky-500/25 border border-sky-400/70 inline-block" aria-hidden="true" />
+                          <span>Gidilenler</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                          <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" aria-hidden="true" />
+                          <span>Favorim</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="w-2.5 h-2.5 rounded-xs bg-orange-500/25 border border-orange-400/70 inline-block" aria-hidden="true" />
+                          <span>Gidecekler</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="w-2.5 h-2.5 rounded-xs bg-stone-200 border border-stone-300 dark:bg-zinc-800 dark:border-zinc-600 inline-block" aria-hidden="true" />
+                          <span>Keşfet</span>
+                        </span>
+                        <button
+                          type="button"
+                          data-info-tip-trigger="legend"
+                          onClick={() => toggleInfoTip('legend')}
+                          aria-label="Kart renkleri ve ikonları hakkında bilgi"
+                          aria-expanded={activeInfoTip === 'legend'}
+                          className="filter-btn-motion ml-auto inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5" />
+                          <span>Açıklama</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
-
-                  {viewMode === 'list' && (
-                    <div className="flex items-center gap-1.5">
-                      <label htmlFor="mobile-sort-select" className="sr-only">
-                        Sıralama ölçütü
-                      </label>
-                      <select
-                        id="mobile-sort-select"
-                        value={sortField}
-                        onChange={(e) => {
-                          const nextField = e.target.value as SortField;
-                          setSortField(nextField);
-                          setSortDir(
-                            nextField === 'rating' ||
-                              nextField === 'price' ||
-                              nextField === 'date' ||
-                              nextField === 'mostFavorited'
-                              ? 'desc'
-                              : 'asc'
-                          );
-                        }}
-                        className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      >
-                        {sortOptions.map(([field, label]) => (
-                          <option key={field} value={field}>
-                            Sırala: {label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                        aria-label={sortDir === 'asc' ? 'Artan sıralama' : 'Azalan sıralama'}
-                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 shrink-0"
-                      >
-                        {sortDir === 'asc' ? (
-                          <ArrowUp className="w-4 h-4" />
-                        ) : (
-                          <ArrowDown className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {actor && (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 border-t border-[var(--app-border)] text-[11px] font-medium text-slate-600 dark:text-zinc-300">
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <span className="w-2.5 h-2.5 rounded-xs bg-sky-500/25 border border-sky-400/70 inline-block" aria-hidden="true" />
-                        <span>Gidilenler</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                        <Heart className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" aria-hidden="true" />
-                        <span>Favorim</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <span className="w-2.5 h-2.5 rounded-xs bg-orange-500/25 border border-orange-400/70 inline-block" aria-hidden="true" />
-                        <span>Gidecekler</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <span className="w-2.5 h-2.5 rounded-xs bg-stone-200 border border-stone-300 dark:bg-zinc-800 dark:border-zinc-600 inline-block" aria-hidden="true" />
-                        <span>Keşfet</span>
-                      </span>
-                      <button
-                        type="button"
-                        data-info-tip-trigger="legend"
-                        onClick={() => toggleInfoTip('legend')}
-                        aria-label="Kart renkleri ve ikonları hakkında bilgi"
-                        aria-expanded={activeInfoTip === 'legend'}
-                        className="ml-auto inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400"
-                      >
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span>Açıklama</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
-              )}
+              </div>
 
               {/* Mobil Liste Hızlı Sıralama Satırı (Filtre çekmecesi kapalıyken de tek dokunuşla sırala) */}
               {viewMode === 'list' && !mobileFiltersOpen && (
-                <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="animate-filter-chip-in flex items-center justify-between gap-2 min-w-0">
                   <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 truncate">
                     {sortOptions.find(([f]) => f === sortField)?.[1] ?? 'Sıralama'}
                   </span>
@@ -2780,7 +2811,7 @@ export default function App() {
                             : 'asc'
                         );
                       }}
-                      className="min-h-[34px] max-w-[170px] px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      className="min-h-[34px] max-w-[170px] px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition-colors"
                     >
                       {sortOptions.map(([field, label]) => (
                         <option key={field} value={field}>
@@ -2792,13 +2823,13 @@ export default function App() {
                       type="button"
                       onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
                       aria-label={sortDir === 'asc' ? 'Artan sıralama' : 'Azalan sıralama'}
-                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 shrink-0"
+                      className="filter-btn-motion min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 shrink-0 cursor-pointer"
                     >
-                      {sortDir === 'asc' ? (
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      )}
+                      <ArrowUp
+                        className={`w-3.5 h-3.5 transition-transform duration-250 ease-out ${
+                          sortDir === 'desc' ? 'rotate-180' : 'rotate-0'
+                        }`}
+                      />
                     </button>
                   </div>
                 </div>
@@ -2817,7 +2848,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSearchText('')}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] cursor-pointer"
                   >
                     <span>Arama: &ldquo;{searchText.trim()}&rdquo;</span>
                     <X className="w-3 h-3 text-slate-400" />
@@ -2827,7 +2858,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setProductFilter('all')}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer"
                   >
                     <span>
                       {productFilterOptions.find((o) => o.key === productFilter)?.label ??
@@ -2840,7 +2871,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setRegionFilter('all')}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-400/35 text-xs font-semibold text-sky-900 dark:text-sky-200 cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-400/35 text-xs font-semibold text-sky-900 dark:text-sky-200 cursor-pointer"
                   >
                     <span>
                       {regionFilterOptions.find((o) => o.key === regionFilter)?.label ??
@@ -2853,7 +2884,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setInstagramOnly(false)}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-50 dark:bg-pink-500/15 border border-pink-200 dark:border-pink-400/35 text-xs font-semibold text-pink-900 dark:text-pink-200 cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-50 dark:bg-pink-500/15 border border-pink-200 dark:border-pink-400/35 text-xs font-semibold text-pink-900 dark:text-pink-200 cursor-pointer"
                   >
                     <span>Instagram</span>
                     <X className="w-3 h-3" />
@@ -2869,7 +2900,7 @@ export default function App() {
                         setSortDir('desc');
                       }
                     }}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer"
                   >
                     <span>Yakınımda</span>
                     <X className="w-3 h-3" />
@@ -2883,7 +2914,7 @@ export default function App() {
                       setSortField(userCoords ? 'distance' : 'date');
                       setSortDir(userCoords ? 'asc' : 'desc');
                     }}
-                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer"
+                    className="animate-filter-chip-in filter-btn-motion min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer"
                   >
                     <span>En İyiler</span>
                     <X className="w-3 h-3" />
@@ -2898,7 +2929,7 @@ export default function App() {
                     setInstagramOnly(false);
                     setBestInAreaActive(false);
                   }}
-                  className="min-h-[30px] px-2 py-1 text-xs font-semibold text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer"
+                  className="animate-filter-chip-in filter-btn-motion min-h-[30px] px-2 py-1 text-xs font-semibold text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer"
                 >
                   Temizle
                 </button>
@@ -2906,7 +2937,7 @@ export default function App() {
             )}
 
             {bestInAreaActive && (
-              <div className="rounded-xl bg-amber-50/80 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100">
+              <div className="animate-filter-chip-in rounded-xl bg-amber-50/80 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
                   <span>
@@ -2939,7 +2970,7 @@ export default function App() {
                     setSortField(userCoords ? 'distance' : 'date');
                     setSortDir(userCoords ? 'asc' : 'desc');
                   }}
-                  className="font-semibold text-amber-900 dark:text-amber-200 hover:underline shrink-0"
+                  className="filter-btn-motion font-semibold text-amber-900 dark:text-amber-200 hover:underline shrink-0 cursor-pointer"
                 >
                   Filtreyi Kapat
                 </button>
@@ -2948,7 +2979,7 @@ export default function App() {
 
             {/* Çift Yönlü Ürün ↔ Bölge Özeti */}
             {(inferredSearchProduct || inferredSearchRegion) && (
-              <div className="rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] px-3.5 py-2.5 space-y-2">
+              <div className="animate-filter-chip-in rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] px-3.5 py-2.5 space-y-2">
                 {inferredSearchProduct && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1 mr-1">
@@ -2964,10 +2995,11 @@ export default function App() {
                           <button
                             key={reg.key}
                             type="button"
+                            data-active={active ? 'true' : 'false'}
                             onClick={() => setRegionFilter(active ? 'all' : reg.key)}
-                            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors tabular-nums ${
+                            className={`filter-btn-motion min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border tabular-nums cursor-pointer ${
                               active
-                                ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100'
+                                ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-slate-900 dark:border-zinc-100 shadow-sm'
                                 : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
                             }`}
                           >
@@ -2993,10 +3025,11 @@ export default function App() {
                           <button
                             key={prod.key}
                             type="button"
+                            data-active={active ? 'true' : 'false'}
                             onClick={() => setProductFilter(active ? 'all' : prod.key)}
-                            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors tabular-nums ${
+                            className={`filter-btn-motion min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border tabular-nums cursor-pointer ${
                               active
-                                ? 'bg-emerald-700 text-white border-emerald-700'
+                                ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm shadow-emerald-700/20'
                                 : 'bg-[var(--app-surface-subtle)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-soft)]'
                             }`}
                           >
@@ -3017,7 +3050,10 @@ export default function App() {
                 <p className="text-xs text-slate-500 dark:text-zinc-400">Liste yükleniyor...</p>
               </div>
             ) : sortedAndFilteredPlaces.length === 0 ? (
-              <div className="rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] p-6 sm:p-8 text-center space-y-3.5 max-w-xl mx-auto mt-2">
+              <div
+                key={`empty-${filterTransitionKey}`}
+                className="animate-filter-results rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] p-6 sm:p-8 text-center space-y-3.5 max-w-xl mx-auto mt-2"
+              >
                 <h1 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-zinc-100">
                   {allPlaces.length === 0
                     ? 'Gittiğiniz ve Gideceğiniz Mekanları Ekleyin'
@@ -3074,7 +3110,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowAddModal(true)}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap"
+                    className="filter-btn-motion min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-4 h-4 shrink-0" />
                     <span>Yeni Mekân Ekle</span>
@@ -3095,7 +3131,7 @@ export default function App() {
                         setBestInAreaActive(false);
                         setInstagramOnly(false);
                       }}
-                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-semibold hover:bg-[var(--app-surface-subtle)] transition-colors"
+                      className="filter-btn-motion min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-semibold hover:bg-[var(--app-surface-subtle)] cursor-pointer"
                     >
                       Filtreleri Temizle
                     </button>
@@ -3134,11 +3170,12 @@ export default function App() {
               />
             ) : (
               <div
-                className={
+                key={`results-${filterTransitionKey}`}
+                className={`animate-filter-results ${
                   listDensity === 'compact'
                     ? 'grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch'
                     : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch'
-                }
+                }`}
               >
                 {sortedAndFilteredPlaces.map(({ place, distanceKm }) => {
                   const isWishlistOrigin = place.visitStatus === 'wishlist' && place.reviewCount === 0;
@@ -3411,41 +3448,43 @@ export default function App() {
           <div className="h-[58px] px-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1">
             <button
               type="button"
+              data-active={listFilter === 'all' ? 'true' : 'false'}
               onClick={() => {
                 setListFilter('all');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               aria-current={listFilter === 'all' ? 'page' : undefined}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
+              className={`filter-btn-motion relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight ${
                 listFilter === 'all'
                   ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
               {listFilter === 'all' && (
-                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                <span aria-hidden="true" className="animate-filter-chip-in absolute top-0.5 w-5 h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
               )}
-              <Compass className="w-[18px] h-[18px] shrink-0" />
+              <Compass className="filter-btn-icon w-[18px] h-[18px] shrink-0" />
               <span>Tümü</span>
             </button>
 
             <button
               type="button"
+              data-active={listFilter === 'wishlist' ? 'true' : 'false'}
               onClick={() => {
                 setListFilter('wishlist');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               aria-current={listFilter === 'wishlist' ? 'page' : undefined}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
+              className={`filter-btn-motion relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight ${
                 listFilter === 'wishlist'
                   ? 'text-orange-700 dark:text-orange-300 bg-orange-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
               {listFilter === 'wishlist' && (
-                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-orange-500 dark:bg-orange-400" />
+                <span aria-hidden="true" className="animate-filter-chip-in absolute top-0.5 w-5 h-0.5 rounded-full bg-orange-500 dark:bg-orange-400" />
               )}
-              <Bookmark className={`w-[18px] h-[18px] shrink-0 ${listFilter === 'wishlist' ? 'fill-current' : ''}`} />
+              <Bookmark className={`filter-btn-icon w-[18px] h-[18px] shrink-0 ${listFilter === 'wishlist' ? 'fill-current' : ''}`} />
               <span>Gidilecek</span>
             </button>
 
@@ -3461,42 +3500,44 @@ export default function App() {
 
             <button
               type="button"
+              data-active={listFilter === 'visited' ? 'true' : 'false'}
               onClick={() => {
                 setListFilter('visited');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               aria-current={listFilter === 'visited' ? 'page' : undefined}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
+              className={`filter-btn-motion relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight ${
                 listFilter === 'visited'
                   ? 'text-sky-700 dark:text-sky-300 bg-sky-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
               {listFilter === 'visited' && (
-                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-sky-600 dark:bg-sky-400" />
+                <span aria-hidden="true" className="animate-filter-chip-in absolute top-0.5 w-5 h-0.5 rounded-full bg-sky-600 dark:bg-sky-400" />
               )}
-              <Check className="w-[18px] h-[18px] shrink-0 stroke-[2.5]" />
+              <Check className="filter-btn-icon w-[18px] h-[18px] shrink-0 stroke-[2.5]" />
               <span>Gittim</span>
             </button>
 
             <button
               type="button"
+              data-active={listFilter === 'favorites' ? 'true' : 'false'}
               onClick={() => {
                 setListFilter('favorites');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               aria-current={listFilter === 'favorites' ? 'page' : undefined}
-              className={`relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight active:scale-95 transition-all ${
+              className={`filter-btn-motion relative min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold tracking-tight ${
                 listFilter === 'favorites'
                   ? 'text-rose-600 dark:text-rose-300 bg-rose-500/12'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]'
               }`}
             >
               {listFilter === 'favorites' && (
-                <span aria-hidden="true" className="absolute top-0.5 w-5 h-0.5 rounded-full bg-rose-500 dark:bg-rose-400" />
+                <span aria-hidden="true" className="animate-filter-chip-in absolute top-0.5 w-5 h-0.5 rounded-full bg-rose-500 dark:bg-rose-400" />
               )}
               <Heart
-                className={`w-[18px] h-[18px] shrink-0 ${
+                className={`filter-btn-icon w-[18px] h-[18px] shrink-0 ${
                   listFilter === 'favorites' ? 'fill-rose-500 text-rose-500' : ''
                 }`}
               />
