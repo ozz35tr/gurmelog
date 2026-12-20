@@ -1622,27 +1622,31 @@ export default function App() {
       {/* Compact Safe-Area Header */}
       <header className="sticky top-0 z-30 bg-[var(--app-surface-translucent)] backdrop-blur-xl border-b border-[var(--app-border)] pt-safe px-safe select-none">
         <div className="h-14 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="flex items-center min-w-0 shrink-0">
             <button
               type="button"
+              data-no-press-scale="true"
               onClick={() => {
                 clearFirestoreReadCaches();
                 window.location.reload();
               }}
               title="Sayfayı yenile"
               aria-label="gurmelog - Sayfayı yenile"
-              className="min-h-[44px] inline-flex items-center gap-0.5 rounded-xl pr-1 text-left hover:opacity-85 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
+              className="h-[40px] sm:h-[44px] md:h-[48px] inline-flex items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer shrink-0"
             >
-              <GourmandLogo className="w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0" />
-              <span className="inline-flex flex-col items-center text-center leading-none">
-                <span className="font-sans text-[15px] sm:text-[20px] font-bold tracking-[-0.025em] whitespace-nowrap inline-flex items-baseline leading-none">
-                  <span className="text-[#1A2B42] dark:text-white">gurme</span>
-                  <span className="text-[#FF5A36]">log</span>
-                </span>
-                <span className="mt-1 pl-[0.02em] sm:pl-[0.03em] font-sans text-[6.5px] sm:text-[8.5px] font-semibold tracking-[0.02em] sm:tracking-[0.03em] text-[#DF4726] dark:text-[#FF785A] whitespace-nowrap leading-none">
-                  Lezzet Rehberi &amp; Günlüğü
-                </span>
-              </span>
+              <img
+                src={
+                  theme === 'light'
+                    ? '/brand/gurmelog-user-clean-light.png'
+                    : '/brand/gurmelog-user-clean.png'
+                }
+                alt="gurmelog - Lezzet Rehberi & Günlüğü"
+                width={1100}
+                height={380}
+                decoding="async"
+                fetchPriority="high"
+                className="h-full w-auto object-contain block select-none pointer-events-none"
+              />
             </button>
           </div>
 

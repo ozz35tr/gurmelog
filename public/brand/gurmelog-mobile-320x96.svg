@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 96" width="320" height="96" role="img" aria-labelledby="gurmelog-mob-title">
+  <title id="gurmelog-mob-title">gurmelog</title>
+  <rect width="320" height="96" fill="#2E3239"/>
+  <g id="gurmelog-pin">
+    <path d="M 31.13 67.00 L 22.75 57.23 A 28.00 28.00 0 1 1 65.25 57.23 L 56.87 67.00" fill="none" stroke="#FFFFFF" stroke-width="6.20" stroke-linecap="butt" stroke-linejoin="round"/>
+    <path d="M 28.78 69.02 L 44.00 86.76 L 59.22 69.02 L 54.52 64.98 L 44.00 77.24 L 33.48 64.98 Z" fill="#FF451A"/>
+    <path d="M 41.48 23.32 A 18.20 18.20 0 0 1 59.64 42.79" fill="none" stroke="#FF451A" stroke-width="5.00" stroke-linecap="round"/>
+    <path d="M 41.48 30.04 A 11.48 11.48 0 0 1 52.93 42.32" fill="none" stroke="#FF451A" stroke-width="4.60" stroke-linecap="round"/>
+    <g transform="translate(41.48 44.04) rotate(-45) scale(0.4667)">
+      <path d="M -5.2 34 L -5.2 8 C -5.2 0 -17.0 -2.5 -17.0 -14.0 L -17.0 -18.0 L 17.0 -18.0 L 17.0 -14.0 C 17.0 -2.5 5.2 0 5.2 8 L 5.2 34 A 5.2 5.2 0 0 1 -5.2 34 Z" fill="#FFFFFF"/>
+      <rect x="-17" y="-41" width="7.4" height="27.5" rx="3.7" fill="#FFFFFF"/>
+      <rect x="-3.7" y="-42.5" width="7.4" height="29" rx="3.7" fill="#FFFFFF"/>
+      <rect x="9.6" y="-41" width="7.4" height="27.5" rx="3.7" fill="#FFFFFF"/>
+    </g>
+  </g>
+  <line x1="90" y1="14" x2="90" y2="82" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+  <g id="gurmelog-wordmark-mobile">
+    <text x="106" y="58.0" textLength="198" lengthAdjust="spacingAndGlyphs" font-family="'Plus Jakarta Sans', 'Noto Sans', system-ui, -apple-system, sans-serif" font-size="43.1" font-weight="700" letter-spacing="-1.1" fill="#FFFFFF">gurme<tspan fill="#FF451A">log</tspan></text>
+    <path d="M 261.7 52.1 L 274.1 52.1 L 267.9 62.3 Z" fill="#FF451A" stroke="#FF451A" stroke-width="1.1" stroke-linejoin="round"/>
+  </g>
+</svg>
