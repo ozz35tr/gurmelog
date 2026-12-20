@@ -51,6 +51,7 @@ import {
 import { AddPlaceModal, type SelectExistingPlaceOptions } from './components/AddPlaceModal';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
+import { EditSuggestionsModal } from './components/EditSuggestionsModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { GourmandLogo } from './components/GourmandLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -63,6 +64,7 @@ import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { auth, formatFriendlyFirestoreError, googleProvider } from './lib/firebase';
 import { prewarmAuthPopupResolver, runWithThemedAuthPopup } from './lib/authPopupLoader';
 import { isInAppBrowser } from './lib/googleIdentity';
+import { fetchEditSuggestions } from './lib/tursoService';
 import { applyTheme, getStoredTheme, type AppTheme } from './lib/theme';
 import {
   clearLegacyLocalDatabase,
@@ -316,6 +318,8 @@ export default function App() {
   }, [authUid, authDisplayNameRaw, authEmail, authRevision]);
 
   const [isAdmin, setIsAdmin] = useState(false);
+  const [editSuggestionsOpen, setEditSuggestionsOpen] = useState(false);
+  const [pendingSuggestionsCount, setPendingSuggestionsCount] = useState(0);
 
   const actor: CloudActor | null = useMemo(
     () =>
@@ -332,10 +336,27 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authUid || !isEmailVerified) {
       setIsAdmin(false);
+      setPendingSuggestionsCount(0);
       return;
     }
     return subscribeUserIsAdmin(authUid, setIsAdmin);
   }, [authReady, authUid, isEmailVerified]);
+
+  const refreshPendingSuggestionsCount = useCallback(() => {
+    if (!actor?.isAdmin) {
+      setPendingSuggestionsCount(0);
+      return;
+    }
+    void fetchEditSuggestions()
+      .then((res) => setPendingSuggestionsCount(res.pendingCount))
+      .catch(() => {
+        // Non-blocking badge count fetch
+      });
+  }, [actor?.isAdmin]);
+
+  useEffect(() => {
+    refreshPendingSuggestionsCount();
+  }, [refreshPendingSuggestionsCount]);
 
   const infoTipContent = useMemo<Record<string, { title: string; text: string }>>(
     () => ({
@@ -1721,14 +1742,29 @@ export default function App() {
                     {loggedInDisplayName}
                   </span>
                   {actor?.isAdmin && (
-                    <span
-                      title="Yönetici (Admin) Yetkisi Aktif"
-                      aria-label="Yönetici (Admin)"
-                      className="inline-flex items-center justify-center gap-1 h-6 w-6 sm:w-auto sm:px-2 rounded-lg bg-emerald-700 text-white text-[10px] font-semibold leading-none shrink-0"
+                    <button
+                      type="button"
+                      onClick={() => setEditSuggestionsOpen(true)}
+                      title={
+                        pendingSuggestionsCount > 0
+                          ? `Bekleyen ${pendingSuggestionsCount} düzenleme önerisi var`
+                          : 'Yönetici (Admin) Yetkisi Aktif — Düzenleme önerilerini gör'
+                      }
+                      aria-label={
+                        pendingSuggestionsCount > 0
+                          ? `Yönetici — ${pendingSuggestionsCount} bekleyen öneri`
+                          : 'Yönetici — Düzenleme önerileri'
+                      }
+                      className="relative inline-flex items-center justify-center gap-1 h-6 w-6 sm:w-auto sm:px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-semibold leading-none shrink-0 transition-colors cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
                       <span className="hidden sm:inline">Admin</span>
-                    </span>
+                      {pendingSuggestionsCount > 0 && (
+                        <span className="absolute -top-1.5 -right-1.5 sm:static sm:ml-0.5 min-w-[16px] h-[16px] px-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold leading-none tabular-nums">
+                          {pendingSuggestionsCount > 99 ? '99+' : pendingSuggestionsCount}
+                        </span>
+                      )}
+                    </button>
                   )}
                   {unverifiedUser && (
                     <button
@@ -3332,9 +3368,28 @@ export default function App() {
             setNotice(`${targetPlace.name} kaydındaki favori işareti kaldırıldı.`);
             window.setTimeout(() => setNotice(null), 2800);
           }}
+          onSuggestionsChanged={(count) => {
+            if (typeof count === 'number') {
+              setPendingSuggestionsCount(count);
+            } else {
+              refreshPendingSuggestionsCount();
+            }
+          }}
           onRequestSignIn={() => openAuthModal('login')}
           onClose={handleCloseDetailPlace}
           onDeleted={handleCloseDetailPlace}
+        />
+      )}
+
+      {actor?.isAdmin && (
+        <EditSuggestionsModal
+          open={editSuggestionsOpen}
+          onClose={() => setEditSuggestionsOpen(false)}
+          onChanged={(count) => setPendingSuggestionsCount(count)}
+          onOpenPlace={(targetPlaceId) => {
+            const target = allPlaces.find((p) => p.id === targetPlaceId);
+            if (target) setDetailPlace(target);
+          }}
         />
       )}
 

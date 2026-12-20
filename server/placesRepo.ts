@@ -2024,10 +2024,22 @@ export async function updatePlace(
 ): Promise<Record<string, unknown> | void> {
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
-  const placeId = assertValidDocId(payload.placeId, 'mekân');
   const mode = typeof payload.mode === 'string' ? payload.mode : '';
-  const isWishlist = payload.isWishlist === true;
   const now = Date.now();
+
+  if (mode === 'reviewSuggestion') {
+    if (!isAdmin) {
+      throw new HttpError(403, 'Düzenleme önerilerini yalnızca admin onaylayabilir veya reddedebilir.');
+    }
+    return reviewEditSuggestion(client, userId, authorName, payload, now);
+  }
+
+  const placeId = assertValidDocId(payload.placeId, 'mekân');
+  const isWishlist = payload.isWishlist === true;
+
+  if (mode === 'suggestEdit') {
+    return submitEditSuggestion(client, userId, authorName, placeId, payload, now);
+  }
 
   if (mode === 'merge') {
     if (!isAdmin) {
@@ -4711,3 +4723,416 @@ export async function importBackupData(
 
   return imported;
 }
+
+export interface EditSuggestionDto {
+  id: string;
+  placeId: string;
+  placeName: string;
+  requesterUid: string;
+  requesterName: string;
+  currentCategory: string;
+  currentCuisineTypes: string[];
+  suggestedCategory: string | null;
+  suggestedCuisineTypes: string[] | null;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  updatedAt: number;
+}
+
+const MAX_SUGGESTION_NOTE_LEN = 300;
+const MAX_PENDING_SUGGESTIONS_PER_USER = 25;
+
+function rowToEditSuggestion(row: Row): EditSuggestionDto {
+  const rawSuggestedCategory = String(row.suggested_category || '').trim();
+  const hasSuggestedCuisines =
+    row.suggested_cuisine_types_json !== null && row.suggested_cuisine_types_json !== undefined;
+  const suggestedCuisines = hasSuggestedCuisines
+    ? normalizeCuisineTags(parseJsonStringArray(row.suggested_cuisine_types_json), undefined)
+        .cuisineTypes
+    : null;
+  const currentCuisines = normalizeCuisineTags(
+    parseJsonStringArray(row.current_cuisine_types_json),
+    row.current_cuisine_type
+  ).cuisineTypes;
+  const statusRaw = String(row.status || 'pending');
+  const status: 'pending' | 'approved' | 'rejected' =
+    statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+
+  return {
+    id: String(row.id || ''),
+    placeId: String(row.place_id || ''),
+    placeName: String(row.place_name || ''),
+    requesterUid: String(row.requester_uid || ''),
+    requesterName: String(row.requester_name || 'Kullanıcı'),
+    currentCategory: normalizeCategory(row.current_category),
+    currentCuisineTypes: currentCuisines,
+    suggestedCategory: rawSuggestedCategory ? normalizeCategory(rawSuggestedCategory) : null,
+    suggestedCuisineTypes: suggestedCuisines,
+    note: String(row.note || ''),
+    status,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+export async function listEditSuggestions(
+  actorUid: string,
+  isAdmin: boolean,
+  placeId?: string
+): Promise<{ suggestions: EditSuggestionDto[]; pendingCount: number }> {
+  const client = await ensureTursoSchema();
+  const cleanPlaceId = placeId ? assertValidDocId(placeId, 'mekân') : '';
+
+  const whereParts = [`s.status = 'pending'`];
+  const args: Array<string | number> = [];
+
+  if (!isAdmin) {
+    whereParts.push(`s.requester_uid = ?`);
+    args.push(actorUid);
+  }
+  if (cleanPlaceId) {
+    whereParts.push(`s.place_id = ?`);
+    args.push(cleanPlaceId);
+  }
+
+  const countSql = isAdmin
+    ? `SELECT COUNT(*) AS cnt FROM place_edit_suggestions WHERE status = 'pending'`
+    : `SELECT COUNT(*) AS cnt FROM place_edit_suggestions WHERE status = 'pending' AND requester_uid = ?`;
+  const countArgs = isAdmin ? [] : [actorUid];
+
+  const [listRes, countRes] = await client.batch(
+    [
+      {
+        sql: `SELECT s.id, s.place_id, s.requester_uid, s.requester_name,
+                     s.suggested_category, s.suggested_cuisine_types_json,
+                     s.note, s.status, s.created_at, s.updated_at,
+                     p.name AS place_name,
+                     p.category AS current_category,
+                     p.cuisine_type AS current_cuisine_type,
+                     p.cuisine_types_json AS current_cuisine_types_json
+              FROM place_edit_suggestions s
+              INNER JOIN places p ON p.id = s.place_id
+              WHERE ${whereParts.join(' AND ')}
+              ORDER BY s.updated_at DESC, s.created_at DESC
+              LIMIT 100`,
+        args,
+      },
+      { sql: countSql, args: countArgs },
+    ],
+    'read'
+  );
+
+  return {
+    suggestions: listRes.rows.map(rowToEditSuggestion),
+    pendingCount: Math.max(0, Number(countRes.rows[0]?.cnt || 0)),
+  };
+}
+
+async function submitEditSuggestion(
+  client: Client,
+  userId: string,
+  authorName: string,
+  placeId: string,
+  payload: Record<string, unknown>,
+  now: number
+): Promise<{ suggestion: EditSuggestionDto }> {
+  const [placeRes, existingRes, pendingCountRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, name, category, cuisine_type, cuisine_types_json FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT id, created_at FROM place_edit_suggestions
+              WHERE place_id = ? AND requester_uid = ? AND status = 'pending'
+              ORDER BY created_at DESC LIMIT 1`,
+        args: [placeId, userId],
+      },
+      {
+        sql: `SELECT COUNT(*) AS cnt FROM place_edit_suggestions
+              WHERE requester_uid = ? AND status = 'pending'`,
+        args: [userId],
+      },
+    ],
+    'read'
+  );
+
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) {
+    throw new HttpError(404, 'Öneri gönderilecek mekân kaydı bulunamadı.');
+  }
+
+  const currentCategory = normalizeCategory(placeRow.category);
+  const currentCuisines = normalizeCuisineTags(
+    parseJsonStringArray(placeRow.cuisine_types_json),
+    placeRow.cuisine_type
+  ).cuisineTypes;
+
+  const hasCategoryInput = typeof payload.category === 'string' && payload.category.trim().length > 0;
+  const candidateCategory = hasCategoryInput ? normalizeCategory(payload.category) : '';
+  const categoryChanged =
+    Boolean(candidateCategory) &&
+    candidateCategory.toLocaleLowerCase('tr') !== currentCategory.toLocaleLowerCase('tr');
+
+  const hasCuisineInput = 'cuisineTypes' in payload && Array.isArray(payload.cuisineTypes);
+  const candidateCuisines = hasCuisineInput
+    ? normalizeCuisineTags(payload.cuisineTypes, undefined).cuisineTypes
+    : [];
+  const currentCuisineSet = new Set(currentCuisines.map((c) => c.toLocaleLowerCase('tr')));
+  const nextCuisineSet = new Set(candidateCuisines.map((c) => c.toLocaleLowerCase('tr')));
+  const cuisineChanged =
+    hasCuisineInput &&
+    (currentCuisineSet.size !== nextCuisineSet.size ||
+      [...currentCuisineSet].some((tag) => !nextCuisineSet.has(tag)));
+
+  if (!categoryChanged && !cuisineChanged) {
+    throw new HttpError(
+      400,
+      'Değişiklik önermek için mevcut mekân türü veya ürün çeşidinde en az bir değişiklik yapın.'
+    );
+  }
+
+  const cleanNote =
+    typeof payload.note === 'string'
+      ? payload.note.trim().slice(0, MAX_SUGGESTION_NOTE_LEN)
+      : '';
+  const suggestedCategoryValue = categoryChanged ? candidateCategory : '';
+  const suggestedCuisineJson = cuisineChanged ? JSON.stringify(candidateCuisines) : null;
+  const cleanAuthor = (authorName || 'Kullanıcı').trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX);
+
+  const existingRow = existingRes.rows[0];
+  let suggestionId = '';
+  let createdAt = now;
+
+  if (existingRow?.id) {
+    suggestionId = String(existingRow.id);
+    createdAt = Number(existingRow.created_at || now);
+    await client.execute({
+      sql: `UPDATE place_edit_suggestions
+            SET requester_name = ?,
+                suggested_category = ?,
+                suggested_cuisine_types_json = ?,
+                note = ?,
+                updated_at = ?
+            WHERE id = ? AND requester_uid = ? AND status = 'pending'`,
+      args: [
+        cleanAuthor,
+        suggestedCategoryValue,
+        suggestedCuisineJson,
+        cleanNote,
+        now,
+        suggestionId,
+        userId,
+      ],
+    });
+  } else {
+    const userPendingCount = Number(pendingCountRes.rows[0]?.cnt || 0);
+    if (userPendingCount >= MAX_PENDING_SUGGESTIONS_PER_USER) {
+      throw new HttpError(
+        429,
+        'Çok fazla bekleyen öneriniz var. Lütfen mevcut önerilerinizin incelenmesini bekleyin.'
+      );
+    }
+    suggestionId = generateServerId();
+    await client.execute({
+      sql: `INSERT INTO place_edit_suggestions (
+              id, place_id, requester_uid, requester_name,
+              suggested_category, suggested_cuisine_types_json,
+              note, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      args: [
+        suggestionId,
+        placeId,
+        userId,
+        cleanAuthor,
+        suggestedCategoryValue,
+        suggestedCuisineJson,
+        cleanNote,
+        now,
+        now,
+      ],
+    });
+  }
+
+  return {
+    suggestion: {
+      id: suggestionId,
+      placeId,
+      placeName: String(placeRow.name || ''),
+      requesterUid: userId,
+      requesterName: cleanAuthor,
+      currentCategory,
+      currentCuisineTypes: currentCuisines,
+      suggestedCategory: suggestedCategoryValue || null,
+      suggestedCuisineTypes: cuisineChanged ? candidateCuisines : null,
+      note: cleanNote,
+      status: 'pending',
+      createdAt,
+      updatedAt: now,
+    },
+  };
+}
+
+async function reviewEditSuggestion(
+  client: Client,
+  adminUid: string,
+  adminName: string,
+  payload: Record<string, unknown>,
+  now: number
+): Promise<{
+  status: 'approved' | 'rejected';
+  suggestionId: string;
+  place?: Record<string, unknown>;
+}> {
+  const suggestionId = assertValidDocId(payload.suggestionId, 'düzenleme önerisi');
+  const decision = payload.decision === 'approve' || payload.decision === 'reject'
+    ? payload.decision
+    : '';
+  if (!decision) {
+    throw new HttpError(400, 'Geçersiz onay kararı.');
+  }
+
+  const sugRes = await client.execute({
+    sql: `SELECT id, place_id, requester_uid, requester_name,
+                 suggested_category, suggested_cuisine_types_json, note, status
+          FROM place_edit_suggestions
+          WHERE id = ?`,
+    args: [suggestionId],
+  });
+  const sugRow = sugRes.rows[0];
+  if (!sugRow) {
+    throw new HttpError(404, 'Düzenleme önerisi bulunamadı.');
+  }
+  if (String(sugRow.status || '') !== 'pending') {
+    throw new HttpError(409, 'Bu öneri daha önce incelenmiş.');
+  }
+
+  const placeId = String(sugRow.place_id || '');
+  const cleanAdminName = (adminName || 'Admin').trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX);
+
+  if (decision === 'reject') {
+    await client.execute({
+      sql: `UPDATE place_edit_suggestions
+            SET status = 'rejected',
+                reviewed_by_uid = ?,
+                reviewed_by_name = ?,
+                reviewed_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status = 'pending'`,
+      args: [adminUid, cleanAdminName, now, now, suggestionId],
+    });
+    await recordAdminAuditLog(client, {
+      adminUid,
+      adminName: cleanAdminName,
+      action: 'admin_reject_edit_suggestion',
+      targetType: 'place',
+      targetId: placeId,
+      details: { suggestionId, requesterUid: String(sugRow.requester_uid || '') },
+      createdAt: now,
+    });
+    return { status: 'rejected', suggestionId };
+  }
+
+  const placeRes = await client.execute({
+    sql: `SELECT id, owner_id, category, category_owner_id, cuisine_type, cuisine_types_json, cuisine_owner_id
+          FROM places WHERE id = ?`,
+    args: [placeId],
+  });
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) {
+    throw new HttpError(404, 'İlgili mekân kaydı artık mevcut değil.');
+  }
+
+  const suggestedCategoryRaw = String(sugRow.suggested_category || '').trim();
+  const hasSuggestedCategory = Boolean(suggestedCategoryRaw);
+  const nextCategory = hasSuggestedCategory
+    ? normalizeCategory(suggestedCategoryRaw)
+    : normalizeCategory(placeRow.category);
+
+  const hasSuggestedCuisines =
+    sugRow.suggested_cuisine_types_json !== null && sugRow.suggested_cuisine_types_json !== undefined;
+  const { cuisineTypes: nextCuisines, cuisineType: nextCuisineSummary } = hasSuggestedCuisines
+    ? normalizeCuisineTags(parseJsonStringArray(sugRow.suggested_cuisine_types_json), undefined)
+    : normalizeCuisineTags(parseJsonStringArray(placeRow.cuisine_types_json), placeRow.cuisine_type);
+
+  const placeOwnerId = String(placeRow.owner_id || '');
+  const nextCategoryOwnerId =
+    String(placeRow.category_owner_id || placeOwnerId || String(sugRow.requester_uid || ''));
+  const nextCuisineOwnerId =
+    nextCuisines.length === 0
+      ? ''
+      : String(placeRow.cuisine_owner_id || placeOwnerId || String(sugRow.requester_uid || ''));
+
+  const placeSets = ['updated_at = ?'];
+  const placeArgs: Array<string | number> = [now];
+  const wishSets = ['updated_at = ?'];
+  const wishArgs: Array<string | number> = [now];
+
+  if (hasSuggestedCategory) {
+    placeSets.push('category = ?', 'category_owner_id = ?');
+    placeArgs.push(nextCategory, nextCategoryOwnerId);
+    wishSets.push('category = ?', 'category_owner_id = ?');
+    wishArgs.push(nextCategory, nextCategoryOwnerId);
+  }
+  if (hasSuggestedCuisines) {
+    const nextJson = JSON.stringify(nextCuisines);
+    placeSets.push('cuisine_type = ?', 'cuisine_types_json = ?', 'cuisine_owner_id = ?');
+    placeArgs.push(nextCuisineSummary, nextJson, nextCuisineOwnerId);
+    wishSets.push('cuisine_type = ?', 'cuisine_types_json = ?', 'cuisine_owner_id = ?');
+    wishArgs.push(nextCuisineSummary, nextJson, nextCuisineOwnerId);
+  }
+
+  placeArgs.push(placeId);
+  wishArgs.push(placeId);
+
+  await client.batch(
+    [
+      { sql: `UPDATE places SET ${placeSets.join(', ')} WHERE id = ?`, args: placeArgs },
+      { sql: `UPDATE user_wishlist SET ${wishSets.join(', ')} WHERE place_id = ?`, args: wishArgs },
+      {
+        sql: `UPDATE place_edit_suggestions
+              SET status = 'approved',
+                  reviewed_by_uid = ?,
+                  reviewed_by_name = ?,
+                  reviewed_at = ?,
+                  updated_at = ?
+              WHERE id = ? AND status = 'pending'`,
+        args: [adminUid, cleanAdminName, now, now, suggestionId],
+      },
+    ],
+    'write'
+  );
+
+  await recordAdminAuditLog(client, {
+    adminUid,
+    adminName: cleanAdminName,
+    action: 'admin_approve_edit_suggestion',
+    targetType: 'place',
+    targetId: placeId,
+    details: {
+      suggestionId,
+      requesterUid: String(sugRow.requester_uid || ''),
+      appliedCategory: hasSuggestedCategory ? nextCategory : undefined,
+      appliedCuisineTypes: hasSuggestedCuisines ? nextCuisines : undefined,
+    },
+    createdAt: now,
+  });
+
+  return {
+    status: 'approved',
+    suggestionId,
+    place: {
+      id: placeId,
+      ...(hasSuggestedCategory ? { category: nextCategory, categoryOwnerId: nextCategoryOwnerId } : {}),
+      ...(hasSuggestedCuisines
+        ? {
+            cuisineType: nextCuisineSummary,
+            cuisineTypes: nextCuisines,
+            cuisineOwnerId: nextCuisineOwnerId,
+          }
+        : {}),
+    },
+  };
+}
+

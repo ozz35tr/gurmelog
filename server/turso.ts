@@ -6,7 +6,7 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
-const CURRENT_SCHEMA_VERSION = '2026-12-20-v4';
+const CURRENT_SCHEMA_VERSION = '2026-12-20-v5';
 export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
 
 const MAX_READ_RETRIES = 3;
@@ -330,6 +330,25 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit_logs(created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action)`,
+  `CREATE TABLE IF NOT EXISTS place_edit_suggestions (
+    id TEXT PRIMARY KEY,
+    place_id TEXT NOT NULL,
+    requester_uid TEXT NOT NULL,
+    requester_name TEXT NOT NULL,
+    suggested_category TEXT NOT NULL DEFAULT '',
+    suggested_cuisine_types_json TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by_uid TEXT NOT NULL DEFAULT '',
+    reviewed_by_name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    reviewed_at INTEGER,
+    FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_status_created ON place_edit_suggestions(status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_place_status ON place_edit_suggestions(place_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_requester_place ON place_edit_suggestions(requester_uid, place_id, status)`,
 ];
 
 export async function ensureTursoSchema(): Promise<Client> {

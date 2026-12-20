@@ -31,6 +31,7 @@ import {
   getPublicPlacesData,
   getUserBootstrapState,
   importBackupData,
+  listEditSuggestions,
   migrateChunkToTurso,
   removeFromWishlist,
   togglePlaceFavorite,
@@ -142,6 +143,16 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
 export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   try {
     if (req.method === 'GET') {
+      if (getQueryParam(req, 'suggestions') === '1') {
+        const actor = await requireVerifiedActor(req);
+        const placeId = getQueryParam(req, 'placeId').trim() || undefined;
+        const result = await listEditSuggestions(actor.uid, actor.isAdmin, placeId);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Vary', 'Authorization');
+        sendJson(res, 200, result);
+        return;
+      }
+
       const publicOnly = getQueryParam(req, 'public') === '1';
       const bypassCdn = Boolean(getQueryParam(req, 't'));
       const hasAuthHeader = Boolean(getBearerToken(req));

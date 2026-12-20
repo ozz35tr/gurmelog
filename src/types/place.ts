@@ -85,6 +85,22 @@ export interface PlaceItem {
   updatedAt: number;
 }
 
+export interface PlaceEditSuggestion {
+  id: string;
+  placeId: string;
+  placeName: string;
+  requesterUid: string;
+  requesterName: string;
+  currentCategory: PlaceCategory;
+  currentCuisineTypes: string[];
+  suggestedCategory: PlaceCategory | null;
+  suggestedCuisineTypes: string[] | null;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ReviewItem {
   id: string;
   ownerId: string;

@@ -4,6 +4,7 @@ import {
   STORAGE_LIMITS,
   type BuiltInPlaceCategory,
   type PlaceCategory,
+  type PlaceEditSuggestion,
   type PlaceItem,
   type PromoLinkItem,
   type ReviewItem,
@@ -1835,4 +1836,75 @@ export async function importBackupToTurso(jsonText: string): Promise<number> {
   await refreshTursoBootstrap(true);
   return res.imported;
 }
+
+export async function fetchEditSuggestions(
+  placeId?: string
+): Promise<{ suggestions: PlaceEditSuggestion[]; pendingCount: number }> {
+  const qs = placeId
+    ? `?suggestions=1&placeId=${encodeURIComponent(placeId)}`
+    : '?suggestions=1';
+  const res = await apiRequest<{
+    suggestions?: PlaceEditSuggestion[];
+    pendingCount?: number;
+  }>(`/api/places${qs}`, {
+    method: 'GET',
+    requireAuth: true,
+  });
+  return {
+    suggestions: Array.isArray(res.suggestions) ? res.suggestions : [],
+    pendingCount: Math.max(0, Number(res.pendingCount || 0)),
+  };
+}
+
+export async function submitPlaceEditSuggestion(
+  placeId: string,
+  input: {
+    category?: PlaceCategory;
+    cuisineTypes?: string[];
+    note?: string;
+  }
+): Promise<PlaceEditSuggestion> {
+  const res = await apiRequest<{ suggestion: PlaceEditSuggestion }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'suggestEdit',
+      placeId,
+      ...(input.category !== undefined ? { category: input.category } : {}),
+      ...(input.cuisineTypes !== undefined ? { cuisineTypes: input.cuisineTypes } : {}),
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    },
+    requireAuth: true,
+  });
+  return res.suggestion;
+}
+
+export async function reviewPlaceEditSuggestion(
+  suggestionId: string,
+  decision: 'approve' | 'reject'
+): Promise<{
+  status: 'approved' | 'rejected';
+  suggestionId: string;
+  place?: Partial<PlaceItem> & { id: string };
+}> {
+  const res = await apiRequest<{
+    status: 'approved' | 'rejected';
+    suggestionId: string;
+    place?: Partial<PlaceItem> & { id: string };
+  }>('/api/places', {
+    method: 'PATCH',
+    body: {
+      mode: 'reviewSuggestion',
+      suggestionId,
+      decision,
+    },
+    requireAuth: true,
+  });
+  if (res.status === 'approved' && res.place?.id) {
+    markRecentServerMutation();
+    const { id, ...patch } = res.place;
+    await patchPlaceLocally(id, patch);
+  }
+  return res;
+}
+
 

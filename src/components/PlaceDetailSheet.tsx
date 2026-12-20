@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   BadgeTurkishLira,
   Bookmark,
   BookmarkCheck,
@@ -8,6 +9,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   GitMerge,
@@ -24,6 +26,7 @@ import {
   Receipt,
   RefreshCw,
   RotateCcw,
+  Send,
   Share2,
   ShieldCheck,
   Star,
@@ -69,12 +72,18 @@ import {
   type CloudActor,
 } from '../lib/placeRepository';
 import {
+  fetchEditSuggestions,
+  reviewPlaceEditSuggestion,
+  submitPlaceEditSuggestion,
+} from '../lib/tursoService';
+import {
   BUILT_IN_CATEGORY_KEYS,
   PRODUCT_TYPE_PRESETS,
   STORAGE_LIMITS,
   getCategoryLabel,
   isUnreviewedPlace,
   type PlaceCategory,
+  type PlaceEditSuggestion,
   type PlaceItem,
   type PromoLinkItem,
   type ReviewItem,
@@ -105,6 +114,7 @@ interface PlaceDetailSheetProps {
   onRevertedToWishlist?: (place: PlaceItem) => void;
   onMerged?: (targetPlace: PlaceItem | null) => void;
   onFavoritesCleared?: (place: PlaceItem, clearedCount: number) => void;
+  onSuggestionsChanged?: (pendingCount?: number) => void;
   onRequestSignIn?: () => void;
   onClose: () => void;
   onDeleted: () => void;
@@ -140,6 +150,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   onRevertedToWishlist,
   onMerged,
   onFavoritesCleared,
+  onSuggestionsChanged,
   onRequestSignIn,
   onClose,
   onDeleted,
@@ -218,6 +229,20 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [categoryDraft, setCategoryDraft] = useState<PlaceCategory>(place.category);
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [savingMeta, setSavingMeta] = useState(false);
+
+  // Edit suggestion flow for locked category / cuisine fields
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestCategoryDraft, setSuggestCategoryDraft] = useState<PlaceCategory>(place.category);
+  const [suggestCustomCategory, setSuggestCustomCategory] = useState('');
+  const [suggestCuisinesDraft, setSuggestCuisinesDraft] = useState<string[]>(place.cuisineTypes || []);
+  const [suggestCustomCuisine, setSuggestCustomCuisine] = useState('');
+  const [suggestNoteDraft, setSuggestNoteDraft] = useState('');
+  const [submittingSuggestion, setSubmittingSuggestion] = useState(false);
+  const [suggestionError, setSuggestionError] = useState<string | null>(null);
+  const [suggestionFeedback, setSuggestionFeedback] = useState<string | null>(null);
+  const [myPendingSuggestion, setMyPendingSuggestion] = useState<PlaceEditSuggestion | null>(null);
+  const [adminPlaceSuggestions, setAdminPlaceSuggestions] = useState<PlaceEditSuggestion[]>([]);
+  const [actingSuggestionId, setActingSuggestionId] = useState<string | null>(null);
 
   // Admin full place edit & duplicate merge states
   const [editingAdminPlace, setEditingAdminPlace] = useState(false);
@@ -309,6 +334,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       : isLocalPlace;
 
   const canEditAnyMeta = canEditCategory || canEditCuisines || canEditLocationArea;
+  const canSuggestLockedFields =
+    Boolean(actor) && !isAdmin && !isLocalPlace && (!canEditCategory || !canEditCuisines);
   const canOnlyFillMissingMeta =
     canEditAnyMeta &&
     ((canEditCategory && !hasSavedCategory) ||
@@ -363,6 +390,9 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setSelectedMergeTargetId('');
     setMergeError(null);
     setEditingMeta(false);
+    setSuggestOpen(false);
+    setSuggestionError(null);
+    setSuggestionFeedback(null);
     setDetailTab('overview');
   }, [place.id]);
 
@@ -411,6 +441,35 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     );
     return () => unsub();
   }, [actor, place.id]);
+
+  useEffect(() => {
+    if (!actor || isLocalPlace) {
+      setMyPendingSuggestion(null);
+      setAdminPlaceSuggestions([]);
+      return;
+    }
+    if (!isAdmin && !canSuggestLockedFields) {
+      setMyPendingSuggestion(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchEditSuggestions(place.id)
+      .then((res) => {
+        if (cancelled) return;
+        if (isAdmin) {
+          setAdminPlaceSuggestions(res.suggestions);
+          onSuggestionsChanged?.(res.pendingCount);
+        } else {
+          setMyPendingSuggestion(res.suggestions[0] || null);
+        }
+      })
+      .catch(() => {
+        // Non-blocking suggestion load
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actor, isAdmin, isLocalPlace, place.id, canSuggestLockedFields]);
 
   const openReviewForm = (focusComment = true) => {
     setError(null);
@@ -1109,6 +1168,99 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       setError(formatFriendlyFirestoreError(err, 'Ürün çeşidi ve bölge kaydedilemedi.'));
     } finally {
       setSavingMeta(false);
+    }
+  };
+
+  const openSuggestEditForm = () => {
+    setSuggestionError(null);
+    setSuggestionFeedback(null);
+    setSuggestCategoryDraft(myPendingSuggestion?.suggestedCategory || place.category);
+    setSuggestCustomCategory('');
+    setSuggestCuisinesDraft(
+      myPendingSuggestion?.suggestedCuisineTypes !== null &&
+        myPendingSuggestion?.suggestedCuisineTypes !== undefined
+        ? myPendingSuggestion.suggestedCuisineTypes
+        : place.cuisineTypes || []
+    );
+    setSuggestCustomCuisine('');
+    setSuggestNoteDraft(myPendingSuggestion?.note || '');
+    setSuggestOpen(true);
+  };
+
+  const toggleSuggestCuisineTag = (tag: string) => {
+    setSuggestCuisinesDraft((prev) => {
+      const exists = prev.some((c) => c.toLocaleLowerCase('tr') === tag.toLocaleLowerCase('tr'));
+      if (exists) {
+        return prev.filter((c) => c.toLocaleLowerCase('tr') !== tag.toLocaleLowerCase('tr'));
+      }
+      if (prev.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) return prev;
+      return [...prev, tag];
+    });
+  };
+
+  const handleAddSuggestCustomCuisine = () => {
+    const clean = suggestCustomCuisine.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX);
+    if (!clean) return;
+    setSuggestCuisinesDraft((prev) => {
+      if (prev.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) return prev;
+      if (prev.some((c) => c.toLocaleLowerCase('tr') === clean.toLocaleLowerCase('tr'))) {
+        return prev;
+      }
+      return [...prev, clean];
+    });
+    setSuggestCustomCuisine('');
+  };
+
+  const handleSubmitSuggestion = async () => {
+    if (submittingSuggestion) return;
+    setSubmittingSuggestion(true);
+    setSuggestionError(null);
+    setSuggestionFeedback(null);
+    try {
+      const nextCuisines = [...suggestCuisinesDraft];
+      const pendingCustom = suggestCustomCuisine
+        .split(',')
+        .map((s) => s.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX))
+        .filter(Boolean);
+      for (const p of pendingCustom) {
+        if (nextCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
+        if (!nextCuisines.some((c) => c.toLocaleLowerCase('tr') === p.toLocaleLowerCase('tr'))) {
+          nextCuisines.push(p);
+        }
+      }
+      const pendingCat = suggestCustomCategory.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+      const nextCategory = (pendingCat || suggestCategoryDraft) as PlaceCategory;
+
+      const saved = await submitPlaceEditSuggestion(place.id, {
+        ...(!canEditCategory ? { category: nextCategory } : {}),
+        ...(!canEditCuisines ? { cuisineTypes: nextCuisines } : {}),
+        note: suggestNoteDraft.trim().slice(0, 300),
+      });
+      setMyPendingSuggestion(saved);
+      setSuggestOpen(false);
+      setSuggestionFeedback('Öneriniz admin onayına gönderildi.');
+    } catch (err) {
+      setSuggestionError(formatFriendlyFirestoreError(err, 'Düzenleme önerisi gönderilemedi.'));
+    } finally {
+      setSubmittingSuggestion(false);
+    }
+  };
+
+  const handleAdminSuggestionDecision = async (
+    suggestion: PlaceEditSuggestion,
+    decision: 'approve' | 'reject'
+  ) => {
+    if (!isAdmin || actingSuggestionId) return;
+    setActingSuggestionId(suggestion.id);
+    setError(null);
+    try {
+      await reviewPlaceEditSuggestion(suggestion.id, decision);
+      setAdminPlaceSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
+      onSuggestionsChanged?.();
+    } catch (err) {
+      setError(formatFriendlyFirestoreError(err, 'Öneri işlemi tamamlanamadı.'));
+    } finally {
+      setActingSuggestionId(null);
     }
   };
 
@@ -2923,24 +3075,45 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         </span>
                       </span>
                     </div>
-                    {canEditAnyMeta ? (
-                      <button
-                        type="button"
-                        onClick={() => setEditingMeta(true)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 shrink-0"
-                      >
-                        {canOnlyFillMissingMeta ? 'Eksik Bilgiyi Ekle' : 'Güncelle'}
-                      </button>
-                    ) : canWritePlaceOrReview ? (
-                      <span
-                        title="Yalnızca kaydı oluşturan veya admin düzenleyebilir"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 dark:text-zinc-400 shrink-0"
-                      >
-                        <Lock className="w-3 h-3 shrink-0" />
-                        <span>Kilitli</span>
-                      </span>
-                    ) : (
-                      onRequestSignIn && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canEditAnyMeta && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSuggestOpen(false);
+                            setEditingMeta(true);
+                          }}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 shrink-0"
+                        >
+                          {canOnlyFillMissingMeta ? 'Eksik Bilgiyi Ekle' : 'Güncelle'}
+                        </button>
+                      )}
+                      {canSuggestLockedFields && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (suggestOpen) {
+                              setSuggestOpen(false);
+                            } else {
+                              openSuggestEditForm();
+                            }
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20 shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3 shrink-0" />
+                          <span>{myPendingSuggestion ? 'Öneriyi Güncelle' : 'Düzenleme Öner'}</span>
+                        </button>
+                      )}
+                      {!canEditAnyMeta && !canSuggestLockedFields && canWritePlaceOrReview && (
+                        <span
+                          title="Yalnızca kaydı oluşturan veya admin düzenleyebilir"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 dark:text-zinc-400 shrink-0"
+                        >
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span>Kilitli</span>
+                        </span>
+                      )}
+                      {!canEditAnyMeta && !canWritePlaceOrReview && onRequestSignIn && (
                         <button
                           type="button"
                           onClick={onRequestSignIn}
@@ -2948,8 +3121,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         >
                           Düzenlemek için giriş yap
                         </button>
-                      )
-                    )}
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-zinc-300">
                     <div className="flex items-center gap-2 min-w-0">
@@ -2965,8 +3138,192 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   {canWritePlaceOrReview && !canEditAnyMeta && (
                     <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 pt-0.5">
                       <Lock className="w-3 h-3 shrink-0" />
-                      <span>Mekân türü ve ürün çeşidi yalnızca kaydı oluşturan veya admin tarafından düzenlenebilir.</span>
+                      <span>Mekân türü ve ürün çeşidi kilitli; değişiklik için admin onayına öneri gönderebilirsiniz.</span>
                     </p>
+                  )}
+                  {suggestionFeedback && !suggestOpen && (
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1 pt-0.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{suggestionFeedback}</span>
+                    </p>
+                  )}
+                  {myPendingSuggestion && !suggestOpen && !suggestionFeedback && (
+                    <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200 flex items-center gap-1 pt-0.5">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>Bu kayıt için bekleyen bir düzenleme öneriniz admin onayında.</span>
+                    </p>
+                  )}
+                  {suggestOpen && canSuggestLockedFields && (
+                    <div className="mt-2 pt-3 border-t border-[var(--app-border)] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                          Düzenleme Öner (Admin Onayına Düşer)
+                        </span>
+                      </div>
+
+                      {!canEditCategory && (
+                        <div className="space-y-1.5">
+                          <span className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                            Önerilen Mekân Türü
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {BUILT_IN_CATEGORY_KEYS.map((cat) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => {
+                                  setSuggestCategoryDraft(cat);
+                                  setSuggestCustomCategory('');
+                                }}
+                                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                                  getCategoryLabel(suggestCategoryDraft) === getCategoryLabel(cat) &&
+                                  !suggestCustomCategory.trim()
+                                    ? 'bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700'
+                                    : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                                }`}
+                              >
+                                {getCategoryLabel(cat)}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={STORAGE_LIMITS.CATEGORY_MAX}
+                            value={suggestCustomCategory}
+                            onChange={(e) => setSuggestCustomCategory(e.target.value)}
+                            placeholder="Veya farklı bir mekân türü yazın..."
+                            className="w-full min-h-[36px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                        </div>
+                      )}
+
+                      {!canEditCuisines && (
+                        <div className="space-y-1.5">
+                          <span className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                            Önerilen Ürün Çeşidi ({suggestCuisinesDraft.length}/{STORAGE_LIMITS.MAX_CUISINE_TYPES})
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {PRODUCT_TYPE_PRESETS.map((preset) => {
+                              const active = suggestCuisinesDraft.some(
+                                (c) => c.toLocaleLowerCase('tr') === preset.toLocaleLowerCase('tr')
+                              );
+                              return (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  disabled={submittingSuggestion}
+                                  onClick={() => toggleSuggestCuisineTag(preset)}
+                                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'bg-emerald-700 text-white border-emerald-700'
+                                      : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                                  }`}
+                                >
+                                  {preset}
+                                </button>
+                              );
+                            })}
+                            {suggestCuisinesDraft
+                              .filter(
+                                (c) =>
+                                  !PRODUCT_TYPE_PRESETS.some(
+                                    (preset) => preset.toLocaleLowerCase('tr') === c.toLocaleLowerCase('tr')
+                                  )
+                              )
+                              .map((custom) => (
+                                <button
+                                  key={custom}
+                                  type="button"
+                                  onClick={() => toggleSuggestCuisineTag(custom)}
+                                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-700 text-white border border-emerald-700 whitespace-nowrap"
+                                >
+                                  <span>{custom}</span>
+                                  <X className="w-3 h-3" />
+                                </button>
+                              ))}
+                          </div>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              maxLength={STORAGE_LIMITS.CUISINE_TYPE_MAX}
+                              value={suggestCustomCuisine}
+                              onChange={(e) => setSuggestCustomCuisine(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddSuggestCustomCuisine();
+                                }
+                              }}
+                              placeholder="Özel ürün ekle..."
+                              className="flex-1 min-w-0 min-h-[36px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleAddSuggestCustomCuisine}
+                              disabled={
+                                !suggestCustomCuisine.trim() ||
+                                suggestCuisinesDraft.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES
+                              }
+                              className="min-h-[36px] inline-flex items-center gap-1 px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40"
+                            >
+                              <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                              <span>Ekle</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="suggest-edit-note"
+                          className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-300"
+                        >
+                          Kısa Not (Opsiyonel)
+                        </label>
+                        <input
+                          id="suggest-edit-note"
+                          type="text"
+                          maxLength={300}
+                          value={suggestNoteDraft}
+                          onChange={(e) => setSuggestNoteDraft(e.target.value)}
+                          placeholder="Örn: Menüde artık sadece pide ve lahmacun var"
+                          className="w-full min-h-[36px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        />
+                      </div>
+
+                      {suggestionError && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {suggestionError}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={submittingSuggestion}
+                          onClick={() => {
+                            setSuggestOpen(false);
+                            setSuggestionError(null);
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300 cursor-pointer"
+                        >
+                          İptal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingSuggestion}
+                          onClick={() => void handleSubmitSuggestion()}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {submittingSuggestion ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>Öneriyi Gönder</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -3206,6 +3563,76 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
               {isAdmin && (
                 <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/30 p-3 space-y-3">
+                  {adminPlaceSuggestions.length > 0 && (
+                    <div className="rounded-xl bg-amber-50/90 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 p-2.5 space-y-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>Bekleyen Düzenleme Önerileri ({adminPlaceSuggestions.length})</span>
+                      </div>
+                      <div className="space-y-2">
+                        {adminPlaceSuggestions.map((sug) => {
+                          const busySug = actingSuggestionId === sug.id;
+                          return (
+                            <div
+                              key={sug.id}
+                              className="rounded-lg bg-[var(--app-surface)] border border-[var(--app-border)] p-2.5 space-y-1.5 text-xs"
+                            >
+                              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                Öneren:{' '}
+                                <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                                  {sug.requesterName}
+                                </span>
+                              </p>
+                              {sug.suggestedCategory && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="font-semibold text-slate-600 dark:text-zinc-300">Mekân Türü:</span>
+                                  <span className="text-slate-500 line-through">{getCategoryLabel(sug.currentCategory)}</span>
+                                  <ArrowRight className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                                  <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                                    {getCategoryLabel(sug.suggestedCategory)}
+                                  </span>
+                                </div>
+                              )}
+                              {sug.suggestedCuisineTypes !== null && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="font-semibold text-slate-600 dark:text-zinc-300">Ürün Çeşidi:</span>
+                                  <span className="text-slate-500 line-through">
+                                    {sug.currentCuisineTypes.length > 0 ? sug.currentCuisineTypes.join(', ') : 'Belirtilmedi'}
+                                  </span>
+                                  <ArrowRight className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                                  <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                                    {sug.suggestedCuisineTypes.length > 0 ? sug.suggestedCuisineTypes.join(', ') : 'Temizle'}
+                                  </span>
+                                </div>
+                              )}
+                              {sug.note && (
+                                <p className="text-[11px] text-slate-600 dark:text-zinc-300 italic">“{sug.note}”</p>
+                              )}
+                              <div className="flex justify-end gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(actingSuggestionId)}
+                                  onClick={() => void handleAdminSuggestionDecision(sug, 'reject')}
+                                  className="min-h-[30px] px-2.5 rounded-lg border border-[var(--app-border)] text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Reddet
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(actingSuggestionId)}
+                                  onClick={() => void handleAdminSuggestionDecision(sug, 'approve')}
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {busySug && <Loader2 className="w-3 h-3 animate-spin" />}
+                                  <span>Onayla</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
                       <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
