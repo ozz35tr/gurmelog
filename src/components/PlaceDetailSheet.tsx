@@ -16,6 +16,7 @@ import {
   HeartOff,
   Link2,
   Loader2,
+  Lock,
   MapPin,
   MessageSquarePlus,
   Pencil,
@@ -276,6 +277,49 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const canWritePlaceOrReview = Boolean(actor) || isLocalPlace;
   const canAddReview = Boolean(actor);
   const canManagePlace = actor ? place.ownerId === actor.uid || isAdmin : isLocalPlace;
+
+  const hasSavedCategory = Boolean((place.category || '').trim());
+  const effectiveCategoryOwnerId = hasSavedCategory
+    ? place.categoryOwnerId || place.ownerId
+    : '';
+  const canEditCategory = !hasSavedCategory
+    ? canWritePlaceOrReview
+    : actor
+      ? effectiveCategoryOwnerId === actor.uid || isAdmin
+      : isLocalPlace;
+
+  const hasSavedCuisines = (place.cuisineTypes || []).length > 0;
+  const effectiveCuisineOwnerId = hasSavedCuisines
+    ? place.cuisineOwnerId || place.ownerId
+    : '';
+  const canEditCuisines = !hasSavedCuisines
+    ? canWritePlaceOrReview
+    : actor
+      ? effectiveCuisineOwnerId === actor.uid || isAdmin
+      : isLocalPlace;
+
+  const hasSavedLocationArea = Boolean((place.locationArea || '').trim());
+  const effectiveLocationOwnerId = hasSavedLocationArea
+    ? place.locationAreaOwnerId || place.ownerId
+    : '';
+  const canEditLocationArea = !hasSavedLocationArea
+    ? canWritePlaceOrReview
+    : actor
+      ? effectiveLocationOwnerId === actor.uid || isAdmin
+      : isLocalPlace;
+
+  const canEditAnyMeta = canEditCategory || canEditCuisines || canEditLocationArea;
+  const canOnlyFillMissingMeta =
+    canEditAnyMeta &&
+    ((canEditCategory && !hasSavedCategory) ||
+      (canEditCuisines && !hasSavedCuisines) ||
+      (canEditLocationArea && !hasSavedLocationArea)) &&
+    !(
+      (canEditCategory && hasSavedCategory) ||
+      (canEditCuisines && hasSavedCuisines) ||
+      (canEditLocationArea && hasSavedLocationArea)
+    );
+
   const isWishlist = place.visitStatus === 'wishlist' && place.reviewCount === 0;
   const isUnreviewed = isUnreviewedPlace(place);
   const hasUserVisited = Boolean(
@@ -318,6 +362,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setMergeSearchQuery('');
     setSelectedMergeTargetId('');
     setMergeError(null);
+    setEditingMeta(false);
     setDetailTab('overview');
   }, [place.id]);
 
@@ -1003,39 +1048,62 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   };
 
   const handleSaveMeta = async () => {
+    if (!canEditAnyMeta) {
+      setEditingMeta(false);
+      return;
+    }
     setSavingMeta(true);
     setError(null);
     try {
-      const pendingCustom = customCuisineInput
-        .split(',')
-        .map((s) => s.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX))
-        .filter(Boolean);
-      const nextCuisines = [...selectedCuisines];
-      for (const p of pendingCustom) {
-        if (nextCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
-        if (!nextCuisines.some((item) => item.toLocaleLowerCase('tr') === p.toLocaleLowerCase('tr'))) {
-          nextCuisines.push(p);
+      const payload: {
+        cuisineTypes?: string[];
+        cuisineType?: string;
+        locationArea?: string;
+        category?: PlaceCategory;
+      } = {};
+
+      let nextCuisines = selectedCuisines;
+      if (canEditCuisines) {
+        const pendingCustom = customCuisineInput
+          .split(',')
+          .map((s) => s.trim().slice(0, STORAGE_LIMITS.CUISINE_TYPE_MAX))
+          .filter(Boolean);
+        nextCuisines = [...selectedCuisines];
+        for (const p of pendingCustom) {
+          if (nextCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES) break;
+          if (!nextCuisines.some((item) => item.toLocaleLowerCase('tr') === p.toLocaleLowerCase('tr'))) {
+            nextCuisines.push(p);
+          }
         }
+        payload.cuisineTypes = nextCuisines;
+        payload.cuisineType = nextCuisines.join(', ');
       }
 
-      const pendingCategory = customCategoryInput.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
-      const nextCategory = pendingCategory || categoryDraft;
+      if (canEditLocationArea) {
+        payload.locationArea = locationDraft.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
+      }
 
-      await updatePlaceMetadata(
-        actor,
-        place.id,
-        {
-          cuisineTypes: nextCuisines,
-          cuisineType: nextCuisines.join(', '),
-          locationArea: locationDraft.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX),
-          category: nextCategory,
-        },
-        isWishlist
-      );
-      setSelectedCuisines(nextCuisines);
-      setCategoryDraft(nextCategory);
-      setCustomCuisineInput('');
-      setCustomCategoryInput('');
+      let nextCategory = categoryDraft;
+      if (canEditCategory) {
+        const pendingCategory = customCategoryInput.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);
+        nextCategory = pendingCategory || categoryDraft;
+        payload.category = nextCategory;
+      }
+
+      if (Object.keys(payload).length === 0) {
+        setEditingMeta(false);
+        return;
+      }
+
+      await updatePlaceMetadata(actor, place.id, payload, isWishlist);
+      if (canEditCuisines) {
+        setSelectedCuisines(nextCuisines);
+        setCustomCuisineInput('');
+      }
+      if (canEditCategory) {
+        setCategoryDraft(nextCategory);
+        setCustomCategoryInput('');
+      }
       setEditingMeta(false);
     } catch (err) {
       setError(formatFriendlyFirestoreError(err, 'Ürün çeşidi ve bölge kaydedilemedi.'));
@@ -2855,14 +2923,22 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         </span>
                       </span>
                     </div>
-                    {canWritePlaceOrReview ? (
+                    {canEditAnyMeta ? (
                       <button
                         type="button"
                         onClick={() => setEditingMeta(true)}
                         className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 shrink-0"
                       >
-                        Güncelle
+                        {canOnlyFillMissingMeta ? 'Eksik Bilgiyi Ekle' : 'Güncelle'}
                       </button>
+                    ) : canWritePlaceOrReview ? (
+                      <span
+                        title="Yalnızca kaydı oluşturan veya admin düzenleyebilir"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 dark:text-zinc-400 shrink-0"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Kilitli</span>
+                      </span>
                     ) : (
                       onRequestSignIn && (
                         <button
@@ -2875,169 +2951,229 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       )
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-300">
-                    <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span className="truncate">
-                      Bölge:{' '}
-                      <span className="font-semibold text-slate-900 dark:text-zinc-100">
-                        {place.locationArea || 'Belirtilmedi'}
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-zinc-300">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate">
+                        Bölge:{' '}
+                        <span className="font-semibold text-slate-900 dark:text-zinc-100">
+                          {place.locationArea || 'Belirtilmedi'}
+                        </span>
                       </span>
-                    </span>
+                    </div>
                   </div>
+                  {canWritePlaceOrReview && !canEditAnyMeta && (
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 pt-0.5">
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Mekân türü ve ürün çeşidi yalnızca kaydı oluşturan veya admin tarafından düzenlenebilir.</span>
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-3.5 space-y-3">
                   <div className="space-y-1.5">
-                    <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">Mekân Türü</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {BUILT_IN_CATEGORY_KEYS.map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setCategoryDraft(cat)}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                            getCategoryLabel(categoryDraft) === getCategoryLabel(cat)
-                              ? 'bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700'
-                              : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
-                          }`}
-                        >
-                          {getCategoryLabel(cat)}
-                        </button>
-                      ))}
-                      {!BUILT_IN_CATEGORY_KEYS.some(
-                        (k) =>
-                          k.toLocaleLowerCase('tr') === categoryDraft.toLocaleLowerCase('tr') ||
-                          getCategoryLabel(k).toLocaleLowerCase('tr') ===
-                            getCategoryLabel(categoryDraft).toLocaleLowerCase('tr')
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={() => setCategoryDraft(categoryDraft)}
-                          className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700 whitespace-nowrap"
-                        >
-                          {getCategoryLabel(categoryDraft)}
-                        </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">Mekân Türü</span>
+                      {!canEditCategory && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          <Lock className="w-3 h-3" />
+                          <span>Yalnızca kaydı oluşturan veya admin düzenleyebilir</span>
+                        </span>
                       )}
                     </div>
-                    <div className="flex gap-2 pt-1">
-                      <input
-                        type="text"
-                        maxLength={STORAGE_LIMITS.CATEGORY_MAX}
-                        value={customCategoryInput}
-                        onChange={(e) => setCustomCategoryInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddCustomCategory();
-                          }
-                        }}
-                        placeholder="Yeni mekân türü ekle..."
-                        className="flex-1 min-w-0 min-h-[38px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-sm sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddCustomCategory}
-                        disabled={!customCategoryInput.trim()}
-                        className="min-h-[38px] inline-flex items-center gap-1 px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>Ekle</span>
-                      </button>
-                    </div>
+                    {canEditCategory ? (
+                      <>
+                        <div className="flex flex-wrap gap-1.5">
+                          {BUILT_IN_CATEGORY_KEYS.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setCategoryDraft(cat)}
+                              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                                getCategoryLabel(categoryDraft) === getCategoryLabel(cat)
+                                  ? 'bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700'
+                                  : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                              }`}
+                            >
+                              {getCategoryLabel(cat)}
+                            </button>
+                          ))}
+                          {!BUILT_IN_CATEGORY_KEYS.some(
+                            (k) =>
+                              k.toLocaleLowerCase('tr') === categoryDraft.toLocaleLowerCase('tr') ||
+                              getCategoryLabel(k).toLocaleLowerCase('tr') ===
+                                getCategoryLabel(categoryDraft).toLocaleLowerCase('tr')
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => setCategoryDraft(categoryDraft)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700 whitespace-nowrap"
+                            >
+                              {getCategoryLabel(categoryDraft)}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex gap-2 pt-1">
+                          <input
+                            type="text"
+                            maxLength={STORAGE_LIMITS.CATEGORY_MAX}
+                            value={customCategoryInput}
+                            onChange={(e) => setCustomCategoryInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomCategory();
+                              }
+                            }}
+                            placeholder="Yeni mekân türü ekle..."
+                            className="flex-1 min-w-0 min-h-[38px] px-3 py-1 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-sm sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomCategory}
+                            disabled={!customCategoryInput.trim()}
+                            className="min-h-[38px] inline-flex items-center gap-1 px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                            <span>Ekle</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="min-h-[34px] inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 border border-[var(--app-border)] opacity-85">
+                        {getCategoryLabel(place.category)}
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="detail-location-area"
-                      className="block text-xs font-semibold text-slate-700 dark:text-zinc-200"
-                    >
-                      Bölge / Semt / İlçe
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="detail-location-area"
+                        className="block text-xs font-semibold text-slate-700 dark:text-zinc-200"
+                      >
+                        Bölge / Semt / İlçe
+                      </label>
+                      {!canEditLocationArea && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          <Lock className="w-3 h-3" />
+                          <span>Kilitli</span>
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="detail-location-area"
                       type="text"
+                      disabled={!canEditLocationArea}
                       maxLength={STORAGE_LIMITS.LOCATION_AREA_MAX}
-                      value={locationDraft}
+                      value={canEditLocationArea ? locationDraft : place.locationArea || ''}
                       onChange={(e) => setLocationDraft(e.target.value)}
                       placeholder="Örn: Buca, İzmir veya Kemeraltı"
-                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 disabled:opacity-65 disabled:cursor-not-allowed"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                      Ürün Çeşidi (Birden fazla seçilebilir · {selectedCuisines.length}/
-                      {STORAGE_LIMITS.MAX_CUISINE_TYPES})
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {PRODUCT_TYPE_PRESETS.map((preset) => {
-                        const active = selectedCuisines.some(
-                          (c) => c.toLocaleLowerCase('tr') === preset.toLocaleLowerCase('tr')
-                        );
-                        return (
-                          <button
-                            key={preset}
-                            type="button"
-                            disabled={savingMeta}
-                            onClick={() => toggleCuisineTag(preset)}
-                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                              active
-                                ? 'bg-emerald-700 text-white border-emerald-700'
-                                : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
-                            }`}
-                          >
-                            {preset}
-                          </button>
-                        );
-                      })}
-                      {selectedCuisines
-                        .filter(
-                          (c) =>
-                            !PRODUCT_TYPE_PRESETS.some(
-                              (preset) => preset.toLocaleLowerCase('tr') === c.toLocaleLowerCase('tr')
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                        Ürün Çeşidi (Birden fazla seçilebilir · {selectedCuisines.length}/
+                        {STORAGE_LIMITS.MAX_CUISINE_TYPES})
+                      </span>
+                      {!canEditCuisines && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          <Lock className="w-3 h-3" />
+                          <span>Kilitli</span>
+                        </span>
+                      )}
+                    </div>
+                    {canEditCuisines ? (
+                      <>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PRODUCT_TYPE_PRESETS.map((preset) => {
+                            const active = selectedCuisines.some(
+                              (c) => c.toLocaleLowerCase('tr') === preset.toLocaleLowerCase('tr')
+                            );
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                disabled={savingMeta}
+                                onClick={() => toggleCuisineTag(preset)}
+                                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'bg-emerald-700 text-white border-emerald-700'
+                                    : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)] hover:bg-[var(--app-surface-subtle)]'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            );
+                          })}
+                          {selectedCuisines
+                            .filter(
+                              (c) =>
+                                !PRODUCT_TYPE_PRESETS.some(
+                                  (preset) => preset.toLocaleLowerCase('tr') === c.toLocaleLowerCase('tr')
+                                )
                             )
-                        )
-                        .map((custom) => (
-                          <button
-                            key={custom}
-                            type="button"
-                            onClick={() => toggleCuisineTag(custom)}
-                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-700 text-white border border-emerald-700 whitespace-nowrap"
-                          >
-                            <span>{custom}</span>
-                            <X className="w-3 h-3" />
-                          </button>
-                        ))}
-                    </div>
+                            .map((custom) => (
+                              <button
+                                key={custom}
+                                type="button"
+                                onClick={() => toggleCuisineTag(custom)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-700 text-white border border-emerald-700 whitespace-nowrap"
+                              >
+                                <span>{custom}</span>
+                                <X className="w-3 h-3" />
+                              </button>
+                            ))}
+                        </div>
 
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        maxLength={STORAGE_LIMITS.CUISINE_TYPE_MAX}
-                        value={customCuisineInput}
-                        onChange={(e) => setCustomCuisineInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddCustomCuisine();
-                          }
-                        }}
-                        placeholder="Özel ürün ekle..."
-                        className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddCustomCuisine}
-                        disabled={
-                          !customCuisineInput.trim() ||
-                          selectedCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES
-                        }
-                        className="min-h-[40px] inline-flex items-center gap-1 px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>Ekle</span>
-                      </button>
-                    </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            maxLength={STORAGE_LIMITS.CUISINE_TYPE_MAX}
+                            value={customCuisineInput}
+                            onChange={(e) => setCustomCuisineInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomCuisine();
+                              }
+                            }}
+                            placeholder="Özel ürün ekle..."
+                            className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomCuisine}
+                            disabled={
+                              !customCuisineInput.trim() ||
+                              selectedCuisines.length >= STORAGE_LIMITS.MAX_CUISINE_TYPES
+                            }
+                            className="min-h-[40px] inline-flex items-center gap-1 px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                            <span>Ekle</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {place.cuisineTypes.length > 0 ? (
+                          place.cuisineTypes.map((tag) => (
+                            <span
+                              key={tag}
+                              className="min-h-[32px] inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 border border-[var(--app-border)] opacity-85"
+                            >
+                              {tag}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-slate-500 dark:text-zinc-400">Belirtilmedi</span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex justify-end gap-2 pt-1">

@@ -152,16 +152,32 @@ export function prewarmAuthPopupResolver(auth: Auth, resolver: PopupRedirectReso
   }
 }
 
+function isMobileAuthSheetBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isMobile = isIos || /Android|Mobile/i.test(ua);
+  return isMobile;
+}
+
 /**
  * Intercepts Firebase Auth's `/__/auth/handler` `window.open` call synchronously so
- * the popup renders a themed spinning Gurme Log icon immediately instead of a blank
- * white page while waiting for the Firebase/Google redirect response.
+ * desktop popups render a themed spinning Gurme Log splash while waiting for the
+ * Firebase/Google response. On mobile/iOS Safari, opens the handler URL directly
+ * inside the tap gesture to avoid the extra `about:blank` -> `location.replace`
+ * transition and blank redirect stall.
  */
 export async function runWithThemedAuthPopup<T>(
   theme: AppTheme,
   run: () => Promise<T>
 ): Promise<T> {
-  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.open !== 'function' ||
+    isMobileAuthSheetBrowser()
+  ) {
     return run();
   }
 

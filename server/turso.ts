@@ -6,15 +6,125 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
-const CURRENT_SCHEMA_VERSION = '2026-12-16-v2';
+const CURRENT_SCHEMA_VERSION = '2026-12-20-v4';
 export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
+
+const MAX_READ_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 160;
+const READ_SQL_PATTERN = /^\s*(?:SELECT|PRAGMA|WITH|EXPLAIN)\b/i;
 
 const globalForTurso = globalThis as unknown as {
   _tursoClient?: Client;
+  _tursoRawClient?: Client;
   _tursoClientUrl?: string;
   _tursoSchemaPromise?: Promise<void>;
   _legacyOzanUidsMarkedDone?: boolean;
 };
+
+export function isTransientTursoError(err: unknown): boolean {
+  if (!err) return false;
+  const record = err as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof record.code === 'string' ? record.code.toUpperCase() : '';
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof record.message === 'string'
+        ? record.message
+        : String(err);
+  const causeMsg =
+    record.cause instanceof Error
+      ? record.cause.message
+      : typeof record.cause === 'string'
+        ? record.cause
+        : '';
+  const combined = `${code} ${msg} ${causeMsg}`.toLowerCase();
+
+  return (
+    code === 'SERVER_ERROR' ||
+    code === 'HRANA_PROTO_ERROR' ||
+    combined.includes('status 502') ||
+    combined.includes('status 503') ||
+    combined.includes('status 504') ||
+    combined.includes('status 429') ||
+    combined.includes('bad gateway') ||
+    combined.includes('service unavailable') ||
+    combined.includes('gateway timeout') ||
+    combined.includes('econnreset') ||
+    combined.includes('etimedout') ||
+    combined.includes('econnrefused') ||
+    combined.includes('enotfound') ||
+    combined.includes('und_err_socket') ||
+    combined.includes('fetch failed') ||
+    combined.includes('socket hang up') ||
+    combined.includes('network error') ||
+    combined.includes('aborted')
+  );
+}
+
+function isMissingSchemaMetaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+  return lower.includes('no such table') && lower.includes('schema_meta');
+}
+
+function sleepWithJitter(attempt: number): Promise<void> {
+  const exp = BASE_RETRY_DELAY_MS * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 90);
+  return new Promise((resolve) => setTimeout(resolve, exp + jitter));
+}
+
+function isReadOnlyStatement(stmt: unknown): boolean {
+  const sql =
+    typeof stmt === 'string'
+      ? stmt
+      : stmt && typeof stmt === 'object' && 'sql' in stmt && typeof (stmt as { sql: unknown }).sql === 'string'
+        ? (stmt as { sql: string }).sql
+        : '';
+  return READ_SQL_PATTERN.test(sql);
+}
+
+async function runWithTursoRetry<T>(
+  operation: () => Promise<T>,
+  allowRetry: boolean,
+  maxAttempts = MAX_READ_RETRIES
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastErr = err;
+      const canRetry = allowRetry && attempt < maxAttempts - 1 && isTransientTursoError(err);
+      if (!canRetry) {
+        throw err;
+      }
+      await sleepWithJitter(attempt);
+    }
+  }
+  throw lastErr;
+}
+
+function wrapTursoClientWithRetry(rawClient: Client): Client {
+  return new Proxy(rawClient, {
+    get(target, prop, receiver) {
+      if (prop === 'execute') {
+        return (...args: Parameters<Client['execute']>) =>
+          runWithTursoRetry(() => target.execute(...args), isReadOnlyStatement(args[0]));
+      }
+      if (prop === 'batch') {
+        return (...args: Parameters<Client['batch']>) => {
+          const mode = args[1];
+          const isReadBatch =
+            mode === 'read' ||
+            (Array.isArray(args[0]) && args[0].every((s) => isReadOnlyStatement(s)));
+          return runWithTursoRetry(() => target.batch(...args), isReadBatch);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 export function isLegacyOzanUidsMarkedDone(): boolean {
   return Boolean(globalForTurso._legacyOzanUidsMarkedDone);
@@ -71,11 +181,13 @@ export function getTursoClient(): Client {
     return globalForTurso._tursoClient;
   }
 
-  const client = createClient({
+  const rawClient = createClient({
     url: normalizedUrl,
     authToken: authToken || undefined,
   });
+  const client = wrapTursoClientWithRetry(rawClient);
 
+  globalForTurso._tursoRawClient = rawClient;
   globalForTurso._tursoClient = client;
   globalForTurso._tursoClientUrl = normalizedUrl;
   return client;
@@ -92,10 +204,13 @@ const SCHEMA_STATEMENTS = [
     author_name TEXT NOT NULL,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
+    category_owner_id TEXT NOT NULL DEFAULT '',
     visit_status TEXT NOT NULL DEFAULT 'visited',
     cuisine_type TEXT NOT NULL DEFAULT '',
     cuisine_types_json TEXT NOT NULL DEFAULT '[]',
+    cuisine_owner_id TEXT NOT NULL DEFAULT '',
     location_area TEXT NOT NULL DEFAULT '',
+    location_area_owner_id TEXT NOT NULL DEFAULT '',
     lat REAL,
     lng REAL,
     maps_url TEXT NOT NULL DEFAULT '',
@@ -125,6 +240,8 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_places_updated_at ON places(updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_places_created_updated ON places(created_at DESC, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_places_owner_id ON places(owner_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_places_status_review ON places(visit_status, review_count)`,
+  `CREATE INDEX IF NOT EXISTS idx_places_category ON places(category)`,
   `CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY,
     place_id TEXT NOT NULL,
@@ -146,8 +263,8 @@ const SCHEMA_STATEMENTS = [
     FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS idx_reviews_place_created ON reviews(place_id, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_reviews_owner ON reviews(owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_reviews_owner_place ON reviews(owner_id, place_id)`,
+  `DROP INDEX IF EXISTS idx_reviews_owner`,
   `CREATE TABLE IF NOT EXISTS place_favorites (
     place_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -155,8 +272,8 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (place_id, user_id),
     FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_place_favorites_user ON place_favorites(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_place_favorites_user_place ON place_favorites(user_id, place_id)`,
+  `DROP INDEX IF EXISTS idx_place_favorites_user`,
   `CREATE TABLE IF NOT EXISTS review_likes (
     review_id TEXT NOT NULL,
     place_id TEXT NOT NULL,
@@ -165,9 +282,9 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (review_id, user_id),
     FOREIGN KEY (review_id) REFERENCES reviews(id) ON DELETE CASCADE
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_review_likes_user ON review_likes(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_review_likes_user_place_review ON review_likes(user_id, place_id, review_id)`,
   `CREATE INDEX IF NOT EXISTS idx_review_likes_place ON review_likes(place_id)`,
+  `DROP INDEX IF EXISTS idx_review_likes_user`,
   `CREATE TABLE IF NOT EXISTS user_wishlist (
     user_id TEXT NOT NULL,
     place_id TEXT NOT NULL,
@@ -175,9 +292,12 @@ const SCHEMA_STATEMENTS = [
     author_name TEXT NOT NULL,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
+    category_owner_id TEXT NOT NULL DEFAULT '',
     cuisine_type TEXT NOT NULL DEFAULT '',
     cuisine_types_json TEXT NOT NULL DEFAULT '[]',
+    cuisine_owner_id TEXT NOT NULL DEFAULT '',
     location_area TEXT NOT NULL DEFAULT '',
+    location_area_owner_id TEXT NOT NULL DEFAULT '',
     lat REAL,
     lng REAL,
     maps_url TEXT NOT NULL DEFAULT '',
@@ -235,8 +355,12 @@ export async function ensureTursoSchema(): Promise<Client> {
           if (schemaVersion === CURRENT_SCHEMA_VERSION) {
             return;
           }
-        } catch {
-          // schema_meta does not exist yet on a fresh/pre-v2 database; proceed with full schema setup
+        } catch (metaErr) {
+          // Only proceed with full DDL setup when schema_meta table itself does not exist yet;
+          // rethrow transient 502/network/auth errors so we never hammer a failing DB with DDL writes.
+          if (!isMissingSchemaMetaError(metaErr)) {
+            throw metaErr;
+          }
         }
 
         await client.batch(
@@ -264,6 +388,9 @@ export async function ensureTursoSchema(): Promise<Client> {
           'maps_url_owner_id',
           'promo_url_owner_id',
           'promo_links_json',
+          'category_owner_id',
+          'cuisine_owner_id',
+          'location_area_owner_id',
         ]) {
           if (!placesColNames.has(col)) {
             const defaultVal = col === 'promo_links_json' ? "'[]'" : "''";
@@ -363,6 +490,46 @@ export async function ensureTursoSchema(): Promise<Client> {
             args: [],
           });
         }
+        backfillStmts.push(
+          {
+            sql: `UPDATE places
+                  SET category_owner_id = owner_id
+                  WHERE category_owner_id = '' AND TRIM(category) != ''`,
+            args: [],
+          },
+          {
+            sql: `UPDATE places
+                  SET cuisine_owner_id = owner_id
+                  WHERE cuisine_owner_id = ''
+                    AND (TRIM(cuisine_type) != '' OR (cuisine_types_json != '' AND cuisine_types_json != '[]'))`,
+            args: [],
+          },
+          {
+            sql: `UPDATE places
+                  SET location_area_owner_id = owner_id
+                  WHERE location_area_owner_id = '' AND TRIM(location_area) != ''`,
+            args: [],
+          },
+          {
+            sql: `UPDATE user_wishlist
+                  SET category_owner_id = owner_id
+                  WHERE category_owner_id = '' AND TRIM(category) != ''`,
+            args: [],
+          },
+          {
+            sql: `UPDATE user_wishlist
+                  SET cuisine_owner_id = owner_id
+                  WHERE cuisine_owner_id = ''
+                    AND (TRIM(cuisine_type) != '' OR (cuisine_types_json != '' AND cuisine_types_json != '[]'))`,
+            args: [],
+          },
+          {
+            sql: `UPDATE user_wishlist
+                  SET location_area_owner_id = owner_id
+                  WHERE location_area_owner_id = '' AND TRIM(location_area) != ''`,
+            args: [],
+          }
+        );
         if (backfillStmts.length > 0) {
           await client.batch(backfillStmts, 'write');
         }
@@ -503,6 +670,12 @@ export async function ensureTursoSchema(): Promise<Client> {
               Date.now(),
             ],
           });
+        }
+
+        try {
+          await client.execute({ sql: `ANALYZE`, args: [] });
+        } catch {
+          // Ignore if database engine restricts ANALYZE
         }
 
         await client.execute({

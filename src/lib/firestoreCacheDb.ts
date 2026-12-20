@@ -1,6 +1,8 @@
 const CACHE_DB_NAME = 'gourmand_firestore_cache_v1';
-const CACHE_DB_VERSION = 1;
+const CACHE_DB_VERSION = 2;
 const CACHE_STORE_NAME = 'snapshots';
+const FETCHED_AT_INDEX = 'fetchedAt';
+const MAX_MEMORY_SNAPSHOTS = 100;
 
 interface CacheRecord<T> {
   key: string;
@@ -11,6 +13,18 @@ interface CacheRecord<T> {
 
 const memorySnapshots = new Map<string, CacheRecord<unknown>>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+function setMemorySnapshot<T>(key: string, record: CacheRecord<T>): void {
+  if (memorySnapshots.has(key)) {
+    memorySnapshots.delete(key);
+  }
+  memorySnapshots.set(key, record);
+  while (memorySnapshots.size > MAX_MEMORY_SNAPSHOTS) {
+    const oldestKey = memorySnapshots.keys().next().value;
+    if (!oldestKey) break;
+    memorySnapshots.delete(oldestKey);
+  }
+}
 
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') {
@@ -25,8 +39,14 @@ function openCacheDb(): Promise<IDBDatabase | null> {
       const req = indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
+        let store: IDBObjectStore;
         if (!db.objectStoreNames.contains(CACHE_STORE_NAME)) {
-          db.createObjectStore(CACHE_STORE_NAME, { keyPath: 'key' });
+          store = db.createObjectStore(CACHE_STORE_NAME, { keyPath: 'key' });
+        } else {
+          store = req.transaction!.objectStore(CACHE_STORE_NAME);
+        }
+        if (!store.indexNames.contains(FETCHED_AT_INDEX)) {
+          store.createIndex(FETCHED_AT_INDEX, FETCHED_AT_INDEX, { unique: false });
         }
       };
       req.onsuccess = () => {
@@ -56,6 +76,7 @@ function openCacheDb(): Promise<IDBDatabase | null> {
 export async function readCacheSnapshot<T>(key: string): Promise<CacheRecord<T> | null> {
   const mem = memorySnapshots.get(key) as CacheRecord<T> | undefined;
   if (mem) {
+    setMemorySnapshot(key, mem);
     return mem;
   }
 
@@ -70,7 +91,7 @@ export async function readCacheSnapshot<T>(key: string): Promise<CacheRecord<T> 
       req.onsuccess = () => {
         const record = req.result as CacheRecord<T> | undefined;
         if (record && typeof record.fetchedAt === 'number' && record.data !== undefined) {
-          memorySnapshots.set(key, record);
+          setMemorySnapshot(key, record);
           resolve(record);
         } else {
           resolve(null);
@@ -96,6 +117,32 @@ function pruneOldReviewSnapshots(db: IDBDatabase, now = Date.now()): void {
   try {
     const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(CACHE_STORE_NAME);
+    const hasIndex = store.indexNames.contains(FETCHED_AT_INDEX);
+
+    if (hasIndex) {
+      // Iterate keys in descending fetchedAt order without loading snapshot payloads into RAM
+      const idx = store.index(FETCHED_AT_INDEX);
+      const cutoff = now - REVIEW_CACHE_MAX_AGE_MS;
+      let keptReviewCount = 0;
+      const cursorReq = idx.openKeyCursor(null, 'prev');
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) return;
+        const primaryKey = cursor.primaryKey;
+        const fetchedAt = typeof cursor.key === 'number' ? cursor.key : 0;
+        if (typeof primaryKey === 'string' && primaryKey.startsWith(REVIEWS_KEY_PREFIX)) {
+          if (fetchedAt <= cutoff || keptReviewCount >= MAX_CACHED_REVIEW_SNAPSHOTS) {
+            store.delete(primaryKey);
+            memorySnapshots.delete(primaryKey);
+          } else {
+            keptReviewCount += 1;
+          }
+        }
+        cursor.continue();
+      };
+      return;
+    }
+
     const req = store.getAll();
     req.onsuccess = () => {
       const records = Array.isArray(req.result)
@@ -134,7 +181,7 @@ export async function writeCacheSnapshot<T>(
   etag?: string
 ): Promise<void> {
   const record: CacheRecord<T> = etag ? { key, fetchedAt, etag, data } : { key, fetchedAt, data };
-  memorySnapshots.set(key, record);
+  setMemorySnapshot(key, record);
 
   const db = await openCacheDb();
   if (!db) return;

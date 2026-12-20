@@ -51,10 +51,13 @@ export interface PlaceItem {
   authorName: string;
   name: string;
   category: PlaceCategory;
+  categoryOwnerId?: string;
   visitStatus: VisitStatus;
   cuisineType: string;
   cuisineTypes: string[];
+  cuisineOwnerId?: string;
   locationArea: string;
+  locationAreaOwnerId?: string;
   lat: number | null;
   lng: number | null;
   mapsUrl: string;

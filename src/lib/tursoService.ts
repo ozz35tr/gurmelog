@@ -324,6 +324,66 @@ async function getAuthHeaders(includeJson = false): Promise<Record<string, strin
   return headers;
 }
 
+const GET_TIMEOUT_MS = 15_000;
+const MUTATION_TIMEOUT_MS = 25_000;
+const MAX_GET_RETRIES = 2;
+const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+
+function delayWithJitter(attempt: number): Promise<void> {
+  const base = 220 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 120);
+  return new Promise((resolve) => setTimeout(resolve, base + jitter));
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWithSafeGetRetry(
+  url: string,
+  init: RequestInit,
+  isSafeGet: boolean
+): Promise<Response> {
+  const timeoutMs = isSafeGet ? GET_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
+  const maxAttempts = isSafeGet ? MAX_GET_RETRIES + 1 : 1;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchWithTimeout(url, init, timeoutMs);
+      if (isSafeGet && RETRYABLE_HTTP_STATUSES.has(response.status) && attempt < maxAttempts - 1) {
+        await delayWithJitter(attempt);
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (!isSafeGet || attempt >= maxAttempts - 1) {
+        if (isAbort) {
+          throw new Error('Sunucu yanıt süresi doldu. Lütfen tekrar deneyin.');
+        }
+        throw err;
+      }
+      await delayWithJitter(attempt);
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.');
+}
+
 export async function apiRequest<T>(
   url: string,
   options: {
@@ -340,12 +400,16 @@ export async function apiRequest<T>(
     throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
   }
 
-  const response = await fetch(url, {
-    method,
-    headers,
-    cache: 'no-store',
-    ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
-  });
+  const response = await fetchWithSafeGetRetry(
+    url,
+    {
+      method,
+      headers,
+      cache: 'no-store',
+      ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+    },
+    method === 'GET'
+  );
 
   const text = await response.text();
   let parsed: Record<string, unknown> = {};
@@ -364,7 +428,9 @@ export async function apiRequest<T>(
     const errMsg =
       typeof parsed.error === 'string' && parsed.error.trim()
         ? parsed.error
-        : `Sunucu hatası (${response.status}).`;
+        : RETRYABLE_HTTP_STATUSES.has(response.status)
+          ? 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.'
+          : `Sunucu hatası (${response.status}).`;
     throw new Error(errMsg);
   }
 
@@ -387,11 +453,15 @@ async function apiConditionalGet<T>(
     headers['If-None-Match'] = options.etag;
   }
 
-  const response = await fetch(url, {
-    method: 'GET',
-    headers,
-    cache: 'no-cache',
-  });
+  const response = await fetchWithSafeGetRetry(
+    url,
+    {
+      method: 'GET',
+      headers,
+      cache: 'no-cache',
+    },
+    true
+  );
 
   const nextEtag = response.headers.get('etag') || options.etag || undefined;
   if (response.status === 304) {
@@ -415,7 +485,9 @@ async function apiConditionalGet<T>(
     const errMsg =
       typeof parsed.error === 'string' && parsed.error.trim()
         ? parsed.error
-        : `Sunucu hatası (${response.status}).`;
+        : RETRYABLE_HTTP_STATUSES.has(response.status)
+          ? 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.'
+          : `Sunucu hatası (${response.status}).`;
     throw new Error(errMsg);
   }
 
@@ -474,9 +546,26 @@ const favoriteListeners = new Map<string, Set<(ids: string[]) => void>>();
 const likedReviewKeysListeners = new Map<string, Set<(keys: string[]) => void>>();
 const adminListeners = new Map<string, Set<(isAdmin: boolean) => void>>();
 
+const MAX_MEMORY_REVIEWS_ENTRIES = 80;
 const reviewsState = new Map<string, { items: ReviewItem[]; fetchedAt: number; etag?: string }>();
 const reviewsInFlight = new Map<string, Promise<ReviewItem[]>>();
 const reviewListeners = new Map<string, Set<(reviews: ReviewItem[]) => void>>();
+
+function setReviewsStateEntry(
+  placeId: string,
+  entry: { items: ReviewItem[]; fetchedAt: number; etag?: string }
+): void {
+  if (reviewsState.has(placeId)) {
+    reviewsState.delete(placeId);
+  }
+  reviewsState.set(placeId, entry);
+  while (reviewsState.size > MAX_MEMORY_REVIEWS_ENTRIES) {
+    const oldestKey = reviewsState.keys().next().value;
+    if (!oldestKey) break;
+    reviewsState.delete(oldestKey);
+    validatedReviewsInLoad.delete(oldestKey);
+  }
+}
 
 function notifyAllBootstrapSubscribers(): void {
   const data = bootstrapState.data;
@@ -904,7 +993,7 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
         const cached = await readCacheSnapshot<ReviewItem[]>(cacheKey);
         if (cached && Array.isArray(cached.data)) {
           cachedEtag = cached.etag;
-          reviewsState.set(placeId, {
+          setReviewsStateEntry(placeId, {
             items: cached.data,
             fetchedAt: cached.fetchedAt,
             etag: cached.etag,
@@ -926,7 +1015,7 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
       if (res.notModified && currentMem) {
         const ts = Date.now();
         const nextEtag = res.etag || currentMem.etag;
-        reviewsState.set(placeId, { items: currentMem.items, fetchedAt: ts, etag: nextEtag });
+        setReviewsStateEntry(placeId, { items: currentMem.items, fetchedAt: ts, etag: nextEtag });
         validatedReviewsInLoad.add(placeId);
         await writeCacheSnapshot(cacheKey, currentMem.items, ts, nextEtag);
         return currentMem.items;
@@ -946,7 +1035,7 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
       }
       const items = Array.isArray(raw.reviews) ? raw.reviews : [];
       const ts = Date.now();
-      reviewsState.set(placeId, { items, fetchedAt: ts, etag: freshEtag });
+      setReviewsStateEntry(placeId, { items, fetchedAt: ts, etag: freshEtag });
       validatedReviewsInLoad.add(placeId);
       await writeCacheSnapshot(cacheKey, items, ts, freshEtag);
       notifyPlaceReviews(placeId);
@@ -1142,7 +1231,12 @@ export async function updatePlaceTagsAndLocation(
   _userId?: string,
   isWishlist?: boolean
 ): Promise<void> {
-  await apiRequest('/api/places', {
+  const res = await apiRequest<{
+    ok?: boolean;
+    categoryOwnerId?: string;
+    cuisineOwnerId?: string;
+    locationAreaOwnerId?: string;
+  }>('/api/places', {
     method: 'PATCH',
     body: { mode: 'metadata', placeId, ...input, isWishlist: Boolean(isWishlist) },
     requireAuth: true,
@@ -1158,6 +1252,11 @@ export async function updatePlaceTagsAndLocation(
       ...(hasCuisine ? { cuisineTypes, cuisineType } : {}),
       ...(input.locationArea !== undefined ? { locationArea: input.locationArea.trim() } : {}),
       ...(input.category !== undefined ? { category: normalizeCategory(input.category) } : {}),
+      ...(res.categoryOwnerId !== undefined ? { categoryOwnerId: res.categoryOwnerId } : {}),
+      ...(res.cuisineOwnerId !== undefined ? { cuisineOwnerId: res.cuisineOwnerId } : {}),
+      ...(res.locationAreaOwnerId !== undefined
+        ? { locationAreaOwnerId: res.locationAreaOwnerId }
+        : {}),
       ...(input.lat !== undefined ? { lat: input.lat } : {}),
       ...(input.lng !== undefined ? { lng: input.lng } : {}),
     },
@@ -1327,7 +1426,7 @@ export async function addReviewToPlace(
   const existingReviews = reviewsState.get(input.placeId)?.items || [];
   const nextReviews = [res.review, ...existingReviews.filter((r) => r.id !== res.review.id)];
   const now = Date.now();
-  reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
+  setReviewsStateEntry(input.placeId, { items: nextReviews, fetchedAt: now });
   await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
   notifyPlaceReviews(input.placeId);
 
@@ -1363,7 +1462,7 @@ export async function updateReviewInPlace(input: UpdateReviewInput): Promise<voi
       ? existingReviews.map((r) => (r.id === res.review!.id ? res.review! : r))
       : [res.review, ...existingReviews];
     const now = Date.now();
-    reviewsState.set(input.placeId, { items: nextReviews, fetchedAt: now });
+    setReviewsStateEntry(input.placeId, { items: nextReviews, fetchedAt: now });
     await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${input.placeId}`, nextReviews, now);
     notifyPlaceReviews(input.placeId);
   } else {
@@ -1638,7 +1737,7 @@ export async function toggleReviewLike(
             : r
         );
         const now = Date.now();
-        reviewsState.set(placeId, { items: nextItems, fetchedAt: now });
+        setReviewsStateEntry(placeId, { items: nextItems, fetchedAt: now });
         notifyPlaceReviews(placeId);
       }
     }
@@ -1662,7 +1761,7 @@ export async function toggleReviewLike(
         r.id === reviewId ? { ...r, likeCount: res.likeCount } : r
       );
       const now = Date.now();
-      reviewsState.set(placeId, { items: nextItems, fetchedAt: now });
+      setReviewsStateEntry(placeId, { items: nextItems, fetchedAt: now });
       await writeCacheSnapshot(`${CACHE_KEY_REVIEWS_PREFIX}${placeId}`, nextItems, now);
       notifyPlaceReviews(placeId);
     }
@@ -1685,7 +1784,7 @@ export async function toggleReviewLike(
       notifyAllBootstrapSubscribers();
     }
     if (prevReviewsEntry) {
-      reviewsState.set(placeId, prevReviewsEntry);
+      setReviewsStateEntry(placeId, prevReviewsEntry);
       notifyPlaceReviews(placeId);
     }
     throw err;

@@ -400,6 +400,31 @@ export function handleApiError(res: UnifiedResponse, err: unknown, fallbackMessa
     sendJson(res, 503, { error: message });
     return;
   }
+  const record = err as { code?: unknown; cause?: unknown } | null;
+  const code = record && typeof record.code === 'string' ? record.code.toUpperCase() : '';
+  const causeMsg =
+    record?.cause instanceof Error ? record.cause.message : '';
+  const lowerCombined = `${code} ${message} ${causeMsg}`.toLowerCase();
+  if (
+    code === 'SERVER_ERROR' ||
+    code === 'HRANA_PROTO_ERROR' ||
+    lowerCombined.includes('status 502') ||
+    lowerCombined.includes('status 503') ||
+    lowerCombined.includes('status 504') ||
+    lowerCombined.includes('bad gateway') ||
+    lowerCombined.includes('service unavailable') ||
+    lowerCombined.includes('gateway timeout') ||
+    lowerCombined.includes('econnreset') ||
+    lowerCombined.includes('etimedout') ||
+    lowerCombined.includes('fetch failed') ||
+    lowerCombined.includes('socket hang up')
+  ) {
+    console.error('[API Transient DB Error]', err);
+    sendJson(res, 503, {
+      error: 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.',
+    });
+    return;
+  }
   console.error('[API Error]', err);
-  sendJson(res, 500, { error: message || fallbackMessage });
+  sendJson(res, 500, { error: fallbackMessage });
 }

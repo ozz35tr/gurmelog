@@ -132,15 +132,19 @@ async function resolveIncomingImageFromDb(
     });
     return normalizeImageDataUrl(res.rows[0]?.cover_image);
   }
+  if (ref.kind === 'receipt') {
+    const res = await client.execute({
+      sql: `SELECT receipt_image FROM reviews WHERE id = ?`,
+      args: [ref.id],
+    });
+    return normalizeImageDataUrl(res.rows[0]?.receipt_image);
+  }
   const res = await client.execute({
-    sql: `SELECT photos_json, receipt_image FROM reviews WHERE id = ?`,
+    sql: `SELECT photos_json FROM reviews WHERE id = ?`,
     args: [ref.id],
   });
   const row = res.rows[0];
   if (!row) return '';
-  if (ref.kind === 'receipt') {
-    return normalizeImageDataUrl(row.receipt_image);
-  }
   const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
   return photos[ref.idx] || '';
 }
@@ -246,19 +250,21 @@ export async function getPublicImageBinary(
       args: [id],
     });
     dataUrl = String(res.rows[0]?.cover_image || '');
+  } else if (kindRaw === 'receipt') {
+    const res = await client.execute({
+      sql: `SELECT receipt_image FROM reviews WHERE id = ?`,
+      args: [id],
+    });
+    dataUrl = String(res.rows[0]?.receipt_image || '');
   } else {
     const res = await client.execute({
-      sql: `SELECT photos_json, receipt_image FROM reviews WHERE id = ?`,
+      sql: `SELECT photos_json FROM reviews WHERE id = ?`,
       args: [id],
     });
     const row = res.rows[0];
     if (row) {
-      if (kindRaw === 'receipt') {
-        dataUrl = String(row.receipt_image || '');
-      } else {
-        const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
-        dataUrl = photos[idx] || '';
-      }
+      const photos = normalizePhotoList(parseJsonStringArray(row.photos_json));
+      dataUrl = photos[idx] || '';
     }
   }
 
@@ -289,10 +295,13 @@ export interface PlaceDto {
   authorName: string;
   name: string;
   category: string;
+  categoryOwnerId?: string;
   visitStatus: 'visited' | 'wishlist' | 'catalog';
   cuisineType: string;
   cuisineTypes: string[];
+  cuisineOwnerId?: string;
   locationArea: string;
+  locationAreaOwnerId?: string;
   lat: number | null;
   lng: number | null;
   mapsUrl: string;
@@ -579,10 +588,19 @@ function rowToPlace(
     authorName,
     name: String(row.name || ''),
     category: normalizeCategory(row.category),
+    categoryOwnerId: String(row.category || '').trim()
+      ? String(row.category_owner_id || ownerId || '')
+      : '',
     visitStatus,
     cuisineType,
     cuisineTypes,
+    cuisineOwnerId: cuisineTypes.length > 0
+      ? String(row.cuisine_owner_id || ownerId || '')
+      : '',
     locationArea: String(row.location_area || ''),
+    locationAreaOwnerId: String(row.location_area || '').trim()
+      ? String(row.location_area_owner_id || ownerId || '')
+      : '',
     lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
     lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null,
     mapsUrl,
@@ -653,10 +671,19 @@ function rowToWishlistPlace(row: Row, options?: RowMapOptions): PlaceDto {
     authorName,
     name: String(row.name || ''),
     category: normalizeCategory(row.category),
+    categoryOwnerId: String(row.category || '').trim()
+      ? String(row.category_owner_id || ownerId || '')
+      : '',
     visitStatus: 'wishlist',
     cuisineType,
     cuisineTypes,
+    cuisineOwnerId: cuisineTypes.length > 0
+      ? String(row.cuisine_owner_id || ownerId || '')
+      : '',
     locationArea: String(row.location_area || ''),
+    locationAreaOwnerId: String(row.location_area || '').trim()
+      ? String(row.location_area_owner_id || ownerId || '')
+      : '',
     lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
     lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null,
     mapsUrl,
@@ -965,6 +992,18 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
             {
+              sql: `UPDATE places SET category_owner_id = ? WHERE category_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE places SET cuisine_owner_id = ? WHERE cuisine_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE places SET location_area_owner_id = ? WHERE location_area_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
               sql: `UPDATE reviews SET owner_id = ? WHERE owner_id IN (${placeholders})`,
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
@@ -1028,6 +1067,18 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
             },
             {
               sql: `UPDATE user_wishlist SET promo_url_owner_id = ? WHERE promo_url_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET category_owner_id = ? WHERE category_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET cuisine_owner_id = ? WHERE cuisine_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET location_area_owner_id = ? WHERE location_area_owner_id IN (${placeholders})`,
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
             {
@@ -1108,8 +1159,9 @@ export interface UserBootstrapState {
 }
 
 const PUBLIC_PLACE_LIGHT_COLUMNS = `
-  p.id, p.owner_id, p.author_name, p.name, p.category, p.visit_status,
-  p.cuisine_type, p.cuisine_types_json, p.location_area, p.lat, p.lng,
+  p.id, p.owner_id, p.author_name, p.name, p.category, p.category_owner_id, p.visit_status,
+  p.cuisine_type, p.cuisine_types_json, p.cuisine_owner_id,
+  p.location_area, p.location_area_owner_id, p.lat, p.lng,
   p.maps_url, p.maps_url_owner_id, p.promo_url, p.promo_url_owner_id,
   p.promo_links_json, p.extra_info, p.cover_image_owner_id,
   p.latest_comment, p.avg_rating, p.review_count, p.rating_sum,
@@ -1147,8 +1199,9 @@ export async function getUserBootstrapState(
   const [wishlistRes, favRes, reviewedRes, likesRes] = await client.batch(
     [
       {
-        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
-                     w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category, w.category_owner_id,
+                     w.cuisine_type, w.cuisine_types_json, w.cuisine_owner_id,
+                     w.location_area, w.location_area_owner_id, w.lat, w.lng,
                      w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
                      w.promo_links_json, w.extra_info, w.cover_image_owner_id,
                      w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
@@ -1231,8 +1284,9 @@ export async function getBootstrapData(
     [
       placesStmt,
       {
-        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category,
-                     w.cuisine_type, w.cuisine_types_json, w.location_area, w.lat, w.lng,
+        sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category, w.category_owner_id,
+                     w.cuisine_type, w.cuisine_types_json, w.cuisine_owner_id,
+                     w.location_area, w.location_area_owner_id, w.lat, w.lng,
                      w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
                      w.promo_links_json, w.extra_info, w.cover_image_owner_id,
                      w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
@@ -1383,27 +1437,33 @@ export async function createPlace(
 
   if (visitStatus === 'wishlist' || visitStatus === 'catalog') {
     const hasInstagram = promoLinks.some((item) => isInstagramUrl(item.url)) ? 1 : 0;
+    const categoryOwnerId = cleanCategory ? userId : '';
+    const cuisineOwnerId = cuisineTypes.length > 0 ? userId : '';
+    const locationAreaOwnerId = cleanArea ? userId : '';
     const statements = [
       {
         sql: `INSERT INTO places (
-                id, owner_id, author_name, name, category, visit_status,
-                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                id, owner_id, author_name, name, category, category_owner_id, visit_status,
+                cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 avg_rating, review_count, rating_sum, avg_price_rating,
                 price_rating_count, price_rating_sum, visitor_count,
                 has_receipt, has_instagram, like_count, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
         args: [
           placeId,
           userId,
           authorName,
           cleanName,
           cleanCategory,
+          categoryOwnerId,
           visitStatus,
           cuisineType,
           JSON.stringify(cuisineTypes),
+          cuisineOwnerId,
           cleanArea,
+          locationAreaOwnerId,
           cleanLat,
           cleanLng,
           cleanMapsUrl,
@@ -1426,12 +1486,12 @@ export async function createPlace(
     if (visitStatus === 'wishlist') {
       statements.push({
         sql: `INSERT INTO user_wishlist (
-                user_id, place_id, owner_id, author_name, name, category,
-                cuisine_type, cuisine_types_json, location_area, lat, lng,
+                user_id, place_id, owner_id, author_name, name, category, category_owner_id,
+                cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 has_instagram, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           userId,
           placeId,
@@ -1439,9 +1499,12 @@ export async function createPlace(
           authorName,
           cleanName,
           cleanCategory,
+          categoryOwnerId,
           cuisineType,
           JSON.stringify(cuisineTypes),
+          cuisineOwnerId,
           cleanArea,
+          locationAreaOwnerId,
           cleanLat,
           cleanLng,
           cleanMapsUrl,
@@ -1469,10 +1532,13 @@ export async function createPlace(
       authorName,
       name: cleanName,
       category: cleanCategory,
+      categoryOwnerId,
       visitStatus,
       cuisineType,
       cuisineTypes,
+      cuisineOwnerId,
       locationArea: cleanArea,
+      locationAreaOwnerId,
       lat: cleanLat,
       lng: cleanLng,
       mapsUrl: cleanMapsUrl,
@@ -1534,26 +1600,32 @@ export async function createPlace(
 
   const photosHashesJson = computeStoredPhotoListMeta(cleanPhotos);
   const receiptImageHash = computeStoredImageMeta(cleanReceiptImage);
+  const categoryOwnerId = cleanCategory ? userId : '';
+  const cuisineOwnerId = cuisineTypes.length > 0 ? userId : '';
+  const locationAreaOwnerId = cleanArea ? userId : '';
   const statements = [
     {
       sql: `INSERT INTO places (
-              id, owner_id, author_name, name, category, visit_status,
-              cuisine_type, cuisine_types_json, location_area, lat, lng,
+              id, owner_id, author_name, name, category, category_owner_id, visit_status,
+              cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
               maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
               extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
               avg_rating, review_count, rating_sum, avg_price_rating,
               price_rating_count, price_rating_sum, visitor_count,
               has_receipt, has_instagram, like_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
       args: [
         placeId,
         userId,
         authorName,
         cleanName,
         cleanCategory,
+        categoryOwnerId,
         cuisineType,
         JSON.stringify(cuisineTypes),
+        cuisineOwnerId,
         cleanArea,
+        locationAreaOwnerId,
         cleanLat,
         cleanLng,
         cleanMapsUrl,
@@ -1619,10 +1691,13 @@ export async function createPlace(
     authorName,
     name: cleanName,
     category: cleanCategory,
+    categoryOwnerId,
     visitStatus: 'visited',
     cuisineType,
     cuisineTypes,
+    cuisineOwnerId,
     locationArea: cleanArea,
+    locationAreaOwnerId,
     lat: cleanLat,
     lng: cleanLng,
     mapsUrl: cleanMapsUrl,
@@ -1693,13 +1768,18 @@ async function mergePlacesAsAdmin(
 
   const targetCuisineRaw = parseJsonStringArray(targetRow.cuisine_types_json);
   const sourceCuisineRaw = parseJsonStringArray(sourceRow.cuisine_types_json);
+  const targetNormalizedCuisines = normalizeCuisineTags(targetCuisineRaw, targetRow.cuisine_type).cuisineTypes;
+  const sourceNormalizedCuisines = normalizeCuisineTags(sourceCuisineRaw, sourceRow.cuisine_type).cuisineTypes;
   const { cuisineTypes: mergedCuisines, cuisineType: mergedCuisineSummary } = normalizeCuisineTags(
-    [
-      ...normalizeCuisineTags(targetCuisineRaw, targetRow.cuisine_type).cuisineTypes,
-      ...normalizeCuisineTags(sourceCuisineRaw, sourceRow.cuisine_type).cuisineTypes,
-    ],
+    [...targetNormalizedCuisines, ...sourceNormalizedCuisines],
     undefined
   );
+  const nextCuisineOwnerId =
+    targetNormalizedCuisines.length > 0
+      ? String(targetRow.cuisine_owner_id || targetOwnerId || '')
+      : sourceNormalizedCuisines.length > 0
+        ? String(sourceRow.cuisine_owner_id || sourceOwnerId || '')
+        : '';
 
   const targetLinks = normalizePromoLinks(
     targetRow.promo_links_json,
@@ -1741,6 +1821,11 @@ async function mergePlacesAsAdmin(
   const targetArea = String(targetRow.location_area || '').trim();
   const sourceArea = String(sourceRow.location_area || '').trim();
   const nextArea = targetArea || sourceArea;
+  const nextAreaOwnerId = targetArea
+    ? String(targetRow.location_area_owner_id || targetOwnerId || '')
+    : sourceArea
+      ? String(sourceRow.location_area_owner_id || sourceOwnerId || '')
+      : '';
 
   const targetLat = typeof targetRow.lat === 'number' && Number.isFinite(targetRow.lat) ? targetRow.lat : null;
   const targetLng = typeof targetRow.lng === 'number' && Number.isFinite(targetRow.lng) ? targetRow.lng : null;
@@ -1812,7 +1897,9 @@ async function mergePlacesAsAdmin(
       sql: `UPDATE places
             SET cuisine_type = ?,
                 cuisine_types_json = ?,
+                cuisine_owner_id = ?,
                 location_area = ?,
+                location_area_owner_id = ?,
                 lat = ?,
                 lng = ?,
                 maps_url = ?,
@@ -1829,7 +1916,9 @@ async function mergePlacesAsAdmin(
       args: [
         mergedCuisineSummary,
         JSON.stringify(mergedCuisines),
+        nextCuisineOwnerId,
         nextArea,
+        nextAreaOwnerId,
         nextLat,
         nextLng,
         nextMapsUrl,
@@ -1849,7 +1938,9 @@ async function mergePlacesAsAdmin(
       sql: `UPDATE user_wishlist
             SET cuisine_type = ?,
                 cuisine_types_json = ?,
+                cuisine_owner_id = ?,
                 location_area = ?,
+                location_area_owner_id = ?,
                 lat = ?,
                 lng = ?,
                 maps_url = ?,
@@ -1866,7 +1957,9 @@ async function mergePlacesAsAdmin(
       args: [
         mergedCuisineSummary,
         JSON.stringify(mergedCuisines),
+        nextCuisineOwnerId,
         nextArea,
+        nextAreaOwnerId,
         nextLat,
         nextLng,
         nextMapsUrl,
@@ -2012,7 +2105,7 @@ export async function updatePlace(
     }
 
     let extraWishlistCovers: string[] = [];
-    if (isAdmin && placeRow && hasExistingPhoto) {
+    if (isBlobStorageConfigured() && isAdmin && placeRow && hasExistingPhoto) {
       const wishCoversRes = await client.execute({
         sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
         args: [placeId],
@@ -2323,6 +2416,7 @@ export async function updatePlace(
   }
 
   if (mode === 'metadata') {
+    const sourceRow = placeRow ?? wishRow;
     const hasCuisine = 'cuisineTypes' in payload || 'cuisineType' in payload;
     const { cuisineTypes, cuisineType } = hasCuisine
       ? normalizeCuisineTags(payload.cuisineTypes, payload.cuisineType)
@@ -2337,30 +2431,169 @@ export async function updatePlace(
     const cleanLat = normalizeCoord(payload.lat, -90, 90);
     const cleanLng = normalizeCoord(payload.lng, -180, 180);
 
+    // Existing field values and effective owners (matching mapsUrl / coverImage strict ownership)
+    const existingCategoryRaw = String(sourceRow?.category || '').trim();
+    const existingCategory = existingCategoryRaw ? normalizeCategory(existingCategoryRaw) : '';
+    const existingCategoryOwnerId = existingCategory
+      ? String(sourceRow?.category_owner_id || placeOwnerId || '')
+      : '';
+
+    const existingCuisineList = normalizeCuisineTags(
+      parseJsonStringArray(sourceRow?.cuisine_types_json),
+      sourceRow?.cuisine_type
+    ).cuisineTypes;
+    const existingCuisineOwnerId =
+      existingCuisineList.length > 0 ? String(sourceRow?.cuisine_owner_id || placeOwnerId || '') : '';
+
+    const existingArea = String(sourceRow?.location_area || '').trim();
+    const existingAreaOwnerId = existingArea
+      ? String(sourceRow?.location_area_owner_id || placeOwnerId || '')
+      : '';
+
+    const existingLat =
+      typeof sourceRow?.lat === 'number' && Number.isFinite(sourceRow.lat) ? sourceRow.lat : null;
+    const existingLng =
+      typeof sourceRow?.lng === 'number' && Number.isFinite(sourceRow.lng) ? sourceRow.lng : null;
+    const existingMapsOwnerId = String(sourceRow?.maps_url_owner_id || placeOwnerId || '');
+
+    const adminOverriddenFields: string[] = [];
+
+    let shouldUpdateCategory = false;
+    let nextCategoryOwnerId = existingCategoryOwnerId;
+    if (cleanCategory !== undefined) {
+      const categoryChanged =
+        cleanCategory.toLocaleLowerCase('tr') !== existingCategory.toLocaleLowerCase('tr');
+      if (categoryChanged) {
+        if (!existingCategory) {
+          shouldUpdateCategory = true;
+          nextCategoryOwnerId = userId;
+        } else if (isAdmin || existingCategoryOwnerId === userId) {
+          shouldUpdateCategory = true;
+          nextCategoryOwnerId =
+            isAdmin && existingCategoryOwnerId !== userId ? existingCategoryOwnerId : userId;
+          if (isAdmin && existingCategoryOwnerId !== userId) {
+            adminOverriddenFields.push('category');
+          }
+        } else {
+          throw new HttpError(
+            403,
+            'Mekân türü yalnızca kaydı oluşturan kullanıcı veya admin tarafından değiştirilebilir.'
+          );
+        }
+      }
+    }
+
+    let shouldUpdateCuisine = false;
+    let nextCuisineOwnerId = existingCuisineOwnerId;
+    if (hasCuisine) {
+      const existingSet = new Set(existingCuisineList.map((c) => c.toLocaleLowerCase('tr')));
+      const nextSet = new Set(cuisineTypes.map((c) => c.toLocaleLowerCase('tr')));
+      const cuisineChanged =
+        existingSet.size !== nextSet.size || [...existingSet].some((tag) => !nextSet.has(tag));
+      if (cuisineChanged) {
+        if (existingCuisineList.length === 0) {
+          shouldUpdateCuisine = cuisineTypes.length > 0;
+          nextCuisineOwnerId = cuisineTypes.length > 0 ? userId : '';
+        } else if (isAdmin || existingCuisineOwnerId === userId) {
+          shouldUpdateCuisine = true;
+          if (cuisineTypes.length === 0) {
+            nextCuisineOwnerId = '';
+          } else {
+            nextCuisineOwnerId =
+              isAdmin && existingCuisineOwnerId !== userId ? existingCuisineOwnerId : userId;
+          }
+          if (isAdmin && existingCuisineOwnerId !== userId) {
+            adminOverriddenFields.push('cuisineTypes');
+          }
+        } else {
+          throw new HttpError(
+            403,
+            'Ürün çeşidi yalnızca kaydı oluşturan kullanıcı veya admin tarafından değiştirilebilir veya silinebilir.'
+          );
+        }
+      }
+    }
+
+    let shouldUpdateArea = false;
+    let nextAreaOwnerId = existingAreaOwnerId;
+    if (hasArea) {
+      const areaChanged = cleanArea !== existingArea;
+      if (areaChanged) {
+        if (!existingArea) {
+          shouldUpdateArea = Boolean(cleanArea);
+          nextAreaOwnerId = cleanArea ? userId : '';
+        } else if (isAdmin || existingAreaOwnerId === userId) {
+          shouldUpdateArea = true;
+          if (!cleanArea) {
+            nextAreaOwnerId = '';
+          } else {
+            nextAreaOwnerId =
+              isAdmin && existingAreaOwnerId !== userId ? existingAreaOwnerId : userId;
+          }
+          if (isAdmin && existingAreaOwnerId !== userId) {
+            adminOverriddenFields.push('locationArea');
+          }
+        } else {
+          throw new HttpError(
+            403,
+            'Bölge bilgisi yalnızca kaydı oluşturan kullanıcı veya admin tarafından değiştirilebilir.'
+          );
+        }
+      }
+    }
+
+    let shouldUpdateLatLng = false;
+    if (hasLatLng) {
+      const coordsChanged =
+        (cleanLat ?? null) !== (existingLat ?? null) || (cleanLng ?? null) !== (existingLng ?? null);
+      if (coordsChanged) {
+        const hasExistingCoords = existingLat !== null && existingLng !== null;
+        if (
+          !hasExistingCoords ||
+          isAdmin ||
+          placeOwnerId === userId ||
+          (existingMapsOwnerId && existingMapsOwnerId === userId)
+        ) {
+          shouldUpdateLatLng = true;
+        } else {
+          throw new HttpError(
+            403,
+            'Mekân koordinatları yalnızca kaydı oluşturan kullanıcı veya admin tarafından değiştirilebilir.'
+          );
+        }
+      }
+    }
+
+    const hasEffectiveChange =
+      shouldUpdateCategory || shouldUpdateCuisine || shouldUpdateArea || shouldUpdateLatLng;
+    if (!hasEffectiveChange) {
+      return {
+        categoryOwnerId: existingCategoryOwnerId,
+        cuisineOwnerId: existingCuisineOwnerId,
+        locationAreaOwnerId: existingAreaOwnerId,
+      };
+    }
+
     const preserveUpdatedAt = payload.preserveUpdatedAt === true;
 
     const buildMetaUpdate = (table: 'places' | 'user_wishlist') => {
       const sets: string[] = preserveUpdatedAt ? [] : ['updated_at = ?'];
       const args: Array<string | number | null> = preserveUpdatedAt ? [] : [now];
-      if (hasCuisine) {
-        sets.push('cuisine_type = ?', 'cuisine_types_json = ?');
-        args.push(cuisineType, JSON.stringify(cuisineTypes));
+      if (shouldUpdateCuisine) {
+        sets.push('cuisine_type = ?', 'cuisine_types_json = ?', 'cuisine_owner_id = ?');
+        args.push(cuisineType, JSON.stringify(cuisineTypes), nextCuisineOwnerId);
       }
-      if (hasArea) {
-        sets.push('location_area = ?');
-        args.push(cleanArea);
+      if (shouldUpdateArea) {
+        sets.push('location_area = ?', 'location_area_owner_id = ?');
+        args.push(cleanArea, nextAreaOwnerId);
       }
-      if (cleanCategory !== undefined) {
-        sets.push('category = ?');
-        args.push(cleanCategory);
+      if (shouldUpdateCategory && cleanCategory !== undefined) {
+        sets.push('category = ?', 'category_owner_id = ?');
+        args.push(cleanCategory, nextCategoryOwnerId);
       }
-      if (hasLatLng) {
+      if (shouldUpdateLatLng) {
         sets.push('lat = ?', 'lng = ?');
         args.push(cleanLat, cleanLng);
-      }
-      if (sets.length === 0) {
-        sets.push('updated_at = ?');
-        args.push(now);
       }
       if (table === 'places') {
         args.push(placeId);
@@ -2377,7 +2610,27 @@ export async function updatePlace(
     if (canWriteShared) statements.push(buildMetaUpdate('places'));
     if (wishRow || isWishlist) statements.push(buildMetaUpdate('user_wishlist'));
     if (statements.length > 0) await client.batch(statements, 'write');
-    return;
+
+    if (adminOverriddenFields.length > 0) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: 'admin_update_metadata',
+        targetType: 'place',
+        targetId: placeId,
+        details: {
+          fields: adminOverriddenFields,
+          originalOwnerId: placeOwnerId,
+        },
+        createdAt: now,
+      });
+    }
+
+    return {
+      categoryOwnerId: nextCategoryOwnerId,
+      cuisineOwnerId: nextCuisineOwnerId,
+      locationAreaOwnerId: nextAreaOwnerId,
+    };
   }
 
   if (mode === 'adminFullEdit') {
@@ -2894,25 +3147,27 @@ export async function deletePlace(
     if (placeRow?.cover_image) {
       blobCandidates.push(String(placeRow.cover_image));
     }
-    const [revMediaRes, wishMediaRes] = await client.batch(
-      [
-        {
-          sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ?`,
-          args: [placeId],
-        },
-        {
-          sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
-          args: [placeId],
-        },
-      ],
-      'read'
-    );
-    for (const r of revMediaRes.rows) {
-      blobCandidates.push(...parseJsonStringArray(r.photos_json));
-      if (r.receipt_image) blobCandidates.push(String(r.receipt_image));
-    }
-    for (const w of wishMediaRes.rows) {
-      if (w.cover_image) blobCandidates.push(String(w.cover_image));
+    if (isBlobStorageConfigured()) {
+      const [revMediaRes, wishMediaRes] = await client.batch(
+        [
+          {
+            sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ?`,
+            args: [placeId],
+          },
+          {
+            sql: `SELECT cover_image FROM user_wishlist WHERE place_id = ? AND cover_image != ''`,
+            args: [placeId],
+          },
+        ],
+        'read'
+      );
+      for (const r of revMediaRes.rows) {
+        blobCandidates.push(...parseJsonStringArray(r.photos_json));
+        if (r.receipt_image) blobCandidates.push(String(r.receipt_image));
+      }
+      for (const w of wishMediaRes.rows) {
+        if (w.cover_image) blobCandidates.push(String(w.cover_image));
+      }
     }
 
     statements.push(
@@ -3591,43 +3846,51 @@ export async function toggleReviewLike(
   const currentlyLiked = existingLikeRes.rows.length > 0;
   const targetLiked = typeof desiredLiked === 'boolean' ? desiredLiked : !currentlyLiked;
 
-  const writeStmts = [];
-  if (targetLiked !== currentlyLiked) {
-    if (targetLiked) {
-      writeStmts.push({
-        sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
-        args: [reviewId, placeId, userId, Date.now()],
-      });
-    } else {
-      writeStmts.push({
-        sql: `DELETE FROM review_likes WHERE review_id = ? AND user_id = ?`,
-        args: [reviewId, userId],
-      });
-    }
+  if (targetLiked === currentlyLiked) {
+    const [revCntRes, placeCntRes, userLikesRes] = await client.batch(
+      [
+        { sql: `SELECT like_count FROM reviews WHERE id = ?`, args: [reviewId] },
+        { sql: `SELECT like_count FROM places WHERE id = ?`, args: [placeId] },
+        { sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`, args: [userId] },
+      ],
+      'read'
+    );
+    return {
+      liked: targetLiked,
+      likeCount: Number(revCntRes.rows[0]?.like_count || 0),
+      placeLikeCount: Number(placeCntRes.rows[0]?.like_count || 0),
+      likedKeys: userLikesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+    };
   }
-  writeStmts.push(
-    {
-      sql: `UPDATE reviews
-            SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_id = ?)
-            WHERE id = ?`,
-      args: [reviewId, reviewId],
-    },
-    {
-      sql: `UPDATE places
-            SET like_count = (SELECT COALESCE(SUM(like_count), 0) FROM reviews WHERE place_id = ?)
-            WHERE id = ?`,
-      args: [placeId, placeId],
-    }
-  );
-  await client.batch(writeStmts, 'write');
 
-  const [revCntRes, placeCntRes, userLikesRes] = await client.batch(
+  const [, , , revCntRes, placeCntRes, userLikesRes] = await client.batch(
     [
+      targetLiked
+        ? {
+            sql: `INSERT OR IGNORE INTO review_likes (review_id, place_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
+            args: [reviewId, placeId, userId, Date.now()],
+          }
+        : {
+            sql: `DELETE FROM review_likes WHERE review_id = ? AND user_id = ?`,
+            args: [reviewId, userId],
+          },
+      {
+        sql: `UPDATE reviews
+              SET like_count = (SELECT COUNT(*) FROM review_likes WHERE review_id = ?)
+              WHERE id = ?`,
+        args: [reviewId, reviewId],
+      },
+      {
+        sql: `UPDATE places
+              SET like_count = (SELECT COALESCE(SUM(like_count), 0) FROM reviews WHERE place_id = ?)
+              WHERE id = ?`,
+        args: [placeId, placeId],
+      },
       { sql: `SELECT like_count FROM reviews WHERE id = ?`, args: [reviewId] },
       { sql: `SELECT like_count FROM places WHERE id = ?`, args: [placeId] },
       { sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`, args: [userId] },
     ],
-    'read'
+    'write'
   );
 
   return {
@@ -3682,14 +3945,16 @@ export async function addOrMarkWishlist(
   }
 
   if (mode === 'revertVisited') {
-    const revertedRevMediaRes = await client.execute({
-      sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ? AND owner_id = ?`,
-      args: [placeId, userId],
-    });
     const revertedBlobCandidates: string[] = [];
-    for (const r of revertedRevMediaRes.rows) {
-      revertedBlobCandidates.push(...parseJsonStringArray(r.photos_json));
-      if (r.receipt_image) revertedBlobCandidates.push(String(r.receipt_image));
+    if (isBlobStorageConfigured()) {
+      const revertedRevMediaRes = await client.execute({
+        sql: `SELECT photos_json, receipt_image FROM reviews WHERE place_id = ? AND owner_id = ?`,
+        args: [placeId, userId],
+      });
+      for (const r of revertedRevMediaRes.rows) {
+        revertedBlobCandidates.push(...parseJsonStringArray(r.photos_json));
+        if (r.receipt_image) revertedBlobCandidates.push(String(r.receipt_image));
+      }
     }
 
     await client.batch(
