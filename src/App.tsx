@@ -45,6 +45,7 @@ import {
   SlidersHorizontal,
   Star,
   Upload,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -117,7 +118,7 @@ import {
   type SortField,
 } from './types/place';
 
-type ListFilter = 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore';
+type ListFilter = 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore' | 'mine';
 
 const GOOGLE_REDIRECT_PENDING_KEY = 'gurme_google_redirect_pending_v1';
 
@@ -381,6 +382,10 @@ export default function App() {
       'tab:explore': {
         title: 'Keşfet',
         text: 'Diğer kullanıcıların eklediği veya henüz Gidildi / Gidilecek işareti konulmamış sade mekân kayıtlarını burada keşfedebilirsiniz.',
+      },
+      'tab:mine': {
+        title: 'Kayıtlarım',
+        text: 'Yalnızca sizin sisteme eklediğiniz tüm mekân kayıtlarını (gidildi, gidilecek ve keşfet dahil) listeler.',
       },
       'action:near': {
         title: 'Yakınımdakiler',
@@ -1205,6 +1210,18 @@ export default function App() {
     }).length;
   }, [allPlaces, actor, myReviewedPlaceIds, myWishlistPlaceIds, totalCatalogCount]);
 
+  const myCreatedCount = useMemo(() => {
+    if (!actor) return 0;
+    return allPlaces.filter((p) => p.ownerId === actor.uid).length;
+  }, [allPlaces, actor]);
+
+  useEffect(() => {
+    if (loadingPlaces) return;
+    if (listFilter === 'mine' && (!actor || myCreatedCount === 0)) {
+      setListFilter('all');
+    }
+  }, [actor, listFilter, loadingPlaces, myCreatedCount]);
+
   const statusScopedPlaces = useMemo(() => {
     return allPlaces.filter((p) => {
       const isCatalogOnly = p.visitStatus === 'catalog' && p.reviewCount === 0;
@@ -1228,6 +1245,8 @@ export default function App() {
           if (isCatalogOnly) return !myWishlistPlaceIds.has(p.id);
           if (isWishOnly) return false;
           return p.ownerId !== actor.uid && !myReviewedPlaceIds.has(p.id);
+        case 'mine':
+          return p.ownerId === actor.uid;
         default:
           return true;
       }
@@ -2035,6 +2054,16 @@ export default function App() {
                     count: exploreCount,
                     icon: 'compass',
                   },
+                  ...(myCreatedCount > 0 || listFilter === 'mine'
+                    ? ([
+                        {
+                          key: 'mine',
+                          label: 'Kayıtlarım',
+                          count: myCreatedCount,
+                          icon: 'userCheck',
+                        },
+                      ] as const)
+                    : []),
                 ] as const
               ).map(({ key, label, count, icon }) => {
                 const active = listFilter === key;
@@ -2054,7 +2083,9 @@ export default function App() {
                             ? 'bg-orange-500/12 dark:bg-orange-500/20 border-orange-300 dark:border-orange-400/45 font-semibold text-orange-950 dark:text-orange-100 shadow-sm shadow-orange-500/10'
                             : key === 'visited'
                               ? 'bg-sky-500/12 dark:bg-sky-500/20 border-sky-300 dark:border-sky-400/45 font-semibold text-sky-950 dark:text-sky-100 shadow-sm shadow-sky-500/10'
-                              : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40 font-semibold text-emerald-900 dark:text-emerald-200 shadow-sm shadow-emerald-600/10'
+                              : key === 'mine'
+                                ? 'bg-violet-500/12 dark:bg-violet-500/20 border-violet-300 dark:border-violet-400/45 font-semibold text-violet-950 dark:text-violet-100 shadow-sm shadow-violet-500/10'
+                                : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40 font-semibold text-emerald-900 dark:text-emerald-200 shadow-sm shadow-emerald-600/10'
                         : 'bg-[var(--app-surface)] border-[var(--app-border)] font-medium text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)]'
                     }`}
                   >
@@ -2076,6 +2107,9 @@ export default function App() {
                     {icon === 'compass' && (
                       <Compass className="filter-btn-icon w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                     )}
+                    {icon === 'userCheck' && (
+                      <UserCheck className="filter-btn-icon w-3.5 h-3.5 text-violet-700 dark:text-violet-300 shrink-0" />
+                    )}
                     <span>{label}</span>
                     <span
                       className={`inline-flex items-center justify-center min-w-[18px] px-1 rounded text-[10px] tabular-nums transition-colors duration-200 ${
@@ -2086,7 +2120,9 @@ export default function App() {
                               ? 'bg-orange-200/80 dark:bg-orange-500/30 text-orange-950 dark:text-orange-50 font-semibold'
                               : key === 'visited'
                                 ? 'bg-sky-200/80 dark:bg-sky-500/30 text-sky-950 dark:text-sky-50 font-semibold'
-                                : 'bg-emerald-100/90 dark:bg-emerald-500/25 text-emerald-950 dark:text-emerald-100 font-semibold'
+                                : key === 'mine'
+                                  ? 'bg-violet-200/80 dark:bg-violet-500/30 text-violet-950 dark:text-violet-50 font-semibold'
+                                  : 'bg-emerald-100/90 dark:bg-emerald-500/25 text-emerald-950 dark:text-emerald-100 font-semibold'
                           : 'bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300'
                       }`}
                     >
@@ -2155,7 +2191,9 @@ export default function App() {
                             ? 'Gittiklerim'
                             : listFilter === 'favorites'
                               ? 'Favorilerim'
-                              : 'Keşfet'}
+                              : listFilter === 'mine'
+                                ? 'Kayıtlarım'
+                                : 'Keşfet'}
                     </span>
                   </span>
                 ) : (
@@ -2685,6 +2723,24 @@ export default function App() {
                   </button>
                 )}
 
+                {actor && (myCreatedCount > 0 || listFilter === 'mine') && (
+                  <button
+                    type="button"
+                    data-active={listFilter === 'mine' ? 'true' : 'false'}
+                    aria-pressed={listFilter === 'mine'}
+                    onClick={() => setListFilter(listFilter === 'mine' ? 'all' : 'mine')}
+                    className={`filter-btn-motion md:hidden min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                      listFilter === 'mine'
+                        ? 'bg-violet-700 text-white border-violet-700 shadow-sm shadow-violet-700/20'
+                        : 'bg-[var(--app-surface)] text-slate-700 dark:text-zinc-200 border-[var(--app-border)]'
+                    }`}
+                  >
+                    <UserCheck className="filter-btn-icon w-3.5 h-3.5 shrink-0" />
+                    <span>Kayıtlarım</span>
+                    <span className="text-[10px] opacity-80 tabular-nums">({myCreatedCount})</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   aria-pressed={instagramOnly}
@@ -3119,7 +3175,14 @@ export default function App() {
                             regionFilter === 'all' &&
                             !instagramOnly
                           ? 'Keşfedilecek Yeni Bir Mekan Yok'
-                          : 'Seçili Filtreye Uygun Mekan Yok'}
+                          : listFilter === 'mine' &&
+                              myCreatedCount === 0 &&
+                              !searchText &&
+                              productFilter === 'all' &&
+                              regionFilter === 'all' &&
+                              !instagramOnly
+                            ? 'Henüz Eklediğiniz Bir Mekan Yok'
+                            : 'Seçili Filtreye Uygun Mekan Yok'}
                 </h1>
                 <p className="text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
                   {allPlaces.length === 0
@@ -3145,7 +3208,14 @@ export default function App() {
                             regionFilter === 'all' &&
                             !instagramOnly
                           ? 'Topluluktaki mevcut lezzet noktalarının tamamını değerlendirmişsiniz veya henüz başka bir kullanıcının eklediği mekan yok.'
-                          : 'Farklı bir ürün çeşidi, bölge veya liste sekmesi seçebilir ya da yeni bir mekan ekleyebilirsiniz.'}
+                          : listFilter === 'mine' &&
+                              myCreatedCount === 0 &&
+                              !searchText &&
+                              productFilter === 'all' &&
+                              regionFilter === 'all' &&
+                              !instagramOnly
+                            ? 'Yeni bir mekân eklediğinizde sadece sizin oluşturduğunuz kayıtları buradan hızlıca filtreleyebilirsiniz.'
+                            : 'Farklı bir ürün çeşidi, bölge veya liste sekmesi seçebilir ya da yeni bir mekan ekleyebilirsiniz.'}
                 </p>
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
                   <button
@@ -3305,7 +3375,7 @@ export default function App() {
             setShowAddModal(false);
             setActiveSharePrefill(null);
             if (createdStatus === 'catalog') {
-              if (actor && listFilter !== 'all' && listFilter !== 'explore') {
+              if (actor && listFilter !== 'all' && listFilter !== 'explore' && listFilter !== 'mine') {
                 setListFilter('explore');
               }
               setNotice('Mekân Keşfet listesine kaydedildi.');

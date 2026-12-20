@@ -62,7 +62,7 @@ export interface PlaceMapViewProps {
   entries: PlaceMapEntry[];
   theme: AppTheme;
   actor: CloudActor | null;
-  activeFilter: 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore';
+  activeFilter: 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore' | 'mine';
   myReviewedPlaceIds: Set<string>;
   myWishlistPlaceIds: Set<string>;
   favoritePlaceIdSet: Set<string>;

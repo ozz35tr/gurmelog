@@ -36,7 +36,7 @@ export interface PlaceCardProps {
   place: PlaceItem;
   distanceKm: number | null;
   actor: CloudActor | null;
-  activeFilter: 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore';
+  activeFilter: 'all' | 'wishlist' | 'visited' | 'favorites' | 'explore' | 'mine';
   isMyReviewed: boolean;
   isMarkedWishlist: boolean;
   isFavorited: boolean;
