@@ -1,4 +1,4 @@
-import type { PlaceCategory } from '../types/place';
+import { normalizePhoneDisplay, type PlaceCategory } from '../types/place';
 import { toTurkishTitleCase } from './mapsLink';
 import { inferPlaceMetadataFromText } from './socialLinkResolver';
 
@@ -21,6 +21,7 @@ export interface AutoFillPlaceCandidate {
   cuisineTypes: string[];
   mapsUrl: string;
   promoUrl: string;
+  phone?: string;
   noteSnippet: string;
   photoDataUrl?: string;
   lat: number | null;
@@ -99,6 +100,7 @@ function normalizeCandidate(raw: Record<string, unknown>): AutoFillPlaceCandidat
     cuisineTypes,
     mapsUrl: typeof raw.mapsUrl === 'string' ? raw.mapsUrl.trim() : '',
     promoUrl: typeof raw.promoUrl === 'string' ? raw.promoUrl.trim() : '',
+    phone: normalizePhoneDisplay(raw.phone) || undefined,
     noteSnippet: typeof raw.noteSnippet === 'string' ? raw.noteSnippet.trim() : '',
     photoDataUrl:
       typeof raw.photoDataUrl === 'string' && raw.photoDataUrl.startsWith('data:image/')

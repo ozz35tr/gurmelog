@@ -18,6 +18,7 @@ import {
   MapPin,
   MessageSquarePlus,
   Pencil,
+  Phone,
   Plus,
   Search,
   Star,
@@ -50,7 +51,9 @@ import {
   PRODUCT_TYPE_PRESETS,
   STORAGE_LIMITS,
   getCategoryLabel,
+  getTelHref,
   isUnreviewedPlace,
+  normalizePhoneDisplay,
   type PlaceCategory,
   type PlaceItem,
   type VisitStatus,
@@ -167,6 +170,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const cuisinesTouchedRef = useRef(false);
   const mapsTouchedRef = useRef(false);
   const promoTouchedRef = useRef(false);
+  const phoneTouchedRef = useRef(false);
   const photosTouchedRef = useRef(false);
 
   const [autoFilling, setAutoFilling] = useState(false);
@@ -185,9 +189,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const autoFilledNameRef = useRef('');
   const autoFilledMapsUrlRef = useRef('');
   const autoFilledPromoUrlRef = useRef('');
+  const autoFilledPhoneRef = useRef('');
   const autoFilledPhotoRef = useRef('');
   const lastLookupKeyRef = useRef('');
 
+  const [phone, setPhone] = useState('');
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>([]);
   const [customCuisineInput, setCustomCuisineInput] = useState('');
   const [locationArea, setLocationArea] = useState('');
@@ -221,7 +227,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [addedCustomCategories, setAddedCustomCategories] = useState<string[]>([]);
 
   const [showDetailsEditor, setShowDetailsEditor] = useState(false);
-  const [showMediaSection, setShowMediaSection] = useState(false);
+  const [showMediaSection, setShowMediaSection] = useState(true);
 
   const smartClassification = useMemo(
     () => classifyUnifiedPlaceInput(smartInput),
@@ -338,6 +344,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     selectedCuisines,
     mapsInput,
     promoInput,
+    phone,
     coords,
     comment,
     photos,
@@ -350,6 +357,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     selectedCuisines,
     mapsInput,
     promoInput,
+    phone,
     coords,
     comment,
     photos,
@@ -396,6 +404,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       autoFilledPromoUrlRef.current = '';
       setPromoInput('');
     }
+    if (!phoneTouchedRef.current) {
+      autoFilledPhoneRef.current = '';
+      setPhone('');
+    }
     if (!photosTouchedRef.current) {
       autoFilledPhotoRef.current = '';
       setPhotos([]);
@@ -410,6 +422,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       cuisineTypes?: string[];
       mapsUrl?: string;
       promoUrl?: string;
+      phone?: string;
       noteSnippet?: string;
       photoDataUrl?: string;
       lat?: number | null;
@@ -476,6 +489,14 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       promoTouchedRef.current = false;
       setPromoInput((prev) => (prev.trim() && !force ? prev : nextPromo));
       filledLabels.push('Sosyal Medya');
+    }
+
+    const nextPhone = normalizePhoneDisplay(data.phone);
+    if (nextPhone && (force || (!current.phone.trim() && !phoneTouchedRef.current))) {
+      autoFilledPhoneRef.current = nextPhone;
+      phoneTouchedRef.current = false;
+      setPhone((prev) => (prev.trim() && !force ? prev : nextPhone));
+      filledLabels.push('Telefon');
     }
 
     if (
@@ -622,6 +643,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 : null,
             mapsUrl: (candidate.mapsUrl || '').slice(0, STORAGE_LIMITS.MAPS_URL_MAX),
             promoUrl: (candidate.promoUrl || '').slice(0, STORAGE_LIMITS.PROMO_URL_MAX),
+            phone: normalizePhoneDisplay(candidate.phone) || undefined,
             initialComment: '',
             photos: [],
           });
@@ -639,9 +661,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     cuisinesTouchedRef.current = false;
     mapsTouchedRef.current = false;
     promoTouchedRef.current = false;
+    phoneTouchedRef.current = false;
 
     autoFilledMapsUrlRef.current = candidate.mapsUrl?.trim() || '';
     autoFilledPromoUrlRef.current = candidate.promoUrl?.trim() || '';
+    autoFilledPhoneRef.current = normalizePhoneDisplay(candidate.phone);
     lastLookupKeyRef.current = JSON.stringify([
       candidate.name.trim().toLocaleLowerCase('tr'),
       candidate.mapsUrl?.trim() || '',
@@ -845,6 +869,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             locationArea: resolvedArea || localInferred.locationArea,
             category: localInferred.category,
             cuisineTypes: localInferred.cuisineTypes,
+            phone: resolved?.phone,
             photoDataUrl: resolved?.photoDataUrl,
             lat: typeof resolved?.lat === 'number' ? resolved.lat : null,
             lng: typeof resolved?.lng === 'number' ? resolved.lng : null,
@@ -1424,6 +1449,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       let finalLng = coords.lng;
       let finalLocationArea = locationArea.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
 
+      let finalPhone = normalizePhoneDisplay(phone);
+      if (phone.trim() && !finalPhone) {
+        setError('Geçerli bir telefon numarası girin (en az 7 rakam) veya alanı boş bırakın.');
+        return;
+      }
+
       if (finalUrl && (finalLat === null || finalLng === null)) {
         try {
           const resolved = await resolveGoogleMapsLink(finalUrl, AbortSignal.timeout(3500), {
@@ -1440,6 +1471,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           }
           if (!finalLocationArea && resolved?.locationArea) {
             finalLocationArea = resolved.locationArea.trim().slice(0, STORAGE_LIMITS.LOCATION_AREA_MAX);
+          }
+          if (!finalPhone && resolved?.phone) {
+            finalPhone = normalizePhoneDisplay(resolved.phone);
           }
         } catch {
           // Proceed without coords if network lookup fails
@@ -1479,6 +1513,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         lng: finalLng,
         mapsUrl: finalUrl,
         promoUrl: parsedPromo.url || '',
+        phone: finalPhone || undefined,
         initialRating: effectiveVisitStatus === 'visited' ? rating : undefined,
         initialPriceRating: effectiveVisitStatus === 'visited' ? priceRating : undefined,
         initialComment: trimmedComment,
@@ -1494,10 +1529,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
   };
 
+  const phonePreviewHref = getTelHref(phone);
   const hasPopulatedSummary = Boolean(
     name.trim() ||
       cleanMapsUrl ||
       parsedPromo.url ||
+      phone.trim() ||
       locationArea.trim() ||
       selectedCuisines.length > 0 ||
       photos.length > 0 ||
@@ -2137,7 +2174,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                       .filter(Boolean)
                       .join(' · ')}
                   </p>
-                  {(previewMapsUrl || parsedPromo.url || hasVerifiedCoords || photos.length > 0) && (
+                  {(previewMapsUrl || parsedPromo.url || phonePreviewHref || hasVerifiedCoords || photos.length > 0) && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] font-medium text-slate-600 dark:text-zinc-300">
                       {previewMapsUrl && (
                         <a
@@ -2161,6 +2198,15 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                           <PromoPlatformIcon kind={parsedPromo.kind} className="w-3 h-3 shrink-0" />
                           <span>{parsedPromo.platform || 'Web'} ✓</span>
                           <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        </a>
+                      )}
+                      {phonePreviewHref && (
+                        <a
+                          href={phonePreviewHref}
+                          className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 hover:underline tabular-nums"
+                        >
+                          <Phone className="w-3 h-3 shrink-0" />
+                          <span>{phone.trim()}</span>
                         </a>
                       )}
                       {hasVerifiedCoords && (
@@ -2841,7 +2887,53 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             )}
           </div>
 
-          {/* Fotoğraf & Fiş (İsteğe Bağlı ve Sadeleştirilmiş) */}
+          {/* Telefon (İsteğe Bağlı) */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="place-phone"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+            >
+              <Phone className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span>Telefon</span>
+              <span className="font-normal text-slate-400 dark:text-zinc-500">(isteğe bağlı)</span>
+            </label>
+            <div className="relative">
+              <input
+                id="place-phone"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={STORAGE_LIMITS.PHONE_MAX}
+                value={phone}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  phoneTouchedRef.current = Boolean(val.trim());
+                  if (autoFilledPhoneRef.current && val !== autoFilledPhoneRef.current) {
+                    autoFilledPhoneRef.current = '';
+                  }
+                  setPhone(val);
+                }}
+                placeholder="Örn: 0212 555 00 00"
+                className="w-full min-h-[42px] px-3.5 pr-9 py-2 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 tabular-nums"
+              />
+              {phone && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    phoneTouchedRef.current = false;
+                    autoFilledPhoneRef.current = '';
+                    setPhone('');
+                  }}
+                  aria-label="Telefonu temizle"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Fotoğraf & Fiş */}
           <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] overflow-hidden">
             <button
               type="button"
@@ -2853,8 +2945,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 <Camera className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                 <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
                   {effectiveVisitStatus === 'visited'
-                    ? 'Fotoğraf & Fiş Ekle (İsteğe Bağlı)'
-                    : 'Mekân Fotoğrafı Ekle (İsteğe Bağlı)'}
+                    ? 'Fotoğraf & Fiş Ekle'
+                    : 'Mekân Fotoğrafı Ekle'}
                 </span>
                 {(photos.length > 0 || (effectiveVisitStatus === 'visited' && (receiptImage || receiptNote.trim()))) && (
                   <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
@@ -2887,7 +2979,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                   onProcessingChange={setUploadingPhoto}
                   label={
                     effectiveVisitStatus !== 'visited'
-                      ? `Mekân Fotoğrafı (İsteğe Bağlı · en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
+                      ? `Mekân Fotoğrafı (en fazla ${STORAGE_LIMITS.MAX_PHOTOS})`
                       : undefined
                   }
                 />

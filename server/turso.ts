@@ -6,7 +6,7 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
-const CURRENT_SCHEMA_VERSION = '2026-12-20-v5';
+const CURRENT_SCHEMA_VERSION = '2026-12-22-v6';
 export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
 
 const MAX_READ_RETRIES = 3;
@@ -218,6 +218,8 @@ const SCHEMA_STATEMENTS = [
     promo_url TEXT NOT NULL DEFAULT '',
     promo_url_owner_id TEXT NOT NULL DEFAULT '',
     promo_links_json TEXT NOT NULL DEFAULT '[]',
+    phone TEXT NOT NULL DEFAULT '',
+    phone_owner_id TEXT NOT NULL DEFAULT '',
     extra_info TEXT NOT NULL DEFAULT '',
     cover_image TEXT NOT NULL DEFAULT '',
     cover_image_hash TEXT NOT NULL DEFAULT '',
@@ -305,6 +307,8 @@ const SCHEMA_STATEMENTS = [
     promo_url TEXT NOT NULL DEFAULT '',
     promo_url_owner_id TEXT NOT NULL DEFAULT '',
     promo_links_json TEXT NOT NULL DEFAULT '[]',
+    phone TEXT NOT NULL DEFAULT '',
+    phone_owner_id TEXT NOT NULL DEFAULT '',
     extra_info TEXT NOT NULL DEFAULT '',
     cover_image TEXT NOT NULL DEFAULT '',
     cover_image_hash TEXT NOT NULL DEFAULT '',
@@ -410,6 +414,8 @@ export async function ensureTursoSchema(): Promise<Client> {
           'category_owner_id',
           'cuisine_owner_id',
           'location_area_owner_id',
+          'phone',
+          'phone_owner_id',
         ]) {
           if (!placesColNames.has(col)) {
             const defaultVal = col === 'promo_links_json' ? "'[]'" : "''";
@@ -546,6 +552,18 @@ export async function ensureTursoSchema(): Promise<Client> {
             sql: `UPDATE user_wishlist
                   SET location_area_owner_id = owner_id
                   WHERE location_area_owner_id = '' AND TRIM(location_area) != ''`,
+            args: [],
+          },
+          {
+            sql: `UPDATE places
+                  SET phone_owner_id = owner_id
+                  WHERE phone_owner_id = '' AND TRIM(phone) != ''`,
+            args: [],
+          },
+          {
+            sql: `UPDATE user_wishlist
+                  SET phone_owner_id = owner_id
+                  WHERE phone_owner_id = '' AND TRIM(phone) != ''`,
             args: [],
           }
         );

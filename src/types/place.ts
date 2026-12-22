@@ -65,6 +65,8 @@ export interface PlaceItem {
   promoUrl?: string;
   promoUrlOwnerId?: string;
   promoLinks?: PromoLinkItem[];
+  phone?: string;
+  phoneOwnerId?: string;
   extraInfo?: string;
   coverImage: string;
   coverImageOwnerId?: string;
@@ -196,6 +198,7 @@ export const STORAGE_LIMITS = {
   PROMO_URL_MAX: 600,
   MAX_PROMO_LINKS: 15,
   MAX_REVIEW_SOCIAL_LINKS: 5,
+  PHONE_MAX: 32,
   EXTRA_INFO_MAX: 1000,
   RECEIPT_NOTE_MAX: 300,
   COMMENT_MIN: 2,
@@ -203,3 +206,24 @@ export const STORAGE_LIMITS = {
   MAX_PHOTOS: 2,
   MAX_IMAGE_CHARS: 155000,
 } as const;
+
+export function normalizePhoneDisplay(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/[^\d+\s()-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, STORAGE_LIMITS.PHONE_MAX);
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  return cleaned;
+}
+
+export function getTelHref(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return '';
+  return `tel:${hasPlus ? '+' : ''}${digits}`;
+}

@@ -10,6 +10,7 @@ import {
   Flame,
   Heart,
   MapPin,
+  Phone,
   Receipt,
   Share2,
   Star,
@@ -27,6 +28,7 @@ import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../l
 import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
 import {
   getCategoryLabel,
+  getTelHref,
   isUnreviewedPlace,
   type PlaceCategory,
   type PlaceItem,
@@ -139,6 +141,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     : isLocalDeviceRecord(place.ownerId);
 
   const hasLink = Boolean(place.mapsUrl && /^https?:\/\//i.test(place.mapsUrl));
+  const telHref = getTelHref(place.phone);
   const validPromoUrls = (
     place.promoLinks && place.promoLinks.length > 0
       ? place.promoLinks.map((item) => item.url)
@@ -331,6 +334,17 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                     <BookmarkPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   )}
                 </button>
+              )}
+              {telHref && (
+                <a
+                  href={telHref}
+                  onClick={(e) => e.stopPropagation()}
+                  title={`Ara: ${place.phone}`}
+                  aria-label={`${place.name} - Ara (${place.phone})`}
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-teal-700 dark:text-teal-300 hover:bg-[var(--app-surface-subtle)] flex items-center justify-center transition-colors"
+                >
+                  <Phone className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                </a>
               )}
               {hasLink && (
                 <a
@@ -697,6 +711,18 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                   <MapPin className="w-4 h-4 shrink-0" />
                 </button>
               ) : null}
+
+              {telHref && (
+                <a
+                  href={telHref}
+                  onClick={(e) => e.stopPropagation()}
+                  title={`Ara: ${place.phone}`}
+                  aria-label={`${place.name} - Ara (${place.phone})`}
+                  className="h-[34px] w-[34px] sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] text-teal-700 dark:text-teal-300 hover:bg-[var(--app-surface-subtle)] transition-colors"
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                </a>
+              )}
 
               {hasPromoLink && primaryPromoUrl && (
                 <a

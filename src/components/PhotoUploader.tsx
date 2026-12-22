@@ -220,7 +220,7 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
 
       {canAddMore && (
         <div className="space-y-1.5">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
             <input
               ref={galleryInputRef}
               type="file"
@@ -241,39 +241,45 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
             <button
               type="button"
               disabled={isProcessing}
+              title="Galeriden Seç"
+              aria-label="Galeriden Seç"
               onClick={() => galleryInputRef.current?.click()}
-              className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-emerald-400/80 dark:border-emerald-400/50 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-100 text-xs sm:text-sm font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-500/25 shadow-xs transition-colors disabled:opacity-50"
+              className="min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-400/80 dark:border-emerald-400/50 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-100 text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-500/25 shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               {isProcessing ? (
-                <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-300 shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 dark:text-emerald-300 shrink-0" />
               ) : (
-                <ImagePlus className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                <ImagePlus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 shrink-0" />
               )}
-              <span>Galeriden Seç</span>
+              <span>Seç</span>
             </button>
 
             <button
               type="button"
               disabled={isProcessing}
+              title="Kamera ile Çek"
+              aria-label="Kamera ile Çek"
               onClick={() => cameraInputRef.current?.click()}
-              className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-sky-400/80 dark:border-sky-400/50 bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-100 text-xs sm:text-sm font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 shadow-xs transition-colors disabled:opacity-50"
+              className="min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-sky-400/80 dark:border-sky-400/50 bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-100 text-[11px] font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
             >
-              <Camera className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" />
-              <span>Kamera ile Çek</span>
+              <Camera className="w-3.5 h-3.5 text-sky-700 dark:text-sky-300 shrink-0" />
+              <span>Çek</span>
             </button>
 
             <button
               type="button"
               disabled={isProcessing}
+              title="Panodan Yapıştır"
+              aria-label="Panodan Yapıştır"
               onClick={() => void handlePastePhotoFromClipboard()}
-              className="col-span-2 sm:col-span-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-violet-400/80 dark:border-violet-400/50 bg-violet-50 dark:bg-violet-500/15 text-violet-900 dark:text-violet-100 text-xs sm:text-sm font-semibold hover:bg-violet-100 dark:hover:bg-violet-500/25 shadow-xs transition-colors disabled:opacity-50"
+              className="min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-violet-400/80 dark:border-violet-400/50 bg-violet-50 dark:bg-violet-500/15 text-violet-900 dark:text-violet-100 text-[11px] font-semibold hover:bg-violet-100 dark:hover:bg-violet-500/25 shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
             >
-              <ClipboardPaste className="w-4 h-4 text-violet-700 dark:text-violet-300 shrink-0" />
-              <span>Panodan Yapıştır</span>
+              <ClipboardPaste className="w-3.5 h-3.5 text-violet-700 dark:text-violet-300 shrink-0" />
+              <span>Yapıştır</span>
             </button>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-            Kopyaladığınız bir fotoğrafı veya ekran görüntüsünü <strong>Panodan Yapıştır</strong> veya <strong>Ctrl+V</strong> ile ekleyebilirsiniz.
+            Kopyaladığınız bir fotoğrafı <strong>Yapıştır</strong> veya <strong>Ctrl+V</strong> ile ekleyebilirsiniz.
           </p>
         </div>
       )}

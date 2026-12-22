@@ -22,6 +22,7 @@ import {
   MapPin,
   MessageSquarePlus,
   Pencil,
+  Phone,
   Plus,
   Receipt,
   RefreshCw,
@@ -66,6 +67,7 @@ import {
   subscribeUserOrLocalPlaceReviews,
   updateCoverImage,
   updateMapsUrl,
+  updatePhone,
   updatePlaceMetadata,
   updatePromoUrl,
   updateReview,
@@ -81,7 +83,9 @@ import {
   PRODUCT_TYPE_PRESETS,
   STORAGE_LIMITS,
   getCategoryLabel,
+  getTelHref,
   isUnreviewedPlace,
+  normalizePhoneDisplay,
   type PlaceCategory,
   type PlaceEditSuggestion,
   type PlaceItem,
@@ -206,6 +210,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [savingLink, setSavingLink] = useState(false);
 
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState(place.phone || '');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [savingPhone, setSavingPhone] = useState(false);
+
   const [editingPromoLinkId, setEditingPromoLinkId] = useState<string | null>(null);
   const [addingPromoLink, setAddingPromoLink] = useState(false);
   const [promoDraft, setPromoDraft] = useState('');
@@ -257,6 +266,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [adminCoordsHint, setAdminCoordsHint] = useState<string | null>(null);
   const [resolvingAdminCoords, setResolvingAdminCoords] = useState(false);
   const [adminPromoUrlDraft, setAdminPromoUrlDraft] = useState(place.promoUrl || '');
+  const [adminPhoneDraft, setAdminPhoneDraft] = useState(place.phone || '');
   const [savingAdminPlace, setSavingAdminPlace] = useState(false);
   const [adminPlaceError, setAdminPlaceError] = useState<string | null>(null);
 
@@ -375,6 +385,12 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   }, [place.id, place.mapsUrl, place.lat, place.lng]);
 
   useEffect(() => {
+    setPhoneDraft(place.phone || '');
+    setEditingPhone(false);
+    setPhoneError(null);
+  }, [place.id, place.phone]);
+
+  useEffect(() => {
     setEditingPromoLinkId(null);
     setAddingPromoLink(false);
     setPromoDraft('');
@@ -414,6 +430,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setAdminCoordsDraft(formatCoordsDraft(place.lat, place.lng));
     setAdminCoordsHint(null);
     setAdminPromoUrlDraft(place.promoUrl || '');
+    setAdminPhoneDraft(place.phone || '');
   }, [
     place.name,
     place.cuisineTypes,
@@ -423,6 +440,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     place.lat,
     place.lng,
     place.promoUrl,
+    place.phone,
   ]);
 
   useEffect(() => {
@@ -1483,6 +1501,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
         nextLng = null;
       }
 
+      const cleanAdminPhone = normalizePhoneDisplay(adminPhoneDraft);
+      if (adminPhoneDraft.trim() && !cleanAdminPhone) {
+        setAdminPlaceError('Geçerli bir telefon numarası girin (en az 7 rakam) veya boş bırakın.');
+        setSavingAdminPlace(false);
+        return;
+      }
+
       await adminUpdatePlace(
         actor,
         place.id,
@@ -1496,6 +1521,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           lng: nextLng,
           mapsUrl: cleanMapsUrl,
           promoUrl: cleanPromoUrl,
+          phone: cleanAdminPhone,
         },
         isWishlist
       );
@@ -1510,6 +1536,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
       setAdminCoordsDraft(formatCoordsDraft(nextLat, nextLng));
       setAdminCoordsHint(null);
       setAdminPromoUrlDraft(cleanPromoUrl);
+      setAdminPhoneDraft(cleanAdminPhone);
       setEditingAdminPlace(false);
     } catch (err) {
       setAdminPlaceError(formatFriendlyFirestoreError(err, 'Mekân bilgileri güncellenemedi.'));
@@ -1592,6 +1619,37 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     : actor
       ? effectiveMapsUrlOwnerId === actor.uid || isAdmin
       : isLocalPlace;
+
+  const telHref = getTelHref(place.phone);
+  const hasSavedPhone = Boolean(telHref && place.phone);
+  const effectivePhoneOwnerId = hasSavedPhone ? place.phoneOwnerId || place.ownerId : '';
+  const canManagePhone = !hasSavedPhone
+    ? canWritePlaceOrReview
+    : actor
+      ? effectivePhoneOwnerId === actor.uid || isAdmin
+      : isLocalPlace;
+
+  const handleSavePhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManagePhone || savingPhone) return;
+    const raw = phoneDraft.trim();
+    const normalized = raw ? normalizePhoneDisplay(raw) : '';
+    if (raw && !normalized) {
+      setPhoneError('Geçerli bir telefon numarası girin (en az 7 rakam).');
+      return;
+    }
+    setSavingPhone(true);
+    setPhoneError(null);
+    try {
+      await updatePhone(actor, place.id, normalized, isWishlist);
+      setPhoneDraft(normalized);
+      setEditingPhone(false);
+    } catch (err) {
+      setPhoneError(formatFriendlyFirestoreError(err, 'Telefon bilgisi kaydedilemedi.'));
+    } finally {
+      setSavingPhone(false);
+    }
+  };
 
   const socialLinks: PromoLinkItem[] = getCardSocialLinks();
   const canAddSocialLink = canManagePlace && socialLinks.length === 0;
@@ -2761,6 +2819,100 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     )}
                   </div>
                 )}
+
+              {/* Telefon Numarası */}
+              {hasSavedPhone && !editingPhone ? (
+                <div className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] px-3 py-2 flex items-center justify-between gap-2">
+                  <a
+                    href={telHref}
+                    className="inline-flex items-center gap-2 min-w-0 text-teal-700 dark:text-teal-300 hover:underline font-medium text-xs tabular-nums"
+                  >
+                    <Phone className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{place.phone}</span>
+                  </a>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <a
+                      href={telHref}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 transition-colors"
+                    >
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ara</span>
+                    </a>
+                    {canManagePhone && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPhoneDraft(place.phone || '');
+                          setPhoneError(null);
+                          setEditingPhone(true);
+                        }}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)]"
+                      >
+                        Değiştir
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : editingPhone && canManagePhone ? (
+                <form
+                  onSubmit={(e) => void handleSavePhone(e)}
+                  className="rounded-xl bg-[var(--app-surface-soft)] border border-[var(--app-border)] p-2.5 space-y-2"
+                >
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={STORAGE_LIMITS.PHONE_MAX}
+                      value={phoneDraft}
+                      onChange={(e) => {
+                        setPhoneDraft(e.target.value);
+                        setPhoneError(null);
+                      }}
+                      placeholder="Örn: 0212 555 00 00"
+                      className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-600 tabular-nums"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={savingPhone}
+                        className="min-h-[38px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center gap-1"
+                      >
+                        {savingPhone && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Kaydet</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPhone(false);
+                          setPhoneDraft(place.phone || '');
+                          setPhoneError(null);
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-medium text-slate-600 dark:text-zinc-300"
+                      >
+                        İptal
+                      </button>
+                    </div>
+                  </div>
+                  {phoneError && (
+                    <p role="alert" className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      {phoneError}
+                    </p>
+                  )}
+                </form>
+              ) : canManagePhone ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhoneDraft('');
+                    setPhoneError(null);
+                    setEditingPhone(true);
+                  }}
+                  className="w-full min-h-[38px] rounded-xl border border-dashed border-[var(--app-border-strong)] bg-[var(--app-surface-soft)] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-teal-700 dark:hover:text-teal-300 hover:border-teal-400/60 transition-colors cursor-pointer"
+                >
+                  <Phone className="w-3.5 h-3.5 shrink-0" />
+                  <span>Telefon Numarası Ekle (İsteğe Bağlı)</span>
+                </button>
+              ) : null}
 
               {/* Sosyal Medya Linkleri */}
               <div className="space-y-2">
@@ -3938,6 +4090,25 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         />
                       </div>
 
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="admin-place-phone"
+                          className="block text-xs font-semibold text-slate-700 dark:text-zinc-200"
+                        >
+                          Telefon Numarası
+                        </label>
+                        <input
+                          id="admin-place-phone"
+                          type="tel"
+                          inputMode="tel"
+                          maxLength={STORAGE_LIMITS.PHONE_MAX}
+                          value={adminPhoneDraft}
+                          onChange={(e) => setAdminPhoneDraft(e.target.value)}
+                          placeholder="Örn: 0212 555 00 00"
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-xs text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-emerald-600 tabular-nums"
+                        />
+                      </div>
+
                       {adminPlaceError && (
                         <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium break-words">
                           {adminPlaceError}
@@ -4534,6 +4705,18 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               <span className="sm:hidden">Harita</span>
               <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
             </a>
+
+            {telHref && (
+              <a
+                href={telHref}
+                title={`Ara: ${place.phone}`}
+                aria-label={`${place.name} - Ara (${place.phone})`}
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-teal-300/80 dark:border-teal-400/40 bg-teal-50/80 dark:bg-teal-500/15 text-xs font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-500/25 shrink-0 transition-colors"
+              >
+                <Phone className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Ara</span>
+              </a>
+            )}
 
             {actor && !isUnreviewed && onToggleFavorite && (
               <button

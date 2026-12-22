@@ -12,6 +12,7 @@ import {
   updateLocalPlaceCoverImage,
   updateLocalPlaceDetails,
   updateLocalPlaceMapsUrl,
+  updateLocalPlacePhone,
   updateLocalPlacePromoUrl,
   updateLocalPlaceTagsAndLocation,
   updateLocalReviewInPlace,
@@ -41,6 +42,7 @@ import {
   updatePlaceDetails as updateTursoPlaceDetails,
   updatePlaceFullAsAdmin,
   updatePlaceMapsUrl,
+  updatePlacePhone,
   updatePlacePromoUrl,
   updatePlaceTagsAndLocation,
   updateReviewInPlace,
@@ -309,6 +311,19 @@ export async function updateMapsUrl(
     return updatePlaceMapsUrl(placeId, mapsUrl, actor.uid, isWishlist);
   }
   return updateLocalPlaceMapsUrl(placeId, mapsUrl);
+}
+
+export async function updatePhone(
+  actor: CloudActor | null | undefined,
+  placeId: string,
+  phone: string,
+  isWishlist?: boolean
+): Promise<void> {
+  if (actor) {
+    await updatePlacePhone(placeId, phone, actor.uid, isWishlist);
+    return;
+  }
+  return updateLocalPlacePhone(placeId, phone);
 }
 
 export async function updatePromoUrl(

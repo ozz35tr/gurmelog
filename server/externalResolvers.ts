@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { getQueryParam, readJsonBody, sendJson, type UnifiedRequest, type UnifiedResponse } from './httpUtils.js';
+import { normalizePhone } from './validators.js';
 
 const ALLOWED_MAPS_HOSTS = [
   'maps.app.goo.gl',
@@ -169,6 +170,26 @@ function extractCoordsFromGoogleHtml(html: string): { lat: number; lng: number }
   }
 
   return null;
+}
+
+function extractPhoneFromGoogleHtml(html: string): string {
+  if (!html) return '';
+  const telMatch = html.match(/href=["']tel:([+\d\s().-]{7,28})["']/i);
+  if (telMatch?.[1]) {
+    const clean = normalizePhone(decodeHtmlEntities(telMatch[1]));
+    if (clean) return clean;
+  }
+  const intlMatch = html.match(/"(\+90[\s()-]*\d{3}[\s()-]*\d{3}[\s()-]*\d{2}[\s()-]*\d{2})"/);
+  if (intlMatch?.[1]) {
+    const clean = normalizePhone(intlMatch[1]);
+    if (clean) return clean;
+  }
+  const trLocalMatch = html.match(/"(\(?0[2-5]\d{2}\)?[\s.-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2})"/);
+  if (trLocalMatch?.[1]) {
+    const clean = normalizePhone(trLocalMatch[1]);
+    if (clean) return clean;
+  }
+  return '';
 }
 
 function decodeHtmlEntities(str: string): string {
@@ -740,11 +761,13 @@ export async function handleResolveMapsLink(
     }
 
     let photoDataUrl = '';
+    let phone = '';
     if (finalHtml) {
       const ogImage = extractMetaTag(finalHtml, 'og:image');
       if (ogImage) {
         photoDataUrl = await fetchAndEncodeGooglePhotoUrl(ogImage);
       }
+      phone = extractPhoneFromGoogleHtml(finalHtml);
     }
 
     const effectiveName = name || hintName;
@@ -753,7 +776,7 @@ export async function handleResolveMapsLink(
       typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number';
 
     if (
-      (missingCoords || !photoDataUrl) &&
+      (missingCoords || !photoDataUrl || !phone) &&
       (effectiveName || (typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number'))
     ) {
       const googleMapsApiKey =
@@ -786,6 +809,9 @@ export async function handleResolveMapsLink(
             if (matchedCandidate) {
               if (!photoDataUrl && matchedCandidate.photoDataUrl) {
                 photoDataUrl = matchedCandidate.photoDataUrl;
+              }
+              if (!phone && matchedCandidate.phone) {
+                phone = matchedCandidate.phone;
               }
               if (
                 missingCoords &&
@@ -860,6 +886,7 @@ export async function handleResolveMapsLink(
       resolvedUrl: currentUrl,
       name,
       address,
+      ...(phone ? { phone } : {}),
       ...(photoDataUrl ? { photoDataUrl } : {}),
       lat: urlInfo.lat,
       lng: urlInfo.lng,
@@ -998,6 +1025,7 @@ export interface AutoFillPlaceCandidate {
   cuisineTypes: string[];
   mapsUrl: string;
   promoUrl: string;
+  phone?: string;
   noteSnippet: string;
   photoDataUrl?: string;
   lat?: number;
@@ -1031,6 +1059,8 @@ interface GooglePlacesTextSearchPlace {
   primaryTypeDisplayName?: { text?: string; languageCode?: string };
   types?: string[];
   websiteUri?: string;
+  nationalPhoneNumber?: string;
+  internationalPhoneNumber?: string;
   photos?: GooglePlacesPhoto[];
   rating?: number;
   userRatingCount?: number;
@@ -1334,6 +1364,8 @@ async function searchPlacesWithGooglePlacesApi(params: {
     'places.primaryTypeDisplayName',
     'places.types',
     'places.websiteUri',
+    'places.nationalPhoneNumber',
+    'places.internationalPhoneNumber',
   ];
   if (!params.skipPhotos) {
     fieldMaskParts.push('places.photos');
@@ -1419,6 +1451,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
         : '';
 
     const promoUrl = place.websiteUri ? sanitizePublicHttpUrl(place.websiteUri) : '';
+    const phone = normalizePhone(place.nationalPhoneNumber || place.internationalPhoneNumber);
 
     const lat =
       typeof place.location?.latitude === 'number' && Number.isFinite(place.location.latitude)
@@ -1452,6 +1485,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
       cuisineTypes,
       mapsUrl: mapsUri,
       promoUrl,
+      ...(phone ? { phone } : {}),
       noteSnippet: '',
       ...(photoDataUrl ? { photoDataUrl } : {}),
       lat,
@@ -1648,6 +1682,9 @@ async function searchPlacesWithNominatim(textQuery: string): Promise<{
           : '';
 
       const address = formatAddressFromNominatim(row.address, row.display_name || '');
+      const phone = normalizePhone(
+        row.extratags?.['contact:phone'] || row.extratags?.phone || row.extratags?.['contact:mobile'] || ''
+      );
 
       candidates.push({
         placeId:
@@ -1662,6 +1699,7 @@ async function searchPlacesWithNominatim(textQuery: string): Promise<{
         cuisineTypes,
         mapsUrl,
         promoUrl,
+        ...(phone ? { phone } : {}),
         noteSnippet: '',
         lat: validLat,
         lng: validLng,
@@ -1983,6 +2021,7 @@ export async function handleAutofillPlace(
         '      "cuisineTypes": ["Etiket1", "Etiket2"],',
         '      "mapsUrl": "Bulunan gerçek Google Haritalar linki veya boş string",',
         '      "promoUrl": "Bulunan resmi Instagram veya web sitesi linki veya boş string",',
+        '      "phone": "Bulunan doğrulanmış telefon numarası veya boş string",',
         '      "noteSnippet": "Mekânın öne çıkan yemeği/özelliği hakkında tek kısa Türkçe cümle veya boş string"',
         '    }',
         '  ]',
@@ -2013,6 +2052,7 @@ export async function handleAutofillPlace(
             cuisineTypes?: unknown;
             mapsUrl?: string;
             promoUrl?: string;
+            phone?: string;
             noteSnippet?: string;
           }>;
           name?: string;
@@ -2022,6 +2062,7 @@ export async function handleAutofillPlace(
           cuisineTypes?: unknown;
           mapsUrl?: string;
           promoUrl?: string;
+          phone?: string;
           noteSnippet?: string;
         };
 
@@ -2101,6 +2142,7 @@ export async function handleAutofillPlace(
               }
             }
 
+            const validPhone = normalizePhone(item.phone);
             candidates.push({
               name: cleanName,
               category: cleanCategory,
@@ -2109,6 +2151,7 @@ export async function handleAutofillPlace(
               cuisineTypes: cleanCuisines,
               mapsUrl: validMapsUrl,
               promoUrl: validPromoUrl,
+              ...(validPhone ? { phone: validPhone } : {}),
               noteSnippet,
               lat,
               lng,
@@ -2326,6 +2369,8 @@ async function searchNearbyWithGooglePlacesApi(params: {
     'places.primaryTypeDisplayName',
     'places.types',
     'places.websiteUri',
+    'places.nationalPhoneNumber',
+    'places.internationalPhoneNumber',
     'places.rating',
     'places.userRatingCount',
   ].join(',');
@@ -2405,6 +2450,7 @@ async function searchNearbyWithGooglePlacesApi(params: {
           ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
           : '';
     const promoUrl = place.websiteUri ? sanitizePublicHttpUrl(place.websiteUri) : '';
+    const phone = normalizePhone(place.nationalPhoneNumber || place.internationalPhoneNumber);
 
     candidates.push({
       placeId: place.id,
@@ -2416,6 +2462,7 @@ async function searchNearbyWithGooglePlacesApi(params: {
       cuisineTypes,
       mapsUrl: mapsUri,
       promoUrl,
+      ...(phone ? { phone } : {}),
       noteSnippet: '',
       lat,
       lng,
@@ -2540,6 +2587,8 @@ out center 40;
         promoUrl = sanitizePublicHttpUrl(tags['contact:website'] || tags.website || '');
       }
 
+      const phone = normalizePhone(tags['contact:phone'] || tags.phone || tags['contact:mobile'] || '');
+
       candidates.push({
         placeId: el.type && el.id !== undefined ? `osm:${el.type}:${el.id}` : undefined,
         name: rawName,
@@ -2550,6 +2599,7 @@ out center 40;
         cuisineTypes,
         mapsUrl: `https://www.google.com/maps/search/?api=1&query=${cLat},${cLng}`,
         promoUrl,
+        ...(phone ? { phone } : {}),
         noteSnippet: '',
         lat: cLat,
         lng: cLng,

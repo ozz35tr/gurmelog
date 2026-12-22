@@ -1,9 +1,12 @@
+import { normalizePhoneDisplay } from '../types/place';
+
 export interface ResolvedMapsLink {
   cleanUrl: string;
   resolvedUrl: string;
   name: string;
   address: string;
   locationArea: string;
+  phone?: string;
   photoDataUrl?: string;
   lat?: number;
   lng?: number;
@@ -407,12 +410,14 @@ export async function resolveGoogleMapsLink(
           : typeof resolvedUrlParsed.lng === 'number'
             ? resolvedUrlParsed.lng
             : localParsed.lng;
+      const normalizedPhone = normalizePhoneDisplay(data.phone);
       return {
         cleanUrl: url,
         resolvedUrl,
         name: data.name || resolvedUrlParsed.name || localParsed.name || sharedLabel || '',
         address,
         locationArea: extractLocationAreaFromAddress(address),
+        ...(normalizedPhone ? { phone: normalizedPhone } : {}),
         photoDataUrl:
           typeof data.photoDataUrl === 'string' && data.photoDataUrl.startsWith('data:image/')
             ? data.photoDataUrl

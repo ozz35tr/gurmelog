@@ -61,6 +61,7 @@ export interface CreatePlaceInput {
   lng?: number | null;
   mapsUrl: string;
   promoUrl?: string;
+  phone?: string;
   extraInfo?: string;
   initialRating?: 1 | 2 | 3 | 4 | 5;
   initialPriceRating?: 1 | 2 | 3 | 4 | 5;
@@ -100,6 +101,7 @@ export interface AdminUpdatePlaceInput {
   lng?: number | null;
   mapsUrl?: string;
   promoUrl?: string;
+  phone?: string;
   extraInfo?: string;
 }
 
@@ -1172,6 +1174,37 @@ export async function updatePlaceMapsUrl(
     mapsUrl: cleanUrl,
     mapsUrlOwnerId: cleanUrl ? userId || bootstrapState.uid || '' : '',
   });
+}
+
+export async function updatePlacePhone(
+  placeId: string,
+  phone: string,
+  userId?: string,
+  isWishlist?: boolean
+): Promise<{ phone: string; phoneOwnerId: string }> {
+  const cleanPhone = phone.trim();
+  const res = await apiRequest<{
+    ok?: boolean;
+    phone?: string;
+    phoneOwnerId?: string;
+  }>('/api/places', {
+    method: 'PATCH',
+    body: { mode: 'phone', placeId, phone: cleanPhone, isWishlist: Boolean(isWishlist) },
+    requireAuth: true,
+  });
+  markRecentServerMutation();
+  const finalPhone = typeof res.phone === 'string' ? res.phone : cleanPhone;
+  const finalOwner =
+    typeof res.phoneOwnerId === 'string'
+      ? res.phoneOwnerId
+      : finalPhone
+        ? userId || bootstrapState.uid || ''
+        : '';
+  await patchPlaceLocally(placeId, {
+    phone: finalPhone,
+    phoneOwnerId: finalOwner,
+  });
+  return { phone: finalPhone, phoneOwnerId: finalOwner };
 }
 
 export async function updatePlacePromoUrl(

@@ -28,6 +28,7 @@ import {
   normalizeLinkDedupeKey,
   normalizeName,
   normalizeOptionalRating,
+  normalizePhone,
   normalizePersistedImageUrl,
   normalizePersistedPhotoList,
   normalizePhotoList,
@@ -309,6 +310,8 @@ export interface PlaceDto {
   promoUrl?: string;
   promoUrlOwnerId?: string;
   promoLinks?: PromoLinkDto[];
+  phone?: string;
+  phoneOwnerId?: string;
   extraInfo?: string;
   coverImage: string;
   coverImageOwnerId?: string;
@@ -610,6 +613,10 @@ function rowToPlace(
     promoUrl,
     promoUrlOwnerId,
     promoLinks,
+    phone: normalizePhone(row.phone),
+    phoneOwnerId: normalizePhone(row.phone)
+      ? String(row.phone_owner_id || ownerId || '')
+      : '',
     extraInfo: String(row.extra_info || ''),
     coverImage,
     coverImageOwnerId: rawCoverImage
@@ -693,6 +700,10 @@ function rowToWishlistPlace(row: Row, options?: RowMapOptions): PlaceDto {
     promoUrl,
     promoUrlOwnerId,
     promoLinks,
+    phone: normalizePhone(row.phone),
+    phoneOwnerId: normalizePhone(row.phone)
+      ? String(row.phone_owner_id || ownerId || '')
+      : '',
     extraInfo: String(row.extra_info || ''),
     coverImage,
     coverImageOwnerId: rawCoverImage
@@ -1004,6 +1015,10 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
             {
+              sql: `UPDATE places SET phone_owner_id = ? WHERE phone_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
               sql: `UPDATE reviews SET owner_id = ? WHERE owner_id IN (${placeholders})`,
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
@@ -1036,6 +1051,7 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
                       user_id, place_id, owner_id, author_name, name, category,
                       cuisine_type, cuisine_types_json, location_area, lat, lng,
                       maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                      phone, phone_owner_id,
                       extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                       has_instagram, created_at, updated_at
                     )
@@ -1043,6 +1059,7 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
                       ?, place_id, ?, author_name, name, category,
                       cuisine_type, cuisine_types_json, location_area, lat, lng,
                       maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                      phone, phone_owner_id,
                       extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                       has_instagram, created_at, updated_at
                     FROM user_wishlist
@@ -1079,6 +1096,10 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
             },
             {
               sql: `UPDATE user_wishlist SET location_area_owner_id = ? WHERE location_area_owner_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `UPDATE user_wishlist SET phone_owner_id = ? WHERE phone_owner_id IN (${placeholders})`,
               args: [OZAN_PRIMARY_UID, ...legacyArgs],
             },
             {
@@ -1163,7 +1184,7 @@ const PUBLIC_PLACE_LIGHT_COLUMNS = `
   p.cuisine_type, p.cuisine_types_json, p.cuisine_owner_id,
   p.location_area, p.location_area_owner_id, p.lat, p.lng,
   p.maps_url, p.maps_url_owner_id, p.promo_url, p.promo_url_owner_id,
-  p.promo_links_json, p.extra_info, p.cover_image_owner_id,
+  p.promo_links_json, p.phone, p.phone_owner_id, p.extra_info, p.cover_image_owner_id,
   p.latest_comment, p.avg_rating, p.review_count, p.rating_sum,
   p.avg_price_rating, p.price_rating_count, p.price_rating_sum,
   p.visitor_count, p.has_receipt, p.has_instagram, p.like_count, p.favorite_count,
@@ -1203,7 +1224,7 @@ export async function getUserBootstrapState(
                      w.cuisine_type, w.cuisine_types_json, w.cuisine_owner_id,
                      w.location_area, w.location_area_owner_id, w.lat, w.lng,
                      w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
-                     w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                     w.promo_links_json, w.phone, w.phone_owner_id, w.extra_info, w.cover_image_owner_id,
                      w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
                      CASE
                        WHEN w.cover_image = '' THEN ''
@@ -1288,7 +1309,7 @@ export async function getBootstrapData(
                      w.cuisine_type, w.cuisine_types_json, w.cuisine_owner_id,
                      w.location_area, w.location_area_owner_id, w.lat, w.lng,
                      w.maps_url, w.maps_url_owner_id, w.promo_url, w.promo_url_owner_id,
-                     w.promo_links_json, w.extra_info, w.cover_image_owner_id,
+                     w.promo_links_json, w.phone, w.phone_owner_id, w.extra_info, w.cover_image_owner_id,
                      w.latest_comment, w.has_instagram, w.created_at, w.updated_at,
                      CASE
                        WHEN w.cover_image = '' THEN ''
@@ -1370,6 +1391,7 @@ export interface CreatePlacePayload {
   lng?: unknown;
   mapsUrl?: unknown;
   promoUrl?: unknown;
+  phone?: unknown;
   extraInfo?: unknown;
   initialRating?: unknown;
   initialPriceRating?: unknown;
@@ -1422,6 +1444,8 @@ export async function createPlace(
       ]
     : [];
   const promoLinksJson = JSON.stringify(promoLinks);
+  const cleanPhone = normalizePhone(input.phone);
+  const phoneOwnerId = cleanPhone ? userId : '';
   const cleanExtraInfo =
     typeof input.extraInfo === 'string'
       ? input.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
@@ -1446,11 +1470,12 @@ export async function createPlace(
                 id, owner_id, author_name, name, category, category_owner_id, visit_status,
                 cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                phone, phone_owner_id,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 avg_rating, review_count, rating_sum, avg_price_rating,
                 price_rating_count, price_rating_sum, visitor_count,
                 has_receipt, has_instagram, like_count, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
         args: [
           placeId,
           userId,
@@ -1471,6 +1496,8 @@ export async function createPlace(
           cleanPromoUrl,
           promoUrlOwnerId,
           promoLinksJson,
+          cleanPhone,
+          phoneOwnerId,
           cleanExtraInfo,
           coverImage,
           coverImageHash,
@@ -1489,9 +1516,10 @@ export async function createPlace(
                 user_id, place_id, owner_id, author_name, name, category, category_owner_id,
                 cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                phone, phone_owner_id,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 has_instagram, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           userId,
           placeId,
@@ -1512,6 +1540,8 @@ export async function createPlace(
           cleanPromoUrl,
           promoUrlOwnerId,
           promoLinksJson,
+          cleanPhone,
+          phoneOwnerId,
           cleanExtraInfo,
           coverImage,
           coverImageHash,
@@ -1546,6 +1576,8 @@ export async function createPlace(
       promoUrl: cleanPromoUrl,
       promoUrlOwnerId,
       promoLinks,
+      phone: cleanPhone,
+      phoneOwnerId,
       extraInfo: cleanExtraInfo,
       coverImage,
       coverImageOwnerId,
@@ -1609,11 +1641,12 @@ export async function createPlace(
               id, owner_id, author_name, name, category, category_owner_id, visit_status,
               cuisine_type, cuisine_types_json, cuisine_owner_id, location_area, location_area_owner_id, lat, lng,
               maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+              phone, phone_owner_id,
               extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
               avg_rating, review_count, rating_sum, avg_price_rating,
               price_rating_count, price_rating_sum, visitor_count,
               has_receipt, has_instagram, like_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, 'visited', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)`,
       args: [
         placeId,
         userId,
@@ -1633,6 +1666,8 @@ export async function createPlace(
         cleanPromoUrl,
         promoUrlOwnerId,
         promoLinksJson,
+        cleanPhone,
+        phoneOwnerId,
         cleanExtraInfo,
         coverImage,
         coverImageHash,
@@ -1705,6 +1740,8 @@ export async function createPlace(
     promoUrl: cleanPromoUrl,
     promoUrlOwnerId,
     promoLinks,
+    phone: cleanPhone,
+    phoneOwnerId,
     extraInfo: cleanExtraInfo,
     coverImage,
     coverImageOwnerId,
@@ -2256,6 +2293,80 @@ export async function updatePlace(
     return;
   }
 
+  if (mode === 'phone') {
+    const rawPhoneInput = typeof payload.phone === 'string' ? payload.phone.trim() : '';
+    const cleanPhone = normalizePhone(rawPhoneInput);
+    if (rawPhoneInput && !cleanPhone) {
+      throw new HttpError(400, 'Geçerli bir telefon numarası girin.');
+    }
+
+    const existingPhone = normalizePhone(placeRow?.phone ?? wishRow?.phone ?? '');
+    const existingPhoneOwnerId = existingPhone
+      ? String(
+          placeRow?.phone_owner_id ||
+            wishRow?.phone_owner_id ||
+            placeRow?.owner_id ||
+            wishRow?.owner_id ||
+            ''
+        )
+      : '';
+
+    if (!existingPhone) {
+      if (!cleanPhone) {
+        throw new HttpError(400, 'Lütfen eklemek için geçerli bir telefon numarası girin.');
+      }
+    } else if (!isAdmin && existingPhoneOwnerId !== userId) {
+      throw new HttpError(
+        403,
+        'Başkası tarafından eklenmiş telefon numarasını güncelleyemez veya silemezsiniz.'
+      );
+    }
+
+    const isAdminOverride = isAdmin && Boolean(existingPhone) && existingPhoneOwnerId !== userId;
+    const nextPhoneOwnerId = cleanPhone
+      ? isAdminOverride
+        ? existingPhoneOwnerId || placeOwnerId || userId
+        : userId
+      : '';
+
+    const statements = [];
+    if (canWriteShared) {
+      statements.push({
+        sql: `UPDATE places SET phone = ?, phone_owner_id = ?, updated_at = ? WHERE id = ?`,
+        args: [cleanPhone, nextPhoneOwnerId, now, placeId],
+      });
+    }
+    if (!existingPhone) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET phone = ?, phone_owner_id = ?, updated_at = ? WHERE place_id = ? AND phone = ''`,
+        args: [cleanPhone, nextPhoneOwnerId, now, placeId],
+      });
+    } else if (isAdmin && canWriteShared) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET phone = ?, phone_owner_id = ?, updated_at = ? WHERE place_id = ?`,
+        args: [cleanPhone, nextPhoneOwnerId, now, placeId],
+      });
+    } else if (wishRow || isWishlist) {
+      statements.push({
+        sql: `UPDATE user_wishlist SET phone = ?, phone_owner_id = ?, updated_at = ? WHERE user_id = ? AND place_id = ?`,
+        args: [cleanPhone, nextPhoneOwnerId, now, userId, placeId],
+      });
+    }
+    if (statements.length > 0) await client.batch(statements, 'write');
+    if (isAdminOverride) {
+      await recordAdminAuditLog(client, {
+        adminUid: userId,
+        adminName: authorName,
+        action: cleanPhone ? 'admin_update_phone' : 'admin_delete_phone',
+        targetType: 'place',
+        targetId: placeId,
+        details: { originalOwnerId: existingPhoneOwnerId },
+        createdAt: now,
+      });
+    }
+    return { phone: cleanPhone, phoneOwnerId: nextPhoneOwnerId };
+  }
+
   if (mode === 'promoUrl') {
     const rawPromoInput = typeof payload.promoUrl === 'string' ? payload.promoUrl.trim() : '';
     const cleanPromoUrl = normalizeSafeUrl(rawPromoInput, SERVER_LIMITS.PROMO_URL_MAX);
@@ -2762,6 +2873,17 @@ export async function updatePlace(
     const nextLinksJson = JSON.stringify(nextLinks);
     const nextHasInstagram = computePlaceHasInstagram(nextLinks, reviewList) ? 1 : 0;
 
+    const hasPhone = 'phone' in payload;
+    const rawPhoneInput = typeof payload.phone === 'string' ? payload.phone.trim() : '';
+    const cleanPhone = hasPhone
+      ? normalizePhone(rawPhoneInput)
+      : normalizePhone(sourceRow?.phone);
+    if (hasPhone && rawPhoneInput && !cleanPhone) {
+      throw new HttpError(400, 'Geçerli bir telefon numarası girin.');
+    }
+    const existingPhoneOwner = String(sourceRow?.phone_owner_id || placeOwnerId || '');
+    const nextPhoneOwnerId = cleanPhone ? existingPhoneOwner || userId : '';
+
     const cleanExtraInfo =
       'extraInfo' in payload && typeof payload.extraInfo === 'string'
         ? payload.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
@@ -2784,6 +2906,8 @@ export async function updatePlace(
                   promo_url_owner_id = ?,
                   promo_links_json = ?,
                   has_instagram = ?,
+                  phone = ?,
+                  phone_owner_id = ?,
                   extra_info = ?,
                   updated_at = ?
               WHERE id = ?`,
@@ -2801,6 +2925,8 @@ export async function updatePlace(
           nextPrimaryPromoOwnerId,
           nextLinksJson,
           nextHasInstagram,
+          cleanPhone,
+          nextPhoneOwnerId,
           cleanExtraInfo,
           now,
           placeId,
@@ -2821,6 +2947,8 @@ export async function updatePlace(
                   promo_url_owner_id = ?,
                   promo_links_json = ?,
                   has_instagram = ?,
+                  phone = ?,
+                  phone_owner_id = ?,
                   extra_info = ?,
                   updated_at = ?
               WHERE place_id = ?`,
@@ -2838,6 +2966,8 @@ export async function updatePlace(
           nextPrimaryPromoOwnerId,
           nextLinksJson,
           nextHasInstagram,
+          cleanPhone,
+          nextPhoneOwnerId,
           cleanExtraInfo,
           now,
           placeId,
@@ -2859,6 +2989,8 @@ export async function updatePlace(
                   promo_url_owner_id = ?,
                   promo_links_json = ?,
                   has_instagram = ?,
+                  phone = ?,
+                  phone_owner_id = ?,
                   extra_info = ?,
                   updated_at = ?
               WHERE user_id = ? AND place_id = ?`,
@@ -2876,6 +3008,8 @@ export async function updatePlace(
           nextPrimaryPromoOwnerId,
           nextLinksJson,
           nextHasInstagram,
+          cleanPhone,
+          nextPhoneOwnerId,
           cleanExtraInfo,
           now,
           userId,
@@ -3942,6 +4076,7 @@ export async function addOrMarkWishlist(
   const cleanLng = normalizeCoord(source.lng, -180, 180);
   const cleanMapsUrl = normalizeSafeUrl(source.mapsUrl, SERVER_LIMITS.MAPS_URL_MAX);
   const cleanPromoUrl = normalizeSafeUrl(source.promoUrl, SERVER_LIMITS.PROMO_URL_MAX);
+  const cleanPhone = normalizePhone(source.phone);
   const cleanExtraInfo =
     typeof source.extraInfo === 'string'
       ? source.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
@@ -3993,7 +4128,7 @@ export async function addOrMarkWishlist(
   }
 
   const placeMetaRes = await client.execute({
-    sql: `SELECT cover_image, cover_image_owner_id, maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json, owner_id, author_name, created_at FROM places WHERE id = ?`,
+    sql: `SELECT cover_image, cover_image_owner_id, maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json, phone, phone_owner_id, owner_id, author_name, created_at FROM places WHERE id = ?`,
     args: [placeId],
   });
   const placeMetaRow = placeMetaRes.rows[0];
@@ -4033,6 +4168,16 @@ export async function addOrMarkWishlist(
   const effectivePromoOwner = effectivePromoLinks[0]?.ownerId || '';
   const effectivePromoLinksJson = JSON.stringify(effectivePromoLinks);
 
+  const effectivePhone = normalizePhone(placeMetaRow?.phone || cleanPhone || '');
+  const effectivePhoneOwner = effectivePhone
+    ? String(
+        placeMetaRow?.phone_owner_id ||
+          (typeof source.phoneOwnerId === 'string' ? source.phoneOwnerId : '') ||
+          placeMetaRow?.owner_id ||
+          (typeof source.ownerId === 'string' ? source.ownerId : '') ||
+          userId
+      )
+    : '';
   const effectiveCoverHash = computeStoredImageMeta(effectiveCover);
 
   await client.execute({
@@ -4040,9 +4185,10 @@ export async function addOrMarkWishlist(
             user_id, place_id, owner_id, author_name, name, category,
             cuisine_type, cuisine_types_json, location_area, lat, lng,
             maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+            phone, phone_owner_id,
             extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
           ON CONFLICT(user_id, place_id) DO UPDATE SET
             name = excluded.name,
             category = excluded.category,
@@ -4056,6 +4202,8 @@ export async function addOrMarkWishlist(
             promo_url = excluded.promo_url,
             promo_url_owner_id = excluded.promo_url_owner_id,
             promo_links_json = excluded.promo_links_json,
+            phone = excluded.phone,
+            phone_owner_id = excluded.phone_owner_id,
             extra_info = excluded.extra_info,
             cover_image = excluded.cover_image,
             cover_image_hash = excluded.cover_image_hash,
@@ -4078,6 +4226,8 @@ export async function addOrMarkWishlist(
       effectivePromoUrl,
       effectivePromoOwner,
       effectivePromoLinksJson,
+      effectivePhone,
+      effectivePhoneOwner,
       cleanExtraInfo,
       effectiveCover,
       effectiveCoverHash,
@@ -4199,6 +4349,12 @@ export async function migrateChunkToTurso(
       const cleanPromoUrl = promoLinks[0]?.url || '';
       const cleanPromoUrlOwnerId = promoLinks[0]?.ownerId || '';
       const promoLinksJson = JSON.stringify(promoLinks);
+      const cleanPhone = normalizePhone(raw.phone);
+      const cleanPhoneOwnerId = cleanPhone
+        ? typeof raw.phoneOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.phoneOwnerId)
+          ? raw.phoneOwnerId
+          : ownerId
+        : '';
       const cleanExtraInfo =
         typeof raw.extraInfo === 'string'
           ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
@@ -4237,11 +4393,12 @@ export async function migrateChunkToTurso(
                 id, owner_id, author_name, name, category, visit_status,
                 cuisine_type, cuisine_types_json, location_area, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                phone, phone_owner_id,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 avg_rating, review_count, rating_sum, avg_price_rating,
                 price_rating_count, price_rating_sum, visitor_count,
                 has_receipt, like_count, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 category = excluded.category,
@@ -4255,6 +4412,8 @@ export async function migrateChunkToTurso(
                 promo_url = excluded.promo_url,
                 promo_url_owner_id = CASE WHEN excluded.promo_url != '' THEN excluded.promo_url_owner_id ELSE '' END,
                 promo_links_json = excluded.promo_links_json,
+                phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE places.phone END,
+                phone_owner_id = CASE WHEN excluded.phone != '' THEN excluded.phone_owner_id ELSE places.phone_owner_id END,
                 extra_info = excluded.extra_info,
                 cover_image = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image ELSE places.cover_image END,
                 cover_image_hash = CASE WHEN excluded.cover_image != '' THEN excluded.cover_image_hash ELSE places.cover_image_hash END,
@@ -4277,6 +4436,8 @@ export async function migrateChunkToTurso(
           cleanPromoUrl,
           cleanPromoUrlOwnerId,
           promoLinksJson,
+          cleanPhone,
+          cleanPhoneOwnerId,
           cleanExtraInfo,
           cleanCover,
           cleanCoverHash,
@@ -4429,6 +4590,12 @@ export async function migrateChunkToTurso(
       const cleanPromoUrl = promoLinks[0]?.url || '';
       const cleanPromoUrlOwnerId = promoLinks[0]?.ownerId || '';
       const promoLinksJson = JSON.stringify(promoLinks);
+      const cleanPhone = normalizePhone(raw.phone);
+      const cleanPhoneOwnerId = cleanPhone
+        ? typeof raw.phoneOwnerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw.phoneOwnerId)
+          ? raw.phoneOwnerId
+          : userId
+        : '';
       const cleanExtraInfo =
         typeof raw.extraInfo === 'string'
           ? raw.extraInfo.trim().slice(0, SERVER_LIMITS.EXTRA_INFO_MAX)
@@ -4453,9 +4620,10 @@ export async function migrateChunkToTurso(
                 user_id, place_id, owner_id, author_name, name, category,
                 cuisine_type, cuisine_types_json, location_area, lat, lng,
                 maps_url, maps_url_owner_id, promo_url, promo_url_owner_id, promo_links_json,
+                phone, phone_owner_id,
                 extra_info, cover_image, cover_image_hash, cover_image_owner_id, latest_comment,
                 created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(user_id, place_id) DO NOTHING`,
         args: [
           userId,
@@ -4474,6 +4642,8 @@ export async function migrateChunkToTurso(
           cleanPromoUrl,
           cleanPromoUrlOwnerId,
           promoLinksJson,
+          cleanPhone,
+          cleanPhoneOwnerId,
           cleanExtraInfo,
           cleanCover,
           cleanCoverHash,
@@ -4677,6 +4847,7 @@ export async function importBackupData(
       lng: p.lng,
       mapsUrl: p.mapsUrl,
       promoUrl: p.promoUrl,
+      phone: p.phone,
       extraInfo: p.extraInfo,
       initialRating: derivedRating,
       initialPriceRating: isUnreviewed ? undefined : derivedPrice,

@@ -1,5 +1,6 @@
 import {
   STORAGE_LIMITS,
+  normalizePhoneDisplay,
   type PlaceCategory,
   type PlaceItem,
   type PromoLinkItem,
@@ -391,6 +392,13 @@ function normalizePlace(raw: Partial<PlaceItem> & { id: string }): PlaceItem {
     promoUrl: normalizedPromoLinks[0]?.url || '',
     promoUrlOwnerId: normalizedPromoLinks[0]?.ownerId || '',
     promoLinks: normalizedPromoLinks,
+    phone: normalizePhoneDisplay(raw.phone),
+    phoneOwnerId:
+      typeof raw.phoneOwnerId === 'string'
+        ? raw.phoneOwnerId
+        : normalizePhoneDisplay(raw.phone)
+          ? rawOwnerId
+          : '',
     extraInfo:
       typeof raw.extraInfo === 'string'
         ? raw.extraInfo.trim().slice(0, STORAGE_LIMITS.EXTRA_INFO_MAX)
@@ -606,6 +614,7 @@ export async function createLocalPlaceWithInitialReview(input: {
   lng?: number | null;
   mapsUrl?: string;
   promoUrl?: string;
+  phone?: string;
   extraInfo?: string;
   initialRating?: 1 | 2 | 3 | 4 | 5;
   initialPriceRating?: 1 | 2 | 3 | 4 | 5;
@@ -632,6 +641,7 @@ export async function createLocalPlaceWithInitialReview(input: {
   const cleanLng = typeof input.lng === 'number' && Number.isFinite(input.lng) ? input.lng : null;
   const cleanMapsUrl = (input.mapsUrl || '').trim().slice(0, STORAGE_LIMITS.MAPS_URL_MAX);
   const cleanPromoUrl = (input.promoUrl || '').trim().slice(0, STORAGE_LIMITS.PROMO_URL_MAX);
+  const cleanPhone = normalizePhoneDisplay(input.phone);
   const cleanExtraInfo = (input.extraInfo || '').trim().slice(0, STORAGE_LIMITS.EXTRA_INFO_MAX);
   const cleanComment = (input.initialComment || '').trim().slice(0, STORAGE_LIMITS.COMMENT_MAX);
   const cleanPhotos = input.photos
@@ -673,6 +683,8 @@ export async function createLocalPlaceWithInitialReview(input: {
             },
           ]
         : [],
+      phone: cleanPhone,
+      phoneOwnerId: cleanPhone ? LOCAL_OWNER_ID : '',
       extraInfo: cleanExtraInfo,
       coverImage: cleanPhotos[0] || '',
       coverImageOwnerId: cleanPhotos[0] ? LOCAL_OWNER_ID : '',
@@ -767,6 +779,8 @@ export async function createLocalPlaceWithInitialReview(input: {
           },
         ]
       : [],
+    phone: cleanPhone,
+    phoneOwnerId: cleanPhone ? LOCAL_OWNER_ID : '',
     extraInfo: cleanExtraInfo,
     coverImage: aggs.coverImage,
     coverImageOwnerId: aggs.coverImage ? LOCAL_OWNER_ID : '',
@@ -842,6 +856,53 @@ export async function updateLocalPlaceMapsUrl(placeId: string, mapsUrl: string):
       ...normalizePlace(data.places[idx]),
       mapsUrl: cleanMapsUrl,
       mapsUrlOwnerId: cleanMapsUrl ? LOCAL_OWNER_ID : '',
+      updatedAt: now,
+    };
+    writeFallbackStore(data);
+  }
+
+  notifyLocalChange();
+}
+
+export async function updateLocalPlacePhone(placeId: string, phone: string): Promise<void> {
+  const cleanPhone = normalizePhoneDisplay(phone);
+  if (phone.trim() && !cleanPhone) {
+    throw new Error('Geçerli bir telefon numarası girin (en az 7 rakam).');
+  }
+  const now = Date.now();
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PLACES, 'readwrite');
+      const store = tx.objectStore(STORE_PLACES);
+      const getReq = store.get(placeId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as (Partial<PlaceItem> & { id: string }) | undefined;
+        if (!existing) {
+          reject(new Error('Mekan bulunamadı.'));
+          return;
+        }
+        const updated = normalizePlace(existing);
+        updated.phone = cleanPhone;
+        updated.phoneOwnerId = cleanPhone ? LOCAL_OWNER_ID : '';
+        updated.updatedAt = now;
+        store.put(updated);
+      };
+      getReq.onerror = () => reject(getReq.error || new Error('Mekan güncellenemedi.'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Yerel kayıt tamamlanamadı.'));
+      tx.onabort = () => reject(tx.error || new Error('Yerel işlem iptal edildi.'));
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Mekan bulunamadı.') throw err;
+    const data = readFallbackStore();
+    const idx = data.places.findIndex((p) => p.id === placeId);
+    if (idx === -1) throw new Error('Mekan bulunamadı.');
+    data.places[idx] = {
+      ...normalizePlace(data.places[idx]),
+      phone: cleanPhone,
+      phoneOwnerId: cleanPhone ? LOCAL_OWNER_ID : '',
       updatedAt: now,
     };
     writeFallbackStore(data);
