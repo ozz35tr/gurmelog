@@ -1,5 +1,12 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { getQueryParam, readJsonBody, sendJson, type UnifiedRequest, type UnifiedResponse } from './httpUtils.js';
+import {
+  getQueryParam,
+  readJsonBody,
+  sendCacheableJson,
+  sendJson,
+  type UnifiedRequest,
+  type UnifiedResponse,
+} from './httpUtils.js';
 import { normalizePhone } from './validators.js';
 
 const ALLOWED_MAPS_HOSTS = [
@@ -882,15 +889,21 @@ export async function handleResolveMapsLink(
       }
     }
 
-    sendJson(res, 200, {
-      resolvedUrl: currentUrl,
-      name,
-      address,
-      ...(phone ? { phone } : {}),
-      ...(photoDataUrl ? { photoDataUrl } : {}),
-      lat: urlInfo.lat,
-      lng: urlInfo.lng,
-    });
+    sendCacheableJson(
+      req,
+      res,
+      200,
+      {
+        resolvedUrl: currentUrl,
+        name,
+        address,
+        ...(phone ? { phone } : {}),
+        ...(photoDataUrl ? { photoDataUrl } : {}),
+        lat: urlInfo.lat,
+        lng: urlInfo.lng,
+      },
+      { cacheControl: 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400' }
+    );
   } catch {
     const urlInfo = parseDetailsFromUrl(currentUrl);
     sendJson(res, 200, {
@@ -973,14 +986,20 @@ export async function handleResolveSocialLink(
       }
     }
 
-    sendJson(res, 200, {
-      resolvedUrl: currentUrl,
-      username: meta.username,
-      displayName: meta.displayName,
-      description: meta.description,
-      locationText: meta.locationText,
-      mapsUrl: meta.mapsUrl,
-    });
+    sendCacheableJson(
+      req,
+      res,
+      200,
+      {
+        resolvedUrl: currentUrl,
+        username: meta.username,
+        displayName: meta.displayName,
+        description: meta.description,
+        locationText: meta.locationText,
+        mapsUrl: meta.mapsUrl,
+      },
+      { cacheControl: 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400' }
+    );
   } catch {
     sendJson(res, 200, {
       resolvedUrl: currentUrl,
@@ -1012,7 +1031,9 @@ export async function handleReverseGeocode(
   }
 
   const geo = await reverseGeocodeAreaFromCoords(lat, lng);
-  sendJson(res, 200, geo);
+  sendCacheableJson(req, res, 200, geo, {
+    cacheControl: 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800',
+  });
 }
 
 export interface AutoFillPlaceCandidate {
@@ -2642,7 +2663,9 @@ export async function handleNearbyPlaces(
   const cacheKey = `${lat.toFixed(4)}:${lng.toFixed(4)}:${radiusMeters}:${foldTurkishText(query)}`;
   const cached = nearbyServerCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    sendJson(res, 200, cached.payload);
+    sendCacheableJson(req, res, 200, cached.payload, {
+      cacheControl: 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600',
+    });
     return;
   }
 
@@ -2687,7 +2710,9 @@ export async function handleNearbyPlaces(
           expiresAt: Date.now() + NEARBY_CACHE_TTL_MS,
           payload,
         });
-        sendJson(res, 200, payload);
+        sendCacheableJson(req, res, 200, payload, {
+          cacheControl: 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600',
+        });
         return;
       }
 
@@ -2720,7 +2745,9 @@ export async function handleNearbyPlaces(
       expiresAt: Date.now() + NEARBY_CACHE_TTL_MS,
       payload,
     });
-    sendJson(res, 200, payload);
+    sendCacheableJson(req, res, 200, payload, {
+      cacheControl: 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600',
+    });
     return;
   }
 

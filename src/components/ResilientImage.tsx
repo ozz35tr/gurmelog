@@ -24,13 +24,8 @@ function sanitizeImageSrc(raw: string): string {
   return '';
 }
 
-function appendRetryParam(src: string, attempt: number): string {
-  const safeSrc = sanitizeImageSrc(src);
-  if (!safeSrc) return '';
-  if (attempt <= 0) return safeSrc;
-  if (!safeSrc.startsWith('/api/image?')) return safeSrc;
-  const sep = safeSrc.includes('?') ? '&' : '?';
-  return `${safeSrc}${sep}retry=${attempt}`;
+function appendRetryParam(src: string, _attempt: number): string {
+  return sanitizeImageSrc(src);
 }
 
 export const ResilientImage: React.FC<ResilientImageProps> = ({

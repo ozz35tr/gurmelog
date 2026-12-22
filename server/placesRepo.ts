@@ -1196,15 +1196,35 @@ const PUBLIC_PLACE_LIGHT_COLUMNS = `
   END AS cover_image_meta
 `;
 
-export async function getPublicPlacesData(): Promise<PlaceDto[]> {
+export async function getPublicPlacesData(options?: {
+  limit?: number;
+  offset?: number;
+}): Promise<PlaceDto[]> {
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
 
+  const hasLimit =
+    typeof options?.limit === 'number' &&
+    Number.isFinite(options.limit) &&
+    options.limit > 0;
+  const safeLimit = hasLimit ? Math.min(Math.max(Math.floor(options!.limit!), 1), 500) : 0;
+  const safeOffset =
+    typeof options?.offset === 'number' &&
+    Number.isFinite(options.offset) &&
+    options.offset >= 0
+      ? Math.floor(options.offset)
+      : 0;
+
   const res = await client.execute({
-    sql: `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}
-          FROM places p
-          ORDER BY p.created_at DESC, p.updated_at DESC`,
-    args: [],
+    sql: hasLimit
+      ? `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}
+         FROM places p
+         ORDER BY p.created_at DESC, p.updated_at DESC
+         LIMIT ? OFFSET ?`
+      : `SELECT ${PUBLIC_PLACE_LIGHT_COLUMNS}
+         FROM places p
+         ORDER BY p.created_at DESC, p.updated_at DESC`,
+    args: hasLimit ? [safeLimit, safeOffset] : [],
   });
 
   return res.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true }));

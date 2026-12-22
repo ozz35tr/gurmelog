@@ -53,6 +53,8 @@ function acceptsGzip(req: UnifiedRequest): boolean {
 
 export function sendJson(res: UnifiedResponse, statusCode: number, payload: unknown): void {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('CDN-Cache-Control', 'no-store');
+  res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
   const rawJson = JSON.stringify(payload);
   const reqRef = (res as UnifiedResponse & { req?: UnifiedRequest }).req;
 
@@ -100,6 +102,7 @@ export function sendCacheableJson(
   res.setHeader('Cache-Control', options.cacheControl);
   if (options.cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', options.cacheControl);
+    res.setHeader('Vercel-CDN-Cache-Control', options.cacheControl);
   } else {
     res.setHeader('CDN-Cache-Control', 'no-store');
     res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
@@ -140,6 +143,7 @@ export function sendCacheableBinary(
   res.setHeader('Cache-Control', cacheControl);
   if (cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', cacheControl);
+    res.setHeader('Vercel-CDN-Cache-Control', cacheControl);
   } else {
     res.setHeader('CDN-Cache-Control', 'no-store');
     res.setHeader('Vercel-CDN-Cache-Control', 'no-store');

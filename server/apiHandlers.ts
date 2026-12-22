@@ -44,6 +44,7 @@ import {
 import { isTursoConfigured } from './turso.js';
 
 const LARGE_BODY_LIMIT = 4 * 1024 * 1024; // 4 MB safe under Vercel 4.5 MB limit
+const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
 
 function methodNotAllowed(res: UnifiedResponse): void {
   sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
@@ -92,7 +93,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
     sendCacheableJson(req, res, 200, data, {
       cacheControl: isPrivate
         ? 'private, no-cache, must-revalidate'
-        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+        : PUBLIC_LIST_CACHE_CONTROL,
       vary: 'Authorization',
     });
   } catch (err) {
@@ -158,7 +159,21 @@ export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): P
       const hasAuthHeader = Boolean(getBearerToken(req));
 
       if (publicOnly || !hasAuthHeader) {
-        const places = await getPublicPlacesData();
+        const limitRaw = getQueryParam(req, 'limit');
+        const offsetRaw = getQueryParam(req, 'offset');
+        const parsedLimit = limitRaw ? Number(limitRaw) : undefined;
+        const parsedOffset = offsetRaw ? Number(offsetRaw) : undefined;
+        const pagination =
+          parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? {
+                limit: Math.min(Math.max(Math.floor(parsedLimit), 1), 500),
+                offset:
+                  parsedOffset !== undefined && Number.isFinite(parsedOffset) && parsedOffset >= 0
+                    ? Math.floor(parsedOffset)
+                    : 0,
+              }
+            : undefined;
+        const places = await getPublicPlacesData(pagination);
         sendCacheableJson(
           req,
           res,
@@ -167,7 +182,7 @@ export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): P
           {
             cacheControl: bypassCdn
               ? 'private, no-cache, must-revalidate'
-              : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+              : PUBLIC_LIST_CACHE_CONTROL,
           }
         );
         return;
@@ -235,7 +250,7 @@ export async function handleReviews(req: UnifiedRequest, res: UnifiedResponse): 
         {
           cacheControl: bypassCdn
             ? 'private, no-cache, must-revalidate'
-            : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+            : PUBLIC_LIST_CACHE_CONTROL,
         }
       );
       return;

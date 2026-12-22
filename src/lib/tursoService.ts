@@ -19,7 +19,10 @@ import {
 } from './firestoreCacheDb';
 
 const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
+const BOOTSTRAP_RELOAD_CACHE_TTL_MS = 2 * 60 * 1000;
 const REVIEWS_TTL_MS = 15 * 60 * 1000;
+const REVIEWS_RELOAD_CACHE_TTL_MS = 5 * 60 * 1000;
+const EDIT_SUGGESTIONS_TTL_MS = 30 * 1000;
 const RECENT_MUTATION_BYPASS_MS = 15 * 1000;
 
 const CACHE_KEY_BOOTSTRAP = 'gourmand_turso_bootstrap_v1';
@@ -446,7 +449,12 @@ type ConditionalGetResult<T> =
 
 async function apiConditionalGet<T>(
   url: string,
-  options: { etag?: string; requireAuth?: boolean; skipAuth?: boolean } = {}
+  options: {
+    etag?: string;
+    requireAuth?: boolean;
+    skipAuth?: boolean;
+    cacheMode?: RequestCache;
+  } = {}
 ): Promise<ConditionalGetResult<T>> {
   const headers = options.skipAuth ? {} : await getAuthHeaders(false);
   if (options.requireAuth && !headers.Authorization) {
@@ -461,7 +469,7 @@ async function apiConditionalGet<T>(
     {
       method: 'GET',
       headers,
-      cache: 'no-cache',
+      cache: options.cacheMode ?? (options.skipAuth ? 'default' : 'no-cache'),
     },
     true
   );
@@ -700,6 +708,13 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
           bootstrapState.publicPlacesEtag = unpacked.publicEtag;
           bootstrapState.userStateEtag = unpacked.userEtag;
           notifyAllBootstrapSubscribers();
+          if (
+            !bypassCache &&
+            Date.now() - cached.fetchedAt < BOOTSTRAP_RELOAD_CACHE_TTL_MS
+          ) {
+            validatedBootstrapScopesInLoad.add(scopeKey);
+            return normalizedCached;
+          }
         }
       }
 
@@ -719,10 +734,12 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
         apiConditionalGet<{ places: PlaceItem[] }>(publicUrl, {
           etag: publicEtagToSend,
           skipAuth: true,
+          cacheMode: bypassCache ? 'no-store' : 'default',
         }),
         userUrl
           ? apiConditionalGet<UserBootstrapResponse>(userUrl, {
               etag: userEtagToSend,
+              cacheMode: bypassCache ? 'no-store' : 'no-cache',
             })
           : Promise.resolve(null),
       ]);
@@ -973,7 +990,7 @@ export async function findUserReviewedPlaceIds(
 
 async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewItem[]> {
   const now = Date.now();
-  const bypassCache = force || hasRecentServerMutation(now);
+  const bypassCache = force;
   const mem = reviewsState.get(placeId);
   if (
     !bypassCache &&
@@ -1002,6 +1019,10 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
             etag: cached.etag,
           });
           notifyPlaceReviews(placeId);
+          if (!bypassCache && Date.now() - cached.fetchedAt < REVIEWS_RELOAD_CACHE_TTL_MS) {
+            validatedReviewsInLoad.add(placeId);
+            return cached.data;
+          }
         }
       }
 
@@ -1013,6 +1034,7 @@ async function fetchReviewsOnce(placeId: string, force = false): Promise<ReviewI
       const res = await apiConditionalGet<{ reviews: ReviewItem[] }>(reviewsUrl, {
         etag: bypassCache ? undefined : cachedEtag,
         skipAuth: true,
+        cacheMode: bypassCache ? 'no-store' : 'default',
       });
       const currentMem = reviewsState.get(placeId);
       if (res.notModified && currentMem) {
@@ -1870,23 +1892,61 @@ export async function importBackupToTurso(jsonText: string): Promise<number> {
   return res.imported;
 }
 
+const editSuggestionsCache = new Map<
+  string,
+  { expiresAt: number; value: { suggestions: PlaceEditSuggestion[]; pendingCount: number } }
+>();
+const editSuggestionsInFlight = new Map<
+  string,
+  Promise<{ suggestions: PlaceEditSuggestion[]; pendingCount: number }>
+>();
+
+function clearEditSuggestionsCache(): void {
+  editSuggestionsCache.clear();
+}
+
 export async function fetchEditSuggestions(
-  placeId?: string
+  placeId?: string,
+  options?: { force?: boolean }
 ): Promise<{ suggestions: PlaceEditSuggestion[]; pendingCount: number }> {
+  const uid = auth.currentUser?.uid || 'anon';
+  const cacheKey = `${uid}:${placeId || '*'}`;
+  if (!options?.force) {
+    const cached = editSuggestionsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    const pending = editSuggestionsInFlight.get(cacheKey);
+    if (pending) return pending;
+  }
+
   const qs = placeId
     ? `?suggestions=1&placeId=${encodeURIComponent(placeId)}`
     : '?suggestions=1';
-  const res = await apiRequest<{
+  const req = apiRequest<{
     suggestions?: PlaceEditSuggestion[];
     pendingCount?: number;
   }>(`/api/places${qs}`, {
     method: 'GET',
     requireAuth: true,
-  });
-  return {
-    suggestions: Array.isArray(res.suggestions) ? res.suggestions : [],
-    pendingCount: Math.max(0, Number(res.pendingCount || 0)),
-  };
+  })
+    .then((res) => {
+      const value = {
+        suggestions: Array.isArray(res.suggestions) ? res.suggestions : [],
+        pendingCount: Math.max(0, Number(res.pendingCount || 0)),
+      };
+      editSuggestionsCache.set(cacheKey, {
+        expiresAt: Date.now() + EDIT_SUGGESTIONS_TTL_MS,
+        value,
+      });
+      return value;
+    })
+    .finally(() => {
+      editSuggestionsInFlight.delete(cacheKey);
+    });
+
+  editSuggestionsInFlight.set(cacheKey, req);
+  return req;
 }
 
 export async function submitPlaceEditSuggestion(
@@ -1908,6 +1968,7 @@ export async function submitPlaceEditSuggestion(
     },
     requireAuth: true,
   });
+  clearEditSuggestionsCache();
   return res.suggestion;
 }
 
@@ -1932,6 +1993,7 @@ export async function reviewPlaceEditSuggestion(
     },
     requireAuth: true,
   });
+  clearEditSuggestionsCache();
   if (res.status === 'approved' && res.place?.id) {
     markRecentServerMutation();
     const { id, ...patch } = res.place;

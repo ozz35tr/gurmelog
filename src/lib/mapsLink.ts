@@ -371,6 +371,11 @@ export function parseCoordinatePairInput(rawInput: string): { lat: number; lng: 
   return { lat, lng };
 }
 
+const MAPS_RESOLVE_CACHE_TTL_MS = 30 * 60 * 1000;
+const MAPS_RESOLVE_CACHE_MAX = 80;
+const mapsResolveCache = new Map<string, { expiresAt: number; value: ResolvedMapsLink }>();
+const mapsResolveInFlight = new Map<string, Promise<ResolvedMapsLink | null>>();
+
 export async function resolveGoogleMapsLink(
   rawInput: string,
   signal?: AbortSignal,
@@ -379,66 +384,97 @@ export async function resolveGoogleMapsLink(
   const { url, sharedLabel } = extractSharedMapsInput(rawInput);
   if (!url) return null;
 
-  const localParsed = parseGoogleMapsUrlLocally(url);
-
-  try {
-    const params = new URLSearchParams({
-      fn: 'maps',
-      url,
-    });
-    if (hints?.name?.trim()) params.set('hintName', hints.name.trim().slice(0, 120));
-    if (hints?.locationArea?.trim()) {
-      params.set('hintArea', hints.locationArea.trim().slice(0, 80));
-    }
-    const res = await fetch(`/api/resolve?${params.toString()}`, {
-      signal,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as Partial<ResolvedMapsLink>;
-      const resolvedUrl = data.resolvedUrl || url;
-      const resolvedUrlParsed = parseGoogleMapsUrlLocally(resolvedUrl);
-      const address = data.address || '';
-      const lat =
-        typeof data.lat === 'number'
-          ? data.lat
-          : typeof resolvedUrlParsed.lat === 'number'
-            ? resolvedUrlParsed.lat
-            : localParsed.lat;
-      const lng =
-        typeof data.lng === 'number'
-          ? data.lng
-          : typeof resolvedUrlParsed.lng === 'number'
-            ? resolvedUrlParsed.lng
-            : localParsed.lng;
-      const normalizedPhone = normalizePhoneDisplay(data.phone);
-      return {
-        cleanUrl: url,
-        resolvedUrl,
-        name: data.name || resolvedUrlParsed.name || localParsed.name || sharedLabel || '',
-        address,
-        locationArea: extractLocationAreaFromAddress(address),
-        ...(normalizedPhone ? { phone: normalizedPhone } : {}),
-        photoDataUrl:
-          typeof data.photoDataUrl === 'string' && data.photoDataUrl.startsWith('data:image/')
-            ? data.photoDataUrl
-            : undefined,
-        lat,
-        lng,
-      };
-    }
-  } catch {
-    // Offline or timeout fallback uses locally extracted metadata
+  const hintName = hints?.name?.trim().slice(0, 120) || '';
+  const hintArea = hints?.locationArea?.trim().slice(0, 80) || '';
+  const cacheKey = `${url}|${hintName.toLocaleLowerCase('tr')}|${hintArea.toLocaleLowerCase('tr')}`;
+  const cached = mapsResolveCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  if (!signal) {
+    const pending = mapsResolveInFlight.get(cacheKey);
+    if (pending) return pending;
   }
 
-  return {
-    cleanUrl: url,
-    resolvedUrl: url,
-    name: localParsed.name || sharedLabel || '',
-    address: '',
-    locationArea: '',
-    lat: localParsed.lat,
-    lng: localParsed.lng,
+  const localParsed = parseGoogleMapsUrlLocally(url);
+
+  const runFetch = async (): Promise<ResolvedMapsLink | null> => {
+    try {
+      const params = new URLSearchParams({
+        fn: 'maps',
+        url,
+      });
+      if (hintName) params.set('hintName', hintName);
+      if (hintArea) params.set('hintArea', hintArea);
+      const res = await fetch(`/api/resolve?${params.toString()}`, {
+        signal,
+        cache: 'default',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Partial<ResolvedMapsLink>;
+        const resolvedUrl = data.resolvedUrl || url;
+        const resolvedUrlParsed = parseGoogleMapsUrlLocally(resolvedUrl);
+        const address = data.address || '';
+        const lat =
+          typeof data.lat === 'number'
+            ? data.lat
+            : typeof resolvedUrlParsed.lat === 'number'
+              ? resolvedUrlParsed.lat
+              : localParsed.lat;
+        const lng =
+          typeof data.lng === 'number'
+            ? data.lng
+            : typeof resolvedUrlParsed.lng === 'number'
+              ? resolvedUrlParsed.lng
+              : localParsed.lng;
+        const normalizedPhone = normalizePhoneDisplay(data.phone);
+        const result: ResolvedMapsLink = {
+          cleanUrl: url,
+          resolvedUrl,
+          name: data.name || resolvedUrlParsed.name || localParsed.name || sharedLabel || '',
+          address,
+          locationArea: extractLocationAreaFromAddress(address),
+          ...(normalizedPhone ? { phone: normalizedPhone } : {}),
+          photoDataUrl:
+            typeof data.photoDataUrl === 'string' && data.photoDataUrl.startsWith('data:image/')
+              ? data.photoDataUrl
+              : undefined,
+          lat,
+          lng,
+        };
+        if (mapsResolveCache.size >= MAPS_RESOLVE_CACHE_MAX) {
+          const oldest = mapsResolveCache.keys().next().value;
+          if (oldest !== undefined) mapsResolveCache.delete(oldest);
+        }
+        mapsResolveCache.set(cacheKey, {
+          expiresAt: Date.now() + MAPS_RESOLVE_CACHE_TTL_MS,
+          value: result,
+        });
+        return result;
+      }
+    } catch {
+      // Offline or timeout fallback uses locally extracted metadata
+    }
+
+    return {
+      cleanUrl: url,
+      resolvedUrl: url,
+      name: localParsed.name || sharedLabel || '',
+      address: '',
+      locationArea: '',
+      lat: localParsed.lat,
+      lng: localParsed.lng,
+    };
   };
+
+  if (signal) {
+    return runFetch();
+  }
+  const req = runFetch().finally(() => {
+    mapsResolveInFlight.delete(cacheKey);
+  });
+  mapsResolveInFlight.set(cacheKey, req);
+  return req;
 }
 
 export function getPlaceExternalMapsUrl(place: {

@@ -191,6 +191,8 @@ const clientNearbyCache = new Map<
   string,
   { expiresAt: number; result: NearbyPlacesResult }
 >();
+const clientAutoFillInFlight = new Map<string, Promise<AutoFillPlaceResult>>();
+const clientNearbyInFlight = new Map<string, Promise<NearbyPlacesResult>>();
 
 function buildClientCacheKey(input: AutoFillPlaceInput): string {
   return JSON.stringify([
@@ -227,7 +229,12 @@ export async function fetchPlaceAutoFill(
     }
     clientAutoFillCache.delete(cacheKey);
   }
+  if (!signal) {
+    const pending = clientAutoFillInFlight.get(cacheKey);
+    if (pending) return pending;
+  }
 
+  const runRequest = async (): Promise<AutoFillPlaceResult> => {
   try {
     const response = await fetch('/api/resolve?fn=autofill', {
       method: 'POST',
@@ -308,6 +315,14 @@ export async function fetchPlaceAutoFill(
       error: err instanceof Error ? err.message : 'Mekân araması sırasında bağlantı hatası oluştu.',
     };
   }
+  };
+
+  if (signal) return runRequest();
+  const req = runRequest().finally(() => {
+    clientAutoFillInFlight.delete(cacheKey);
+  });
+  clientAutoFillInFlight.set(cacheKey, req);
+  return req;
 }
 
 export async function fetchNearbyPlaces(
@@ -330,7 +345,12 @@ export async function fetchNearbyPlaces(
     }
     clientNearbyCache.delete(cacheKey);
   }
+  if (!signal) {
+    const pending = clientNearbyInFlight.get(cacheKey);
+    if (pending) return pending;
+  }
 
+  const runNearbyRequest = async (): Promise<NearbyPlacesResult> => {
   try {
     const params = new URLSearchParams({
       fn: 'nearby',
@@ -342,7 +362,10 @@ export async function fetchNearbyPlaces(
       params.set('q', query);
     }
 
-    const response = await fetch(`/api/resolve?${params.toString()}`, { signal });
+    const response = await fetch(`/api/resolve?${params.toString()}`, {
+      signal,
+      cache: 'default',
+    });
     if (signal?.aborted) return empty;
 
     const payload = (await response.json().catch(() => ({}))) as {
@@ -393,4 +416,12 @@ export async function fetchNearbyPlaces(
       error: err instanceof Error ? err.message : 'Yakındaki mekânlar aranırken bağlantı hatası oluştu.',
     };
   }
+  };
+
+  if (signal) return runNearbyRequest();
+  const req = runNearbyRequest().finally(() => {
+    clientNearbyInFlight.delete(cacheKey);
+  });
+  clientNearbyInFlight.set(cacheKey, req);
+  return req;
 }
