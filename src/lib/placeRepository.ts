@@ -1,11 +1,9 @@
 import type { PlaceItem, ReviewItem } from '../types/place';
 import {
   addLocalReviewToPlace,
-  createLocalPlaceWithInitialReview,
   deleteLocalPlace,
   deleteLocalReviewFromPlace,
   exportDatabaseBackup,
-  importBackupToLocal,
   markLocalVisitedAsWishlist,
   subscribeLocalPlaceReviews,
   subscribeLocalPlaces,
@@ -292,13 +290,10 @@ export async function createPlace(
   actor: CloudActor | null | undefined,
   input: CreatePlaceInput
 ): Promise<string> {
-  if (actor) {
-    return createPlaceWithInitialReview(actor.uid, actor.authorName, input);
+  if (!actor) {
+    throw new Error('Mekân eklemek için giriş yapmanız veya kayıt olmanız gerekiyor.');
   }
-  return createLocalPlaceWithInitialReview({
-    ...input,
-    visitStatus: input.visitStatus === 'catalog' ? 'catalog' : 'visited',
-  });
+  return createPlaceWithInitialReview(actor.uid, actor.authorName, input);
 }
 
 export async function updateMapsUrl(
@@ -506,8 +501,8 @@ export async function importBackup(
   actor: CloudActor | null | undefined,
   jsonText: string
 ): Promise<number> {
-  if (actor) {
-    return importBackupToTurso(jsonText);
+  if (!actor) {
+    throw new Error('Yedek yüklemek için giriş yapmanız veya kayıt olmanız gerekiyor.');
   }
-  return importBackupToLocal(jsonText);
+  return importBackupToTurso(jsonText);
 }

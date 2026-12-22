@@ -98,6 +98,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<VerifiedActo
       issuer: `https://securetoken.google.com/${projectId}`,
       audience: projectId,
       algorithms: ['RS256'],
+      clockTolerance: 30,
     });
 
     const uid = typeof payload.sub === 'string' ? payload.sub.trim() : '';

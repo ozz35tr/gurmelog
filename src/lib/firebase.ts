@@ -23,7 +23,9 @@ export const OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';
 
 function isSameOriginAuthProxyHost(host: string): boolean {
   if (!host) return false;
-  if (import.meta.env.VITE_SAME_ORIGIN_AUTH !== 'true') return false;
+  if (String(import.meta.env.VITE_SAME_ORIGIN_AUTH || '').trim().toLowerCase() !== 'true') {
+    return false;
+  }
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||

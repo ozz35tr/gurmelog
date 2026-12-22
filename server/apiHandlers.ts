@@ -51,17 +51,16 @@ function methodNotAllowed(res: UnifiedResponse): void {
 }
 
 export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
     methodNotAllowed(res);
     return;
   }
   try {
     const scope = getQueryParam(req, 'scope').trim().toLowerCase();
     const hasAuthHeader = Boolean(getBearerToken(req));
-    const actor = await optionalVerifiedActor(req);
 
     if (scope === 'user') {
-      if (!actor) {
+      if (!hasAuthHeader) {
         sendCacheableJson(
           req,
           res,
@@ -80,6 +79,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
         );
         return;
       }
+      const actor = await requireVerifiedActor(req);
       const userState = await getUserBootstrapState(actor.uid, actor.isAdmin);
       sendCacheableJson(req, res, 200, userState, {
         cacheControl: 'private, no-cache, must-revalidate',
@@ -88,6 +88,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
       return;
     }
 
+    const actor = await optionalVerifiedActor(req);
     const data = await getBootstrapData(actor?.uid ?? null, actor?.isAdmin ?? false);
     const isPrivate = Boolean(actor || hasAuthHeader);
     sendCacheableJson(req, res, 200, data, {
@@ -143,7 +144,7 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
 
 export async function handlePlaces(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   try {
-    if (req.method === 'GET') {
+    if (req.method === 'GET' || req.method === 'HEAD') {
       if (getQueryParam(req, 'suggestions') === '1') {
         const actor = await requireVerifiedActor(req);
         const placeId = getQueryParam(req, 'placeId').trim() || undefined;

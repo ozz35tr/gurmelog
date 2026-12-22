@@ -598,7 +598,17 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   ) => {
     setError(null);
 
-    if (options?.quickAddToWishlist && actor) {
+    if (!actor) {
+      setError(
+        unverifiedEmail
+          ? 'Mekân eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Mekân eklemek için giriş yapmanız veya kayıt olmanız gerekiyor.'
+      );
+      onRequestSignIn?.();
+      return;
+    }
+
+    if (options?.quickAddToWishlist) {
       const dupes = findPotentialDuplicatePlaces(existingPlaces, {
         name: candidate.name,
         locationArea: candidate.locationArea,
@@ -1374,6 +1384,16 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!actor) {
+      setError(
+        unverifiedEmail
+          ? 'Mekân eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Mekân eklemek için giriş yapmanız veya kayıt olmanız gerekiyor.'
+      );
+      onRequestSignIn?.();
+      return;
+    }
+
     const fallbackPlainName =
       !name.trim() && smartClassification.kind === 'name'
         ? smartClassification.nameHint || ''
@@ -1624,8 +1644,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
               <span>
                 {unverifiedEmail
-                  ? `Hesabınızın (${unverifiedEmail}) e-posta doğrulaması henüz tamamlanmadı; doğrulayana kadar kayıtlar yalnızca bu cihazda tutulur.`
-                  : 'Giriş yapmadığınız için bu kayıt yalnızca bu cihazda tutulur. Kişisel Gidilecek listeniz ve ortak keşfet listesi için giriş yapabilirsiniz.'}
+                  ? `Hesabınızın (${unverifiedEmail}) e-posta doğrulaması henüz tamamlanmadı. Mekân ekleyebilmek için e-postanızı doğrulayın.`
+                  : 'Mekân ekleyebilmek için giriş yapmanız veya kayıt olmanız gerekiyor.'}
               </span>
               {onRequestSignIn && (
                 <button

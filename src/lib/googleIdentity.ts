@@ -54,7 +54,9 @@ export function isInAppBrowser(): boolean {
 
 export function isGisEnabledHost(): boolean {
   if (typeof window === 'undefined') return false;
-  if (import.meta.env.VITE_ENABLE_GIS !== 'true') return false;
+  if (String(import.meta.env.VITE_ENABLE_GIS || '').trim().toLowerCase() !== 'true') {
+    return false;
+  }
   const host = window.location.hostname.toLowerCase();
   if (
     !host ||

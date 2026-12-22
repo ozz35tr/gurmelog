@@ -311,7 +311,10 @@ export function computeReviewAggregates(
   };
 }
 
-async function getAuthHeaders(includeJson = false): Promise<Record<string, string>> {
+async function getAuthHeaders(
+  includeJson = false,
+  forceRefresh = false
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
@@ -319,7 +322,7 @@ async function getAuthHeaders(includeJson = false): Promise<Record<string, strin
   const currentUser = auth.currentUser;
   if (currentUser) {
     try {
-      const token = await currentUser.getIdToken();
+      const token = await currentUser.getIdToken(forceRefresh);
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
@@ -454,59 +457,74 @@ async function apiConditionalGet<T>(
     requireAuth?: boolean;
     skipAuth?: boolean;
     cacheMode?: RequestCache;
+    retryOn401?: boolean;
   } = {}
 ): Promise<ConditionalGetResult<T>> {
-  const headers = options.skipAuth ? {} : await getAuthHeaders(false);
-  if (options.requireAuth && !headers.Authorization) {
-    throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
-  }
-  if (options.etag) {
-    headers['If-None-Match'] = options.etag;
-  }
-
-  const response = await fetchWithSafeGetRetry(
-    url,
-    {
-      method: 'GET',
-      headers,
-      cache: options.cacheMode ?? (options.skipAuth ? 'default' : 'no-cache'),
-    },
-    true
-  );
-
-  const nextEtag = response.headers.get('etag') || options.etag || undefined;
-  if (response.status === 304) {
-    return { notModified: true, etag: nextEtag };
-  }
-
-  const text = await response.text();
-  let parsed: Record<string, unknown> = {};
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      if (response.ok) {
-        throw new Error('Sunucudan geçersiz yanıt alındı.');
-      }
-      parsed = {};
+  const execute = async (forceRefresh: boolean): Promise<ConditionalGetResult<T>> => {
+    const headers = options.skipAuth ? {} : await getAuthHeaders(false, forceRefresh);
+    if (options.requireAuth && !headers.Authorization) {
+      throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
     }
-  }
+    if (options.etag) {
+      headers['If-None-Match'] = options.etag;
+    }
 
-  if (!response.ok) {
-    const errMsg =
-      typeof parsed.error === 'string' && parsed.error.trim()
-        ? parsed.error
-        : RETRYABLE_HTTP_STATUSES.has(response.status)
-          ? 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.'
-          : `Sunucu hatası (${response.status}).`;
-    throw new Error(errMsg);
-  }
+    const response = await fetchWithSafeGetRetry(
+      url,
+      {
+        method: 'GET',
+        headers,
+        cache: options.cacheMode ?? (options.skipAuth ? 'default' : 'no-cache'),
+      },
+      true
+    );
 
-  return {
-    notModified: false,
-    data: parsed as T,
-    etag: response.headers.get('etag') || undefined,
+    if (
+      response.status === 401 &&
+      !options.skipAuth &&
+      options.retryOn401 &&
+      !forceRefresh &&
+      auth.currentUser
+    ) {
+      return execute(true);
+    }
+
+    const nextEtag = response.headers.get('etag') || options.etag || undefined;
+    if (response.status === 304) {
+      return { notModified: true, etag: nextEtag };
+    }
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        if (response.ok) {
+          throw new Error('Sunucudan geçersiz yanıt alındı.');
+        }
+        parsed = {};
+      }
+    }
+
+    if (!response.ok) {
+      const errMsg =
+        typeof parsed.error === 'string' && parsed.error.trim()
+          ? parsed.error
+          : RETRYABLE_HTTP_STATUSES.has(response.status)
+            ? 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.'
+            : `Sunucu hatası (${response.status}).`;
+      throw new Error(errMsg);
+    }
+
+    return {
+      notModified: false,
+      data: parsed as T,
+      etag: response.headers.get('etag') || undefined,
+    };
   };
+
+  return execute(false);
 }
 
 function normalizeBootstrapResponse(raw: unknown): BootstrapResponse | null {
@@ -549,6 +567,7 @@ const bootstrapState: BootstrapState = {
 
 let bootstrapInFlight: Promise<BootstrapResponse> | null = null;
 let bootstrapInFlightUid: string | null = null;
+let bootstrapSeq = 0;
 
 const placesListeners = new Set<(places: PlaceItem[]) => void>();
 const placesErrorListeners = new Set<(err: Error) => void>();
@@ -689,6 +708,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
 
   const cacheKey = `${CACHE_KEY_BOOTSTRAP}_${scopeKey}`;
 
+  const mySeq = ++bootstrapSeq;
   bootstrapInFlightUid = currentUid;
   let currentPromise: Promise<BootstrapResponse> | null = null;
   currentPromise = (async () => {
@@ -698,6 +718,16 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
         bootstrapState.publicPlacesEtag = undefined;
         bootstrapState.userStateEtag = undefined;
         const cached = await readCacheSnapshot<BootstrapResponse>(cacheKey);
+        if (mySeq !== bootstrapSeq || (auth.currentUser?.uid ?? null) !== currentUid) {
+          return bootstrapState.data ?? normalizeBootstrapResponse(cached?.data) ?? {
+            places: [],
+            myWishlistPlaces: [],
+            myFavoritePlaceIds: [],
+            myReviewedPlaceIds: [],
+            myLikedReviewKeys: [],
+            isAdmin: false,
+          };
+        }
         const normalizedCached = normalizeBootstrapResponse(cached?.data);
         if (cached && normalizedCached) {
           const unpacked = parsePackedEtags(cached.etag);
@@ -739,10 +769,23 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
         userUrl
           ? apiConditionalGet<UserBootstrapResponse>(userUrl, {
               etag: userEtagToSend,
+              requireAuth: true,
+              retryOn401: true,
               cacheMode: bypassCache ? 'no-store' : 'no-cache',
             })
           : Promise.resolve(null),
       ]);
+
+      if (mySeq !== bootstrapSeq || (auth.currentUser?.uid ?? null) !== currentUid) {
+        return bootstrapState.data ?? {
+          places: [],
+          myWishlistPlaces: [],
+          myFavoritePlaceIds: [],
+          myReviewedPlaceIds: [],
+          myLikedReviewKeys: [],
+          isAdmin: false,
+        };
+      }
 
       let nextPlaces: PlaceItem[] | undefined;
       let nextPublicEtag = publicRes.etag;
@@ -784,13 +827,27 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
             };
             nextUserEtag = userRes.etag || bootstrapState.userStateEtag;
           } else {
-            const rawUser = await apiRequest<UserBootstrapResponse>(userUrl, { method: 'GET' });
+            const rawUser = await apiRequest<UserBootstrapResponse>(userUrl, {
+              method: 'GET',
+              requireAuth: true,
+            });
             nextUserState = rawUser;
           }
         } else {
           nextUserState = userRes.data;
           nextUserEtag = userRes.etag;
         }
+      }
+
+      if (mySeq !== bootstrapSeq || (auth.currentUser?.uid ?? null) !== currentUid) {
+        return bootstrapState.data ?? {
+          places: nextPlaces ?? [],
+          myWishlistPlaces: [],
+          myFavoritePlaceIds: [],
+          myReviewedPlaceIds: [],
+          myLikedReviewKeys: [],
+          isAdmin: false,
+        };
       }
 
       const fresh = normalizeBootstrapResponse({
@@ -806,7 +863,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
       return fresh;
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
-      if (!bootstrapState.data) {
+      if (mySeq === bootstrapSeq && !bootstrapState.data) {
         for (const cb of placesErrorListeners) cb(error);
       }
       throw error;
@@ -838,6 +895,9 @@ if (typeof window !== 'undefined') {
 }
 
 export function clearFirestoreReadCaches(): void {
+  bootstrapSeq += 1;
+  bootstrapInFlight = null;
+  bootstrapInFlightUid = null;
   bootstrapState.data = null;
   bootstrapState.fetchedAt = 0;
   bootstrapState.uid = null;
@@ -847,6 +907,7 @@ export function clearFirestoreReadCaches(): void {
   validatedBootstrapScopesInLoad.clear();
   validatedReviewsInLoad.clear();
   reviewsState.clear();
+  clearEditSuggestionsCache();
   void clearCacheSnapshots();
 }
 

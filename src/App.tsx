@@ -65,7 +65,7 @@ import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { auth, formatFriendlyFirestoreError, googleProvider } from './lib/firebase';
 import { prewarmAuthPopupResolver, runWithThemedAuthPopup } from './lib/authPopupLoader';
 import { isInAppBrowser } from './lib/googleIdentity';
-import { fetchEditSuggestions } from './lib/tursoService';
+import { fetchEditSuggestions, refreshTursoBootstrap } from './lib/tursoService';
 import { applyTheme, getStoredTheme, type AppTheme } from './lib/theme';
 import {
   clearLegacyLocalDatabase,
@@ -269,6 +269,7 @@ export default function App() {
     return readSharedPayloadFromLocation(window.location.search);
   });
   const [activeSharePrefill, setActiveSharePrefill] = useState<SharedPlacePrefill | null>(null);
+  const [pendingAddAfterAuth, setPendingAddAfterAuth] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const inFlightWishlistIdsRef = useRef<Set<string>>(new Set());
   const inFlightFavoriteIdsRef = useRef<Set<string>>(new Set());
@@ -465,7 +466,13 @@ export default function App() {
     void getRedirectResult(auth, browserPopupRedirectResolver)
       .then((res) => {
         if (res?.user) {
+          setUser(res.user);
+          setAuthReady(true);
+          setAuthRevision((r) => r + 1);
           setAuthModalOpen(false);
+          if (res.user.emailVerified) {
+            void refreshTursoBootstrap(true).catch(() => {});
+          }
           setNotice('Google hesabınızla giriş yapıldı!');
           window.setTimeout(() => setNotice(null), 2600);
         }
@@ -704,8 +711,26 @@ export default function App() {
     setActiveSharePrefill(pendingSharePrefill);
     setPendingSharePrefill(null);
     setDetailPlace(null);
+    if (!actor) {
+      setPendingAddAfterAuth(true);
+      setNotice(
+        unverifiedUser
+          ? 'Paylaşılan bağlantıyı mekân olarak eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Paylaşılan bağlantıyı mekân olarak eklemek için giriş yapın veya kayıt olun.'
+      );
+      window.setTimeout(() => setNotice(null), 3500);
+      openAuthModal(unverifiedUser ? 'login' : 'register');
+      return;
+    }
+    setPendingAddAfterAuth(false);
     setShowAddModal(true);
-  }, [authReady, pendingSharePrefill]);
+  }, [authReady, pendingSharePrefill, actor, unverifiedUser]);
+
+  useEffect(() => {
+    if (!actor || !pendingAddAfterAuth) return;
+    setPendingAddAfterAuth(false);
+    setShowAddModal(true);
+  }, [actor, pendingAddAfterAuth]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -776,6 +801,21 @@ export default function App() {
     setAuthModalMode(mode);
     setAuthModalOpen(true);
     prewarmAuthPopupResolver(auth, browserPopupRedirectResolver);
+  };
+
+  const requestAddPlace = () => {
+    if (!actor) {
+      setPendingAddAfterAuth(true);
+      setNotice(
+        unverifiedUser
+          ? 'Mekân eklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Mekân eklemek için giriş yapın veya kayıt olun.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+      openAuthModal(unverifiedUser ? 'login' : 'register');
+      return;
+    }
+    setShowAddModal(true);
   };
 
   const handleTogglePlaceWishlist = async (sourcePlace: PlaceItem) => {
@@ -989,8 +1029,14 @@ export default function App() {
     setAuthError(null);
     try {
       const credential = GoogleAuthProvider.credential(idToken);
-      await signInWithCredential(auth, credential);
+      const cred = await signInWithCredential(auth, credential);
+      setUser(cred.user);
+      setAuthReady(true);
+      setAuthRevision((r) => r + 1);
       setAuthModalOpen(false);
+      if (cred.user.emailVerified) {
+        void refreshTursoBootstrap(true).catch(() => {});
+      }
       setNotice('Google hesabınızla giriş yapıldı!');
       window.setTimeout(() => setNotice(null), 2600);
     } catch (err) {
@@ -1016,10 +1062,16 @@ export default function App() {
     setAuthError(null);
     let transitioningToRedirect = false;
     try {
-      await runWithThemedAuthPopup(theme, () =>
+      const cred = await runWithThemedAuthPopup(theme, () =>
         signInWithPopup(auth, googleProvider, browserPopupRedirectResolver)
       );
+      setUser(cred.user);
+      setAuthReady(true);
+      setAuthRevision((r) => r + 1);
       setAuthModalOpen(false);
+      if (cred.user.emailVerified) {
+        void refreshTursoBootstrap(true).catch(() => {});
+      }
       return true;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || '';
@@ -1056,12 +1108,14 @@ export default function App() {
     setAuthError(null);
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
+      setUser(cred.user);
+      setAuthReady(true);
+      setAuthRevision((r) => r + 1);
       if (cred.user.emailVerified) {
         setAuthModalOpen(false);
+        void refreshTursoBootstrap(true).catch(() => {});
         setNotice('Giriş yapıldı! Hoş geldiniz.');
         window.setTimeout(() => setNotice(null), 2600);
-      } else {
-        setAuthRevision((r) => r + 1);
       }
     } catch (err) {
       throw new Error(formatAuthErrorMessage(err));
@@ -1629,6 +1683,17 @@ export default function App() {
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!actor) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setNotice(
+        unverifiedUser
+          ? 'Yedek yüklemek için önce e-posta doğrulamasını tamamlayın.'
+          : 'Yedek yüklemek için giriş yapın veya kayıt olun.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+      openAuthModal(unverifiedUser ? 'login' : 'register');
+      return;
+    }
     try {
       const text = await file.text();
       const count = await importBackup(actor, text);
@@ -1724,7 +1789,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setShowAddModal(true)}
+              onClick={requestAddPlace}
               className="hidden md:inline-flex min-h-[44px] items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-sm hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
@@ -3220,7 +3285,7 @@ export default function App() {
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setShowAddModal(true)}
+                    onClick={requestAddPlace}
                     className="filter-btn-motion min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-4 h-4 shrink-0" />
@@ -3277,7 +3342,7 @@ export default function App() {
                 }}
                 onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
                 onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
-                onAddPlace={() => setShowAddModal(true)}
+                onAddPlace={requestAddPlace}
               />
             ) : (
               <div
@@ -3333,7 +3398,7 @@ export default function App() {
         </div>
       </main>
 
-      {showAddModal && (
+      {showAddModal && actor && (
         <AddPlaceModal
           actor={actor}
           unverifiedEmail={unverifiedUser?.email ?? null}
@@ -3479,7 +3544,12 @@ export default function App() {
         onSignOut={handleSignOut}
         externalError={authError}
         onClearExternalError={() => setAuthError(null)}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          if (!actor) {
+            setPendingAddAfterAuth(false);
+          }
+        }}
       />
 
       {authLoadingStage !== 'idle' && (
@@ -3620,7 +3690,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setShowAddModal(true)}
+              onClick={requestAddPlace}
               aria-label="Yeni Mekân Ekle"
               className="min-h-[46px] -mt-1.5 px-2.5 inline-flex items-center justify-center gap-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
             >
@@ -3692,7 +3762,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setShowAddModal(true)}
+              onClick={requestAddPlace}
               className="min-h-[46px] -mt-1.5 flex-[1.55] inline-flex items-center justify-center gap-1.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow-lg shadow-emerald-600/30 ring-2 ring-[var(--app-surface)] hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0 stroke-[2.5]" />
