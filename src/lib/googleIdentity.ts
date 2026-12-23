@@ -130,6 +130,12 @@ export function loadGoogleIdentityApi(): Promise<GoogleAccountsIdApi> {
   return scriptPromise;
 }
 
+export function setGoogleIdentityCredentialHandler(
+  onCredential: (idToken: string) => void
+): void {
+  latestCredentialHandler = onCredential;
+}
+
 export function ensureGoogleIdentityInitialized(
   api: GoogleAccountsIdApi,
   clientId: string,

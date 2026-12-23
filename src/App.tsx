@@ -200,6 +200,15 @@ function formatAuthErrorMessage(err: unknown): string {
   ) {
     return 'Mobil tarayıcı çerez/depolama kısıtlaması nedeniyle yönlendirme tamamlanamadı. Sayfayı Safari veya Chrome üzerinden doğrudan açıp tekrar deneyin.';
   }
+  if (code === 'auth/popup-blocked') {
+    return 'Tarayıcı giriş penceresini engelledi. Açılır pencerelere izin verip tekrar deneyin.';
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return 'Bu ortamda Google açılır pencere girişi desteklenmiyor. Uygulamayı doğrudan tarayıcı sekmesinde açın veya E-posta & Şifre ile giriş yapın.';
+  }
+  if (code === 'auth/internal-error') {
+    return 'Google giriş servisi geçici bir hata döndürdü. Lütfen tekrar deneyin veya E-posta & Şifre ile giriş yapın.';
+  }
   if (isInAppBrowser()) {
     return 'Google, uygulama içi tarayıcılardan (WhatsApp/Instagram vb.) girişe izin vermiyor. Bağlantıyı Safari veya Chrome ile açın veya E-posta & Şifre ile giriş yapın.';
   }
@@ -475,6 +484,10 @@ export default function App() {
           }
           setNotice('Google hesabınızla giriş yapıldı!');
           window.setTimeout(() => setNotice(null), 2600);
+        } else if (hadRedirectPending && !auth.currentUser) {
+          setAuthError(
+            'Google yönlendirmesi tamamlanamadı (tarayıcı çerez/depolama kısıtlaması oturum bilgisini temizledi). Lütfen tekrar Google ile Giriş Yap seçeneğini deneyin veya E-posta & Şifre ile giriş yapın.'
+          );
         }
       })
       .catch((err) => {
@@ -1058,7 +1071,6 @@ export default function App() {
     }
 
     setSigningIn(true);
-    setAuthLoadingStage('google-redirecting');
     setAuthError(null);
     let transitioningToRedirect = false;
     try {
@@ -1072,12 +1084,22 @@ export default function App() {
       if (cred.user.emailVerified) {
         void refreshTursoBootstrap(true).catch(() => {});
       }
+      setNotice('Google hesabınızla giriş yapıldı!');
+      window.setTimeout(() => setNotice(null), 2600);
       return true;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || '';
+      const insideIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
       if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
+        !insideIframe &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment')
       ) {
         try {
           transitioningToRedirect = true;

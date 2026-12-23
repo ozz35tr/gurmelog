@@ -6,6 +6,7 @@ import {
   isGisEnabledHost,
   isInAppBrowser,
   loadGoogleIdentityApi,
+  setGoogleIdentityCredentialHandler,
 } from '../lib/googleIdentity';
 import type { AppTheme } from '../lib/theme';
 
@@ -75,7 +76,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
         if (!container) return;
 
         ensureGoogleIdentityInitialized(api, OAUTH_CLIENT_ID, (idToken) => {
-          void onCredentialRef.current(idToken);
+          void Promise.resolve(onCredentialRef.current(idToken)).catch(() => {});
         });
 
         container.innerHTML = '';
@@ -138,6 +139,11 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   return (
     <div
       style={{ colorScheme: 'light' }}
+      onPointerDownCapture={() => {
+        setGoogleIdentityCredentialHandler((idToken) => {
+          void Promise.resolve(onCredentialRef.current(idToken)).catch(() => {});
+        });
+      }}
       className={
         variant === 'full'
           ? 'relative w-full max-w-full min-h-[44px] flex items-center justify-center overflow-hidden'
