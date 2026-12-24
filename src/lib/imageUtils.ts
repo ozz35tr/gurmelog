@@ -296,3 +296,36 @@ export async function compressAndUploadImageDataUrl(dataUrl: string): Promise<st
   const { blob, ext } = await compressImageDataUrlToWebpBlob(dataUrl);
   return uploadImageBlobToServer(blob, ext);
 }
+
+const R2_PROXY_KEY_PATTERN =
+  /^places\/[a-zA-Z0-9_-]{1,64}\/[a-zA-Z0-9._-]{1,128}\.(webp|jpg|jpeg|png|gif)$/i;
+
+/**
+ * Rewrites shared *.r2.dev public URLs to same-origin /api/image?r2=<key>
+ * so Turkish mobile carriers that block/filter r2.dev still render photos.
+ * Custom domains and Vercel Blob URLs are returned unchanged.
+ */
+export function resolveDisplayImageUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname.toLowerCase().endsWith('.r2.dev')) {
+      return trimmed;
+    }
+    const rawKey = parsed.pathname.replace(/^\/+/, '');
+    if (!rawKey) return trimmed;
+    const decodedKey = rawKey
+      .split('/')
+      .map((seg) => decodeURIComponent(seg))
+      .join('/');
+    if (!R2_PROXY_KEY_PATTERN.test(decodedKey)) {
+      return trimmed;
+    }
+    return `/api/image?r2=${encodeURIComponent(decodedKey)}`;
+  } catch {
+    return trimmed;
+  }
+}

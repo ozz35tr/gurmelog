@@ -7,6 +7,8 @@ export const MAX_IMAGE_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB (under Vercel 4.5
 const EMPTY_BODY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const R2_ACCOUNT_ID_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
 const R2_BUCKET_NAME_REGEX = /^[a-z0-9][a-z0-9.-]{1,62}$/i;
+const R2_PROXY_KEY_REGEX =
+  /^places\/[a-zA-Z0-9_-]{1,64}\/[a-zA-Z0-9._-]{1,128}\.(webp|jpg|jpeg|png|gif)$/i;
 const R2_REGION = 'auto';
 const R2_SERVICE = 's3';
 
@@ -231,7 +233,7 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
 
 function buildR2SignedRequest(params: {
   cfg: R2Config;
-  method: 'PUT' | 'DELETE';
+  method: 'PUT' | 'GET' | 'DELETE';
   objectKey: string;
   body?: Buffer;
   contentType?: string;
@@ -347,6 +349,56 @@ async function putObjectToR2(params: {
   }
 
   return `${cfg.publicBaseUrl}/${objectKey}`;
+}
+
+export async function fetchR2ObjectBinary(
+  rawKey: string
+): Promise<{ buffer: Buffer; contentType: string }> {
+  const key = rawKey.trim();
+  if (
+    !key ||
+    key.includes('..') ||
+    key.includes('\\') ||
+    !R2_PROXY_KEY_REGEX.test(key)
+  ) {
+    throw new HttpError(400, 'Geçersiz görsel anahtarı.');
+  }
+
+  const cfg = getNormalizedR2Config();
+  if (!cfg) {
+    throw new HttpError(503, 'Cloudflare R2 depolama ayarları yapılandırılmamış.');
+  }
+
+  const signed = buildR2SignedRequest({
+    cfg,
+    method: 'GET',
+    objectKey: key,
+  });
+
+  const response = await fetch(signed.url, {
+    method: 'GET',
+    headers: signed.headers,
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (response.status === 404) {
+    throw new HttpError(404, 'Görsel bulunamadı.');
+  }
+  if (!response.ok) {
+    throw new HttpError(502, `Görsel Cloudflare R2 deposundan alınamadı (${response.status}).`);
+  }
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength === 0) {
+    throw new HttpError(404, 'Görsel bulunamadı.');
+  }
+  if (buffer.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
+    throw new HttpError(502, 'Görsel boyutu beklenen sınırı aşıyor.');
+  }
+
+  const detected = detectVerifiedImageMime(buffer);
+  const contentType = detected?.mime || 'image/webp';
+  return { buffer, contentType };
 }
 
 async function deleteObjectsFromR2(cfg: R2Config, keys: string[]): Promise<void> {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ImageOff, RefreshCw } from 'lucide-react';
+import { resolveDisplayImageUrl } from '../lib/imageUtils';
 
 interface ResilientImageProps
   extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src' | 'onError'> {
@@ -10,7 +11,7 @@ interface ResilientImageProps
 }
 
 function sanitizeImageSrc(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = resolveDisplayImageUrl(raw);
   if (!trimmed) return '';
   if (
     trimmed.startsWith('https://') ||
@@ -52,8 +53,10 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
     };
   }, [src]);
 
+  const resolvedSrc = sanitizeImageSrc(src);
+
   const handleError = () => {
-    if (src.startsWith('/api/image?') && attempt < maxRetries) {
+    if (resolvedSrc.startsWith('/api/image?') && attempt < maxRetries) {
       const nextAttempt = attempt + 1;
       const delayMs = nextAttempt === 1 ? 600 : 1500;
       if (timerRef.current !== null) {

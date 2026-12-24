@@ -1,4 +1,5 @@
 import {
+  fetchR2ObjectBinary,
   isR2BlobUrl,
   MAX_IMAGE_UPLOAD_BYTES,
   uploadImageToVercelBlob,
@@ -113,6 +114,18 @@ export async function handleImage(req: UnifiedRequest, res: UnifiedResponse): Pr
     return;
   }
   try {
+    const r2Key = getQueryParam(req, 'r2').trim();
+    if (r2Key) {
+      const { buffer, contentType } = await fetchR2ObjectBinary(r2Key);
+      sendCacheableBinary(
+        req,
+        res,
+        buffer,
+        contentType,
+        'public, max-age=31536000, s-maxage=31536000, immutable'
+      );
+      return;
+    }
     const kind = getQueryParam(req, 'kind');
     const id = getQueryParam(req, 'id');
     const idxParam = getQueryParam(req, 'idx');

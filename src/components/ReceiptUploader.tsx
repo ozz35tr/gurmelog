@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, Loader2, Receipt, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { compressAndUploadImageFile, compressImageFile } from '../lib/imageUtils';
+import {
+  compressAndUploadImageFile,
+  compressImageFile,
+  resolveDisplayImageUrl,
+} from '../lib/imageUtils';
 import { STORAGE_LIMITS } from '../types/place';
 
 interface ReceiptUploaderProps {
@@ -72,7 +76,7 @@ export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
       {receiptImage ? (
         <div className="relative w-32 aspect-[4/3] rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)]">
           <img
-            src={receiptImage}
+            src={resolveDisplayImageUrl(receiptImage)}
             alt="Adisyon veya ödeme belgesi"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
