@@ -2,7 +2,7 @@ import type { Client, Row } from '@libsql/client/http';
 import {
   deleteVercelBlobsSafely,
   isBlobStorageConfigured,
-  isVercelBlobUrl,
+  isManagedBlobUrl,
   uploadDataUrlImageToVercelBlob,
 } from './blobStorage.js';
 import { HttpError } from './httpUtils.js';
@@ -160,7 +160,7 @@ async function cleanupUnreferencedBlobs(
     new Set(
       Array.from(candidateUrls)
         .map((u) => (typeof u === 'string' ? u.trim() : ''))
-        .filter((u) => isVercelBlobUrl(u))
+        .filter((u) => isManagedBlobUrl(u))
     )
   );
   if (uniqueBlobUrls.length === 0) return;

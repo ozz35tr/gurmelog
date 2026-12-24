@@ -68,7 +68,7 @@ import {
   googleProvider,
   isSameOriginAuthActive,
 } from './lib/firebase';
-import { prewarmAuthPopupResolver, runWithThemedAuthPopup } from './lib/authPopupLoader';
+import { prewarmAuthPopupResolver } from './lib/authPopupLoader';
 import { isInAppBrowser } from './lib/googleIdentity';
 import { fetchEditSuggestions, refreshTursoBootstrap } from './lib/tursoService';
 import { applyTheme, getStoredTheme, type AppTheme } from './lib/theme';
@@ -1099,9 +1099,7 @@ export default function App() {
     setAuthError(null);
     let transitioningToRedirect = false;
     try {
-      const cred = await runWithThemedAuthPopup(theme, () =>
-        signInWithPopup(auth, googleProvider, browserPopupRedirectResolver)
-      );
+      const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
       setGoogleRedirectPending(false);
       setUser(cred.user);
       setAuthReady(true);
