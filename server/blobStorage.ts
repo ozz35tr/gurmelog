@@ -33,6 +33,14 @@ export function getNormalizedBlobStoreId(): string | null {
   return readCleanEnv('BLOB_STORE_ID') || null;
 }
 
+let lastR2ConfigWarning = '';
+
+function warnR2ConfigOnce(message: string): void {
+  if (lastR2ConfigWarning === message) return;
+  lastR2ConfigWarning = message;
+  console.warn(`[R2 Config] ${message} Falling back to Vercel Blob if configured.`);
+}
+
 function getNormalizedR2Config(): R2Config | null {
   const accountId = readCleanEnv('R2_ACCOUNT_ID');
   const accessKeyId = readCleanEnv('R2_ACCESS_KEY_ID');
@@ -40,17 +48,46 @@ function getNormalizedR2Config(): R2Config | null {
   const bucketName = readCleanEnv('R2_BUCKET_NAME');
   const rawPublicBase = readCleanEnv('R2_PUBLIC_BASE_URL').replace(/\/+$/, '');
 
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !rawPublicBase) {
+  const entries: Array<[string, string]> = [
+    ['R2_ACCOUNT_ID', accountId],
+    ['R2_ACCESS_KEY_ID', accessKeyId],
+    ['R2_SECRET_ACCESS_KEY', secretAccessKey],
+    ['R2_BUCKET_NAME', bucketName],
+    ['R2_PUBLIC_BASE_URL', rawPublicBase],
+  ];
+  const anySet = entries.some(([, value]) => Boolean(value));
+  if (!anySet) {
     return null;
   }
-  if (!R2_ACCOUNT_ID_REGEX.test(accountId) || !R2_BUCKET_NAME_REGEX.test(bucketName)) {
+
+  const missing = entries.filter(([, value]) => !value).map(([name]) => name);
+  if (missing.length > 0) {
+    warnR2ConfigOnce(`Missing environment variable(s): ${missing.join(', ')}.`);
+    return null;
+  }
+
+  if (!R2_ACCOUNT_ID_REGEX.test(accountId)) {
+    const hint =
+      accountId.includes('://') || accountId.includes('.r2.')
+        ? ' (use only the Account ID, not the full endpoint URL)'
+        : '';
+    warnR2ConfigOnce(`Invalid format for R2_ACCOUNT_ID${hint}.`);
+    return null;
+  }
+
+  if (!R2_BUCKET_NAME_REGEX.test(bucketName)) {
+    warnR2ConfigOnce('Invalid format for R2_BUCKET_NAME.');
     return null;
   }
 
   try {
     const parsed = new URL(rawPublicBase);
-    if (parsed.protocol !== 'https:') return null;
+    if (parsed.protocol !== 'https:') {
+      warnR2ConfigOnce('R2_PUBLIC_BASE_URL must start with https://.');
+      return null;
+    }
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    lastR2ConfigWarning = '';
     return {
       accountId,
       accessKeyId,
@@ -61,6 +98,7 @@ function getNormalizedR2Config(): R2Config | null {
       publicBasePath: cleanPath,
     };
   } catch {
+    warnR2ConfigOnce('Invalid format for R2_PUBLIC_BASE_URL (must be a full https:// URL).');
     return null;
   }
 }

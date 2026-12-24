@@ -1,4 +1,5 @@
 import {
+  isR2BlobUrl,
   MAX_IMAGE_UPLOAD_BYTES,
   uploadImageToVercelBlob,
 } from './blobStorage.js';
@@ -136,6 +137,7 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
       actorUid: actor.uid,
       claimedMime: mimeType,
     });
+    res.setHeader('X-Storage-Provider', isR2BlobUrl(url) ? 'r2' : 'vercel-blob');
     sendJson(res, 200, { url });
   } catch (err) {
     handleApiError(res, err, 'Fotoğraf yüklenemedi.');
