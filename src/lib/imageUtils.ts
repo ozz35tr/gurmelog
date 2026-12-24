@@ -118,8 +118,8 @@ function compressLoadedImage(
 
 async function compressLoadedImageToBlob(
   img: HTMLImageElement,
-  maxDimension = 1200,
-  targetMaxBytes = 350 * 1024
+  maxDimension = 1080,
+  targetMaxBytes = 240 * 1024
 ): Promise<{ blob: Blob; mime: 'image/webp' | 'image/jpeg'; ext: 'webp' | 'jpg' }> {
   const hardMaxBytes = 3.5 * 1024 * 1024;
   const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
@@ -234,8 +234,8 @@ export async function compressImageDataUrl(
 
 export async function compressImageFileToWebpBlob(
   file: File,
-  maxDimension = 1200,
-  maxBytes = 350 * 1024
+  maxDimension = 1080,
+  maxBytes = 240 * 1024
 ): Promise<{ blob: Blob; mime: 'image/webp' | 'image/jpeg'; ext: 'webp' | 'jpg' }> {
   const img = await loadImageFromFile(file);
   return compressLoadedImageToBlob(img, maxDimension, maxBytes);
@@ -243,8 +243,8 @@ export async function compressImageFileToWebpBlob(
 
 export async function compressImageDataUrlToWebpBlob(
   dataUrl: string,
-  maxDimension = 1200,
-  maxBytes = 350 * 1024
+  maxDimension = 1080,
+  maxBytes = 240 * 1024
 ): Promise<{ blob: Blob; mime: 'image/webp' | 'image/jpeg'; ext: 'webp' | 'jpg' }> {
   const img = await loadImageFromDataUrl(dataUrl);
   return compressLoadedImageToBlob(img, maxDimension, maxBytes);

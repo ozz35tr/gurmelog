@@ -6,7 +6,7 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
-const CURRENT_SCHEMA_VERSION = '2026-12-22-v6';
+const CURRENT_SCHEMA_VERSION = '2026-12-24-v7';
 export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
 
 const MAX_READ_RETRIES = 3;
@@ -353,6 +353,13 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_status_created ON place_edit_suggestions(status, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_place_status ON place_edit_suggestions(place_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_edit_suggestions_requester_place ON place_edit_suggestions(requester_uid, place_id, status)`,
+  `CREATE TABLE IF NOT EXISTS user_daily_uploads (
+    user_id TEXT NOT NULL,
+    day_key TEXT NOT NULL,
+    upload_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, day_key)
+  )`,
 ];
 
 export async function ensureTursoSchema(): Promise<Client> {
@@ -727,4 +734,70 @@ export async function ensureTursoSchema(): Promise<Client> {
   }
   await globalForTurso._tursoSchemaPromise;
   return client;
+}
+
+const DEFAULT_DAILY_UPLOAD_LIMIT = 20;
+const ISTANBUL_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Istanbul',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function getDailyUploadLimit(): number {
+  const raw = process.env.DAILY_UPLOAD_LIMIT?.trim();
+  if (!raw) return DEFAULT_DAILY_UPLOAD_LIMIT;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_DAILY_UPLOAD_LIMIT;
+  return Math.min(parsed, 500);
+}
+
+function getIstanbulDayKey(nowMs = Date.now()): string {
+  return ISTANBUL_DAY_FORMATTER.format(new Date(nowMs));
+}
+
+export async function reserveDailyUploadSlot(
+  userId: string
+): Promise<{ dayKey: string; reserved: boolean }> {
+  if (!isTursoConfigured()) {
+    return { dayKey: '', reserved: false };
+  }
+  const client = await ensureTursoSchema();
+  const limit = getDailyUploadLimit();
+  const nowMs = Date.now();
+  const dayKey = getIstanbulDayKey(nowMs);
+
+  const res = await client.execute({
+    sql: `INSERT INTO user_daily_uploads (user_id, day_key, upload_count, updated_at)
+          VALUES (?, ?, 1, ?)
+          ON CONFLICT(user_id, day_key) DO UPDATE SET
+            upload_count = upload_count + 1,
+            updated_at = excluded.updated_at
+          WHERE upload_count < ?`,
+    args: [userId, dayKey, nowMs, limit],
+  });
+
+  if (Number(res.rowsAffected || 0) === 0) {
+    throw new HttpError(
+      429,
+      'Bugünkü fotoğraf yükleme sınırına ulaştınız. Yarın tekrar fotoğraf yükleyebilirsiniz.'
+    );
+  }
+
+  return { dayKey, reserved: true };
+}
+
+export async function releaseDailyUploadSlot(userId: string, dayKey: string): Promise<void> {
+  if (!dayKey || !isTursoConfigured()) return;
+  try {
+    const client = await ensureTursoSchema();
+    await client.execute({
+      sql: `UPDATE user_daily_uploads
+            SET upload_count = MAX(0, upload_count - 1), updated_at = ?
+            WHERE user_id = ? AND day_key = ?`,
+      args: [Date.now(), userId, dayKey],
+    });
+  } catch (err) {
+    console.warn('[Upload Limit Release Warning]', err instanceof Error ? err.message : err);
+  }
 }

@@ -42,7 +42,11 @@ import {
   type CreatePlacePayload,
   type MigrationChunkInput,
 } from './placesRepo.js';
-import { isTursoConfigured } from './turso.js';
+import {
+  isTursoConfigured,
+  releaseDailyUploadSlot,
+  reserveDailyUploadSlot,
+} from './turso.js';
 
 const LARGE_BODY_LIMIT = 4 * 1024 * 1024; // 4 MB safe under Vercel 4.5 MB limit
 const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
@@ -129,17 +133,28 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
     methodNotAllowed(res);
     return;
   }
+  let actorUid = '';
+  let reservedDayKey = '';
   try {
     const actor = await requireVerifiedActor(req);
+    actorUid = actor.uid;
+    const slot = await reserveDailyUploadSlot(actorUid);
+    if (slot.reserved) {
+      reservedDayKey = slot.dayKey;
+    }
     const { buffer, mimeType } = await readUploadedFileBuffer(req, MAX_IMAGE_UPLOAD_BYTES);
     const url = await uploadImageToVercelBlob({
       buffer,
-      actorUid: actor.uid,
+      actorUid,
       claimedMime: mimeType,
     });
+    reservedDayKey = '';
     res.setHeader('X-Storage-Provider', isR2BlobUrl(url) ? 'r2' : 'vercel-blob');
     sendJson(res, 200, { url });
   } catch (err) {
+    if (actorUid && reservedDayKey) {
+      await releaseDailyUploadSlot(actorUid, reservedDayKey);
+    }
     handleApiError(res, err, 'Fotoğraf yüklenemedi.');
   }
 }
