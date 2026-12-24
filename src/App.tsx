@@ -62,7 +62,12 @@ import { PlaceMapView } from './components/PlaceMapView';
 import { PromoPlatformIcon } from './components/PromoPlatformIcon';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
-import { auth, formatFriendlyFirestoreError, googleProvider } from './lib/firebase';
+import {
+  auth,
+  formatFriendlyFirestoreError,
+  googleProvider,
+  isSameOriginAuthActive,
+} from './lib/firebase';
 import { prewarmAuthPopupResolver, runWithThemedAuthPopup } from './lib/authPopupLoader';
 import { isInAppBrowser } from './lib/googleIdentity';
 import { fetchEditSuggestions, refreshTursoBootstrap } from './lib/tursoService';
@@ -472,31 +477,46 @@ export default function App() {
 
   useEffect(() => {
     const hadRedirectPending = hasFreshGoogleRedirectPending();
+    if (hadRedirectPending) {
+      setGoogleRedirectPending(false);
+    }
+
+    let cancelled = false;
     void getRedirectResult(auth, browserPopupRedirectResolver)
-      .then((res) => {
+      .then(async (res) => {
+        if (cancelled) return;
         if (res?.user) {
           setUser(res.user);
           setAuthReady(true);
           setAuthRevision((r) => r + 1);
           setAuthModalOpen(false);
+          setAuthError(null);
           if (res.user.emailVerified) {
             void refreshTursoBootstrap(true).catch(() => {});
           }
           setNotice('Google hesabınızla giriş yapıldı!');
           window.setTimeout(() => setNotice(null), 2600);
-        } else if (hadRedirectPending && !auth.currentUser) {
-          setAuthError(
-            'Google yönlendirmesi tamamlanamadı (tarayıcı çerez/depolama kısıtlaması oturum bilgisini temizledi). Lütfen tekrar Google ile Giriş Yap seçeneğini deneyin veya E-posta & Şifre ile giriş yapın.'
-          );
+        } else if (hadRedirectPending) {
+          try {
+            await auth.authStateReady();
+          } catch {
+            // Proceed to check auth.currentUser
+          }
+          if (cancelled) return;
+          if (!auth.currentUser) {
+            setAuthError(
+              'Tarayıcı çerez/depolama kısıtlaması nedeniyle Google yönlendirmesi tamamlanamadı. Açılır pencereye (popup) izin verip tekrar deneyin veya E-posta & Şifre ile giriş yapın.'
+            );
+          }
         }
       })
       .catch((err) => {
-        if (err) {
+        if (!cancelled && err) {
           setAuthError(formatAuthErrorMessage(err));
         }
       })
       .finally(() => {
-        if (hadRedirectPending) {
+        if (!cancelled && hadRedirectPending) {
           setGoogleRedirectPending(false);
           setAuthLoadingStage((prev) => (prev === 'google-completing' ? 'idle' : prev));
         }
@@ -511,7 +531,10 @@ export default function App() {
         setAuthLoadingStage('idle');
       }
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -1043,6 +1066,7 @@ export default function App() {
     try {
       const credential = GoogleAuthProvider.credential(idToken);
       const cred = await signInWithCredential(auth, credential);
+      setGoogleRedirectPending(false);
       setUser(cred.user);
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
@@ -1070,6 +1094,7 @@ export default function App() {
       return false;
     }
 
+    setGoogleRedirectPending(false);
     setSigningIn(true);
     setAuthError(null);
     let transitioningToRedirect = false;
@@ -1077,6 +1102,7 @@ export default function App() {
       const cred = await runWithThemedAuthPopup(theme, () =>
         signInWithPopup(auth, googleProvider, browserPopupRedirectResolver)
       );
+      setGoogleRedirectPending(false);
       setUser(cred.user);
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
@@ -1098,6 +1124,7 @@ export default function App() {
       })();
       if (
         !insideIframe &&
+        isSameOriginAuthActive() &&
         (code === 'auth/popup-blocked' ||
           code === 'auth/operation-not-supported-in-this-environment')
       ) {

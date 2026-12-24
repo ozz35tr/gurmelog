@@ -54,11 +54,18 @@ function resolveAuthDomain(): string {
   return firebaseConfig.authDomain;
 }
 
+const RESOLVED_AUTH_DOMAIN = resolveAuthDomain();
+
+export function isSameOriginAuthActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  return RESOLVED_AUTH_DOMAIN === window.location.host;
+}
+
 const app = getApps().length
   ? getApp()
   : initializeApp({
       ...firebaseConfig,
-      authDomain: resolveAuthDomain(),
+      authDomain: RESOLVED_AUTH_DOMAIN,
     });
 
 let dbInstance: Firestore;
