@@ -490,3 +490,59 @@ export async function handleBackup(req: UnifiedRequest, res: UnifiedResponse): P
     handleApiError(res, err, 'Yedekleme işlemi tamamlanamadı.');
   }
 }
+
+export async function handlePlacesDispatch(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const fn = getQueryParam(req, 'fn').trim().toLowerCase();
+  if (fn === 'bootstrap') {
+    await handleBootstrap(req, res);
+    return;
+  }
+  if (!fn || fn === 'places') {
+    await handlePlaces(req, res);
+    return;
+  }
+  sendJson(res, 400, { error: 'Geçersiz mekân işlemi.' });
+}
+
+export async function handleReviewsDispatch(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const fn = getQueryParam(req, 'fn').trim().toLowerCase();
+  if (fn === 'favorites') {
+    await handleFavorites(req, res);
+    return;
+  }
+  if (fn === 'review-likes') {
+    await handleReviewLikes(req, res);
+    return;
+  }
+  if (fn === 'wishlist') {
+    await handleWishlist(req, res);
+    return;
+  }
+  if (!fn || fn === 'reviews') {
+    await handleReviews(req, res);
+    return;
+  }
+  sendJson(res, 400, { error: 'Geçersiz yorum işlemi.' });
+}
+
+export async function handleAdminDispatch(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  const fn = getQueryParam(req, 'fn').trim().toLowerCase();
+  if (fn === 'backup') {
+    await handleBackup(req, res);
+    return;
+  }
+  if (fn === 'migrate') {
+    await handleMigrate(req, res);
+    return;
+  }
+  sendJson(res, 400, { error: 'Geçersiz yönetim işlemi.' });
+}

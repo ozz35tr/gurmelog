@@ -3,14 +3,15 @@ import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import {
+  handleAdminDispatch,
   handleBackup,
   handleBootstrap,
   handleFavorites,
   handleImage,
   handleMigrate,
-  handlePlaces,
+  handlePlacesDispatch,
   handleReviewLikes,
-  handleReviews,
+  handleReviewsDispatch,
   handleUpload,
   handleWishlist,
 } from './server/apiHandlers.js';
@@ -31,8 +32,9 @@ async function startServer() {
   app.all('/api/bootstrap', (req, res) => void handleBootstrap(req, res));
   app.get('/api/image', (req, res) => void handleImage(req, res));
   app.all('/api/upload', (req, res) => void handleUpload(req, res));
-  app.all('/api/places', (req, res) => void handlePlaces(req, res));
-  app.all('/api/reviews', (req, res) => void handleReviews(req, res));
+  app.all('/api/places', (req, res) => void handlePlacesDispatch(req, res));
+  app.all('/api/reviews', (req, res) => void handleReviewsDispatch(req, res));
+  app.all('/api/admin', (req, res) => void handleAdminDispatch(req, res));
   app.all('/api/favorites', (req, res) => void handleFavorites(req, res));
   app.all('/api/review-likes', (req, res) => void handleReviewLikes(req, res));
   app.all('/api/wishlist', (req, res) => void handleWishlist(req, res));

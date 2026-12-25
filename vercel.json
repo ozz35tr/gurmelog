@@ -39,6 +39,30 @@
   ],
   "rewrites": [
     {
+      "source": "/api/bootstrap",
+      "destination": "/api/places?fn=bootstrap"
+    },
+    {
+      "source": "/api/favorites",
+      "destination": "/api/reviews?fn=favorites"
+    },
+    {
+      "source": "/api/review-likes",
+      "destination": "/api/reviews?fn=review-likes"
+    },
+    {
+      "source": "/api/wishlist",
+      "destination": "/api/reviews?fn=wishlist"
+    },
+    {
+      "source": "/api/backup",
+      "destination": "/api/admin?fn=backup"
+    },
+    {
+      "source": "/api/migrate",
+      "destination": "/api/admin?fn=migrate"
+    },
+    {
       "source": "/api/autofill-place",
       "destination": "/api/resolve?fn=autofill"
     },
