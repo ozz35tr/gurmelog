@@ -34,6 +34,9 @@ export default defineConfig(() => {
           theme_color: '#047857',
           background_color: '#f8fafc',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'portrait-primary',
+          prefer_related_applications: false,
           start_url: basePath,
           scope: basePath,
           share_target: {
