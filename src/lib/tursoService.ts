@@ -191,6 +191,17 @@ export function resolveSafeAuthorName(
   return clean.length >= 1 ? clean : 'Kullanıcı';
 }
 
+export function formatShortPersonName(rawName: string): string {
+  const trimmed = rawName.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return 'Kullanıcı';
+  const parts = trimmed.split(' ').filter(Boolean);
+  if (parts.length < 2) return parts[0];
+  const last = parts[parts.length - 1];
+  const initial = last.charAt(0).toLocaleUpperCase('tr-TR');
+  if (!initial) return parts.slice(0, -1).join(' ');
+  return `${parts.slice(0, -1).join(' ')} ${initial}.`;
+}
+
 export function normalizeCategory(raw: unknown): PlaceCategory {
   if (typeof raw !== 'string') return 'restaurant';
   const clean = raw.trim().slice(0, STORAGE_LIMITS.CATEGORY_MAX);

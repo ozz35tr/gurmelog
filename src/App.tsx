@@ -111,6 +111,7 @@ import {
   findUserReviewedPlaceIds,
   importBackupToTurso,
   migrateLegacyPersonalCloudToShared,
+  formatShortPersonName,
   resolveSafeAuthorName,
   type UserReviewLookupCacheEntry,
 } from './lib/tursoService';
@@ -332,6 +333,11 @@ export default function App() {
     if (!authUid) return '';
     return resolveSafeAuthorName(authDisplayNameRaw, authEmail);
   }, [authUid, authDisplayNameRaw, authEmail, authRevision]);
+
+  const loggedInShortName = useMemo(() => {
+    if (!loggedInDisplayName) return '';
+    return formatShortPersonName(loggedInDisplayName);
+  }, [loggedInDisplayName]);
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [editSuggestionsOpen, setEditSuggestionsOpen] = useState(false);
@@ -1848,15 +1854,15 @@ export default function App() {
                 <div
                   title={
                     activeAuthUser.email
-                      ? `${loggedInDisplayName} (${activeAuthUser.email})`
-                      : loggedInDisplayName
+                      ? `${loggedInShortName} (${activeAuthUser.email})`
+                      : loggedInShortName
                   }
                   className="inline-flex items-center justify-center gap-1.5 shrink-0 h-[38px] sm:h-[40px] px-1.5 rounded-xl bg-[var(--app-surface-subtle)] border border-[var(--app-border)] overflow-hidden"
                 >
                   {activeAuthUser.photoURL && !userAvatarError ? (
                     <img
                       src={activeAuthUser.photoURL}
-                      alt={loggedInDisplayName}
+                      alt={loggedInShortName}
                       referrerPolicy="no-referrer"
                       onError={() => setUserAvatarError(true)}
                       className="w-6 h-6 rounded-full object-cover shrink-0 border border-white dark:border-zinc-700"
@@ -1866,11 +1872,11 @@ export default function App() {
                       aria-hidden="true"
                       className="w-6 h-6 rounded-full bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0"
                     >
-                      {loggedInDisplayName.charAt(0).toLocaleUpperCase('tr-TR')}
+                      {loggedInShortName.charAt(0).toLocaleUpperCase('tr-TR')}
                     </span>
                   )}
                   <span className="hidden sm:inline text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate max-w-[140px]">
-                    {loggedInDisplayName}
+                    {loggedInShortName}
                   </span>
                   {actor?.isAdmin && (
                     <button
@@ -2007,7 +2013,7 @@ export default function App() {
                               <span>Çıkış Yap</span>
                             </span>
                             <span className="text-xs font-medium text-rose-600/80 dark:text-rose-300/80 truncate max-w-[140px]">
-                              {loggedInDisplayName}
+                              {loggedInShortName}
                             </span>
                           </button>
                         )}
