@@ -35,6 +35,15 @@
           "value": "public, max-age=86400, stale-while-revalidate=604800"
         }
       ]
+    },
+    {
+      "source": "/(robots\\.txt|sitemap\\.xml)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
+        }
+      ]
     }
   ],
   "rewrites": [
@@ -83,7 +92,7 @@
       "destination": "https://my-project-1520322965491.firebaseapp.com/__/auth/$1"
     },
     {
-      "source": "/((?!api/|__/|.*\\.(?:png|jpg|jpeg|svg|ico|webp|webmanifest|js|css|json|txt|woff|woff2)$).*)",
+      "source": "/((?!api/|__/|.*\\.(?:png|jpg|jpeg|svg|ico|webp|webmanifest|js|css|json|txt|xml|woff|woff2)$).*)",
       "destination": "/index.html"
     }
   ]

@@ -2726,10 +2726,10 @@ export default function App() {
             <div className="relative group">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute -inset-1 rounded-[20px] bg-gradient-to-r from-orange-200/60 via-amber-100/55 to-emerald-200/55 dark:from-orange-400/18 dark:via-amber-300/12 dark:to-emerald-400/15 blur-md opacity-80 group-focus-within:opacity-100 transition-opacity duration-200"
+                className="pointer-events-none absolute -inset-1 rounded-[20px] bg-gradient-to-r from-[#39ff14]/45 via-lime-400/35 to-emerald-400/35 dark:from-[#39ff14]/24 dark:via-lime-400/16 dark:to-emerald-400/16 blur-md opacity-80 group-focus-within:opacity-100 transition-opacity duration-200"
               />
               <div className="relative z-10">
-                <Search className="w-5 h-5 text-orange-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-5 h-5 text-[#22c500] dark:text-[#39ff14] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   enterKeyHint="search"
@@ -2737,14 +2737,14 @@ export default function App() {
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="Canın ne çekiyor?, Nerdesin?, Hangi Mekan?"
-                  className="w-full min-h-[48px] sm:min-h-[52px] pl-11 pr-11 py-2.5 rounded-2xl border-2 border-orange-500 dark:border-orange-500 theme-gray:border-orange-500 bg-[var(--app-surface)] text-base font-medium text-slate-900 dark:text-zinc-100 placeholder:text-slate-500 dark:placeholder:text-zinc-400 shadow-[0_6px_22px_-6px_rgba(249,115,22,0.28)] focus:outline-none focus:border-orange-500 focus:ring-4 focus:ring-orange-500/20 transition-shadow"
+                  className="w-full min-h-[48px] sm:min-h-[52px] pl-11 pr-11 py-2.5 rounded-2xl border-2 border-[#39ff14] dark:border-[#39ff14] theme-gray:border-[#39ff14] bg-[var(--app-surface)] text-base font-medium text-slate-900 dark:text-zinc-100 placeholder:text-slate-500 dark:placeholder:text-zinc-400 shadow-[0_6px_22px_-6px_rgba(57,255,20,0.42)] focus:outline-none focus:border-[#39ff14] focus:ring-4 focus:ring-[#39ff14]/25 transition-shadow"
                 />
                 {searchText && (
                   <button
                     type="button"
                     onClick={() => setSearchText('')}
                     aria-label="Aramayı temizle"
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-orange-500 hover:bg-orange-500/10 absolute right-2 top-1/2 -translate-y-1/2 transition-colors"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-[#22c500] dark:text-[#39ff14] hover:bg-[#39ff14]/15 absolute right-2 top-1/2 -translate-y-1/2 transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
