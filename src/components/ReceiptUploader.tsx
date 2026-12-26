@@ -4,8 +4,8 @@ import { auth } from '../lib/firebase';
 import {
   compressAndUploadImageFile,
   compressImageFile,
-  resolveDisplayImageUrl,
 } from '../lib/imageUtils';
+import { ResilientImage } from './ResilientImage';
 import { STORAGE_LIMITS } from '../types/place';
 
 interface ReceiptUploaderProps {
@@ -75,10 +75,11 @@ export const ReceiptUploader: React.FC<ReceiptUploaderProps> = ({
 
       {receiptImage ? (
         <div className="relative w-32 aspect-[4/3] rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)]">
-          <img
-            src={resolveDisplayImageUrl(receiptImage)}
+          <ResilientImage
+            src={receiptImage}
             alt="Adisyon veya ödeme belgesi"
             referrerPolicy="no-referrer"
+            showRetryFallback
             className="w-full h-full object-cover"
           />
           <button

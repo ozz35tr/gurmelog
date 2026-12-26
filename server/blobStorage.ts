@@ -127,28 +127,186 @@ export function isVercelBlobUrl(rawUrl: unknown): boolean {
   }
 }
 
-function extractR2ObjectKey(rawUrl: unknown, cfg: R2Config | null = getNormalizedR2Config()): string | null {
-  if (!cfg || typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
+const DEFAULT_CUSTOM_MEDIA_BASE_URL = 'https://media.gurmelog.com';
+const LEGACY_APP_ORIGINS = new Set(['https://www.gurmelog.com', 'https://gurmelog.com']);
+
+function isLegacyProxyAppHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'www.gurmelog.com' ||
+    host === 'gurmelog.com' ||
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.run.app')
+  );
+}
+
+function isDisallowedMediaBase(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== 'https:') return true;
+  if (host.endsWith('.r2.dev')) return true;
+  if (LEGACY_APP_ORIGINS.has(parsed.origin.toLowerCase())) return true;
+  if (parsed.pathname.toLowerCase().startsWith('/api/image')) return true;
+  return false;
+}
+
+function decodeSafePublicR2Key(rawKey: string): string | null {
+  const cleaned = rawKey.replace(/^\/+/, '').trim();
+  if (!cleaned) return null;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || parsed.origin !== cfg.publicOrigin) return null;
-    const prefix = cfg.publicBasePath ? `${cfg.publicBasePath}/` : '/';
-    if (!parsed.pathname.startsWith(prefix)) return null;
-    const rawKey = parsed.pathname.slice(prefix.length);
-    if (!rawKey) return null;
-    const decoded = rawKey
+    const decoded = cleaned
       .split('/')
       .map((seg) => decodeURIComponent(seg))
       .join('/');
-    if (!decoded || decoded.startsWith('/') || decoded.includes('\\') || decoded.split('/').some((s) => s === '..' || s === '.')) {
+    if (
+      !decoded ||
+      decoded.startsWith('/') ||
+      decoded.includes('\\') ||
+      decoded.split('/').some((s) => s === '..' || s === '.') ||
+      !R2_PROXY_KEY_REGEX.test(decoded)
+    ) {
       return null;
     }
     return decoded;
   } catch {
     return null;
   }
+}
+
+export function getCustomMediaBaseUrl(): string | null {
+  const candidates = [
+    readCleanEnv('MEDIA_BASE_URL'),
+    readCleanEnv('VITE_MEDIA_BASE_URL'),
+    readCleanEnv('R2_PUBLIC_BASE_URL'),
+    DEFAULT_CUSTOM_MEDIA_BASE_URL,
+  ];
+  for (const raw of candidates) {
+    const trimmed = raw.replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (isDisallowedMediaBase(parsed)) continue;
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${cleanPath}`;
+    } catch {
+      continue;
+    }
+  }
+  return DEFAULT_CUSTOM_MEDIA_BASE_URL;
+}
+
+export function buildPublicR2MediaUrl(rawKey: string): string | null {
+  const base = getCustomMediaBaseUrl();
+  if (!base) return null;
+  const safeKey = decodeSafePublicR2Key(rawKey);
+  if (!safeKey) return null;
+  const encodedPath = safeKey
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${base}/${encodedPath}`;
+}
+
+export function buildPublicMediaRedirectUrl(rawKey: string): string | null {
+  return buildPublicR2MediaUrl(rawKey);
+}
+
+export function extractR2ObjectKey(
+  rawUrl: unknown,
+  cfg: R2Config | null = getNormalizedR2Config()
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('/api/image?')) {
+    try {
+      const parsed = new URL(trimmed, 'https://local.invalid');
+      if (parsed.pathname !== '/api/image') return null;
+      const r2Param = parsed.searchParams.get('r2');
+      return r2Param ? decodeSafePublicR2Key(r2Param) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== 'https:' && protocol !== 'http:') return null;
+    const hostLower = parsed.hostname.toLowerCase();
+
+    // 0) Legacy absolute proxy URLs on Gurmelog / Vercel / Cloud Run preview domains
+    if (isLegacyProxyAppHost(hostLower) && parsed.pathname === '/api/image') {
+      const r2Param = parsed.searchParams.get('r2');
+      return r2Param ? decodeSafePublicR2Key(r2Param) : null;
+    }
+
+    if (protocol !== 'https:') return null;
+
+    // 1) Configured R2_PUBLIC_BASE_URL origin (supports arbitrary keys inside bucket)
+    if (cfg && parsed.origin === cfg.publicOrigin && !isDisallowedMediaBase(parsed)) {
+      const prefix = cfg.publicBasePath ? `${cfg.publicBasePath}/` : '/';
+      if (parsed.pathname.startsWith(prefix)) {
+        const rawKey = parsed.pathname.slice(prefix.length);
+        if (rawKey) {
+          const decoded = rawKey
+            .split('/')
+            .map((seg) => decodeURIComponent(seg))
+            .join('/');
+          if (
+            decoded &&
+            !decoded.startsWith('/') &&
+            !decoded.includes('\\') &&
+            !decoded.split('/').some((s) => s === '..' || s === '.')
+          ) {
+            return decoded;
+          }
+        }
+      }
+    }
+
+    // 2) Legacy *.r2.dev URLs (strictly scoped to places/... image keys)
+    if (hostLower.endsWith('.r2.dev')) {
+      return decodeSafePublicR2Key(parsed.pathname);
+    }
+
+    // 3) Custom media domain origin (e.g., https://media.gurmelog.com/places/...)
+    const customBase = getCustomMediaBaseUrl();
+    if (customBase) {
+      const customParsed = new URL(customBase);
+      if (parsed.origin.toLowerCase() === customParsed.origin.toLowerCase()) {
+        const basePath = customParsed.pathname.replace(/\/+$/, '');
+        const prefix = basePath ? `${basePath}/` : '/';
+        if (parsed.pathname.startsWith(prefix)) {
+          return decodeSafePublicR2Key(parsed.pathname.slice(prefix.length));
+        }
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function canonicalizePublicR2Url(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const key = extractR2ObjectKey(trimmed);
+  if (key && R2_PROXY_KEY_REGEX.test(key)) {
+    return buildPublicR2MediaUrl(key) || trimmed;
+  }
+  return trimmed;
+}
+
+export function isSameStoredImageUrl(a: string, b: string): boolean {
+  const left = a.trim();
+  const right = b.trim();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const keyA = extractR2ObjectKey(left);
+  const keyB = extractR2ObjectKey(right);
+  return Boolean(keyA && keyB && keyA === keyB);
 }
 
 export function isR2BlobUrl(rawUrl: unknown): boolean {
@@ -348,6 +506,10 @@ async function putObjectToR2(params: {
     throw new HttpError(502, `Görsel Cloudflare R2 deposuna yüklenemedi (${response.status}).`);
   }
 
+  const directMediaUrl = buildPublicR2MediaUrl(objectKey);
+  if (directMediaUrl) {
+    return directMediaUrl;
+  }
   return `${cfg.publicBaseUrl}/${objectKey}`;
 }
 

@@ -1942,7 +1942,7 @@ export async function migrateLegacyPersonalCloudToShared(
 }
 
 export async function exportTursoBackup(): Promise<BackupPayload> {
-  return apiRequest<BackupPayload>('/api/backup', { method: 'GET' });
+  return apiRequest<BackupPayload>('/api/backup', { method: 'GET', requireAuth: true });
 }
 
 export async function importBackupToTurso(jsonText: string): Promise<number> {

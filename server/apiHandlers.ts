@@ -1,4 +1,6 @@
 import {
+  buildPublicMediaRedirectUrl,
+  canonicalizePublicR2Url,
   fetchR2ObjectBinary,
   isR2BlobUrl,
   MAX_IMAGE_UPLOAD_BYTES,
@@ -50,7 +52,7 @@ import {
 } from './turso.js';
 
 const LARGE_BODY_LIMIT = 4 * 1024 * 1024; // 4 MB safe under Vercel 4.5 MB limit
-const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
+const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600';
 
 function methodNotAllowed(res: UnifiedResponse): void {
   sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
@@ -109,13 +111,24 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
 }
 
 export async function handleImage(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
     methodNotAllowed(res);
     return;
   }
   try {
     const r2Key = getQueryParam(req, 'r2').trim();
     if (r2Key) {
+      const directUrl = buildPublicMediaRedirectUrl(r2Key);
+      if (directUrl) {
+        const immutableCache = 'public, max-age=31536000, s-maxage=31536000, immutable';
+        res.setHeader('Cache-Control', immutableCache);
+        res.setHeader('CDN-Cache-Control', immutableCache);
+        res.setHeader('Vercel-CDN-Cache-Control', immutableCache);
+        res.setHeader('Location', directUrl);
+        res.statusCode = 301;
+        res.end();
+        return;
+      }
       const { buffer, contentType } = await fetchR2ObjectBinary(r2Key);
       sendCacheableBinary(
         req,
@@ -134,7 +147,7 @@ export async function handleImage(req: UnifiedRequest, res: UnifiedResponse): Pr
     const { buffer, contentType } = await getPublicImageBinary(kind, id, idx);
     const cacheControl = version
       ? 'public, max-age=31536000, s-maxage=31536000, immutable'
-      : 'no-cache, must-revalidate';
+      : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400';
     sendCacheableBinary(req, res, buffer, contentType, cacheControl);
   } catch (err) {
     handleApiError(res, err, 'Görsel yüklenemedi.');
@@ -156,11 +169,13 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
       reservedDayKey = slot.dayKey;
     }
     const { buffer, mimeType } = await readUploadedFileBuffer(req, MAX_IMAGE_UPLOAD_BYTES);
-    const url = await uploadImageToVercelBlob({
-      buffer,
-      actorUid,
-      claimedMime: mimeType,
-    });
+    const url = canonicalizePublicR2Url(
+      await uploadImageToVercelBlob({
+        buffer,
+        actorUid,
+        claimedMime: mimeType,
+      })
+    );
     reservedDayKey = '';
     res.setHeader('X-Storage-Provider', isR2BlobUrl(url) ? 'r2' : 'vercel-blob');
     sendJson(res, 200, { url });
@@ -423,6 +438,10 @@ export async function handleWishlist(req: UnifiedRequest, res: UnifiedResponse):
 export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   try {
     if (req.method === 'GET') {
+      const actor = await requireVerifiedActor(req);
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Aktarım durumunu görüntülemek için yönetici yetkisi gerekiyor.');
+      }
       if (!isTursoConfigured()) {
         sendJson(res, 200, {
           configured: false,
@@ -434,8 +453,7 @@ export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): 
         });
         return;
       }
-      const actor = await optionalVerifiedActor(req);
-      const counts = await getMigrationCounts(actor?.uid ?? null);
+      const counts = await getMigrationCounts(actor.uid);
       sendJson(res, 200, { configured: true, ...counts });
       return;
     }
@@ -457,8 +475,11 @@ export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): 
 export async function handleBackup(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   try {
     if (req.method === 'GET') {
-      const actor = await optionalVerifiedActor(req);
-      const backup = await exportBackupData(actor?.uid ?? null);
+      const actor = await requireVerifiedActor(req);
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Yedek indirme işlemi için yönetici yetkisi gerekiyor.');
+      }
+      const backup = await exportBackupData(actor.uid);
       sendJson(res, 200, backup);
       return;
     }

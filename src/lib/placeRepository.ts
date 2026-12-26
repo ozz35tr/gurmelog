@@ -468,32 +468,15 @@ export async function removePlace(
 }
 
 export async function exportBackup(actor: CloudActor | null | undefined) {
-  if (actor) {
+  if (actor?.isAdmin) {
     return exportTursoBackup();
   }
-  const [cloud, local] = await Promise.all([
-    exportTursoBackup().catch(() => ({
-      version: 6,
-      exportedAt: new Date().toISOString(),
-      places: [] as PlaceItem[],
-      reviews: [] as ReviewItem[],
-    })),
-    exportDatabaseBackup(),
-  ]);
-
-  const placeMap = new Map<string, unknown>();
-  for (const p of Array.isArray(local.places) ? local.places : []) placeMap.set(p.id, p);
-  for (const p of Array.isArray(cloud.places) ? cloud.places : []) placeMap.set(p.id, p);
-
-  const reviewMap = new Map<string, unknown>();
-  for (const r of Array.isArray(local.reviews) ? local.reviews : []) reviewMap.set(r.id, r);
-  for (const r of Array.isArray(cloud.reviews) ? cloud.reviews : []) reviewMap.set(r.id, r);
-
+  const local = await exportDatabaseBackup();
   return {
     version: 6,
     exportedAt: new Date().toISOString(),
-    places: Array.from(placeMap.values()),
-    reviews: Array.from(reviewMap.values()),
+    places: Array.isArray(local.places) ? local.places : [],
+    reviews: Array.isArray(local.reviews) ? local.reviews : [],
   };
 }
 

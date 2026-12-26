@@ -1,8 +1,11 @@
 import type { Client, Row } from '@libsql/client/http';
 import {
+  canonicalizePublicR2Url,
   deleteVercelBlobsSafely,
+  extractR2ObjectKey,
   isBlobStorageConfigured,
   isManagedBlobUrl,
+  isSameStoredImageUrl,
   uploadDataUrlImageToVercelBlob,
 } from './blobStorage.js';
 import { HttpError } from './httpUtils.js';
@@ -53,7 +56,7 @@ function externalizeFromImageMeta(
   } else if (isBinaryDataImageUrl(trimmed)) {
     v = shortImageVersionHash(trimmed);
   } else {
-    return trimmed;
+    return canonicalizePublicR2Url(trimmed);
   }
   if (!v) return '';
   if (kind === 'review') {
@@ -124,7 +127,8 @@ async function resolveIncomingImageFromDb(
 ): Promise<string> {
   const ref = parseInternalImageRef(raw);
   if (!ref) {
-    return normalizePersistedImageUrl(raw, fieldLabel);
+    const canonical = typeof raw === 'string' ? canonicalizePublicR2Url(raw) : raw;
+    return normalizePersistedImageUrl(canonical, fieldLabel);
   }
   if (ref.kind === 'place') {
     const res = await client.execute({
@@ -168,14 +172,28 @@ async function cleanupUnreferencedBlobs(
   const unreferenced: string[] = [];
   try {
     const refResults = await client.batch(
-      uniqueBlobUrls.map((url) => ({
-        sql: `SELECT
-                EXISTS(SELECT 1 FROM places WHERE cover_image = ?) OR
-                EXISTS(SELECT 1 FROM user_wishlist WHERE cover_image = ?) OR
-                EXISTS(SELECT 1 FROM reviews WHERE receipt_image = ?) OR
-                EXISTS(SELECT 1 FROM reviews WHERE INSTR(photos_json, ?) > 0) AS is_used`,
-        args: [url, url, url, url],
-      })),
+      uniqueBlobUrls.map((url) => {
+        const r2Key = extractR2ObjectKey(url);
+        if (r2Key) {
+          const encodedR2Key = encodeURIComponent(r2Key);
+          return {
+            sql: `SELECT
+                    EXISTS(SELECT 1 FROM places WHERE INSTR(cover_image, ?) > 0 OR INSTR(cover_image, ?) > 0) OR
+                    EXISTS(SELECT 1 FROM user_wishlist WHERE INSTR(cover_image, ?) > 0 OR INSTR(cover_image, ?) > 0) OR
+                    EXISTS(SELECT 1 FROM reviews WHERE INSTR(receipt_image, ?) > 0 OR INSTR(receipt_image, ?) > 0) OR
+                    EXISTS(SELECT 1 FROM reviews WHERE INSTR(photos_json, ?) > 0 OR INSTR(photos_json, ?) > 0) AS is_used`,
+            args: [r2Key, encodedR2Key, r2Key, encodedR2Key, r2Key, encodedR2Key, r2Key, encodedR2Key],
+          };
+        }
+        return {
+          sql: `SELECT
+                  EXISTS(SELECT 1 FROM places WHERE cover_image = ?) OR
+                  EXISTS(SELECT 1 FROM user_wishlist WHERE cover_image = ?) OR
+                  EXISTS(SELECT 1 FROM reviews WHERE receipt_image = ?) OR
+                  EXISTS(SELECT 1 FROM reviews WHERE INSTR(photos_json, ?) > 0) AS is_used`,
+          args: [url, url, url, url],
+        };
+      }),
       'read'
     );
     uniqueBlobUrls.forEach((url, idx) => {
@@ -2215,7 +2233,7 @@ export async function updatePlace(
     if (statements.length > 0) await client.batch(statements, 'write');
 
     const replacedCovers = [existingCover, prevWishCover, ...extraWishlistCovers].filter(
-      (url) => url && url !== cleanCoverImage
+      (url) => url && !isSameStoredImageUrl(url, cleanCoverImage)
     );
     if (replacedCovers.length > 0) {
       await cleanupUnreferencedBlobs(client, replacedCovers);
@@ -3587,8 +3605,8 @@ export async function updateReviewInPlace(
   const shouldRefreshCover =
     Boolean(currentCover) &&
     currentCoverOwner === reviewOwnerId &&
-    existingPhotos.includes(currentCover) &&
-    !photos.includes(currentCover);
+    existingPhotos.some((p) => isSameStoredImageUrl(p, currentCover)) &&
+    !photos.some((p) => isSameStoredImageUrl(p, currentCover));
 
   const photosHashesJson = computeStoredPhotoListMeta(photos);
   const receiptImageHash = computeStoredImageMeta(receiptImage);
@@ -3657,8 +3675,10 @@ export async function updateReviewInPlace(
 
   const place = await recomputePlaceAggregates(client, placeId, now);
 
-  const removedBlobCandidates: string[] = existingPhotos.filter((p) => !photos.includes(p));
-  if (existingReceipt && existingReceipt !== receiptImage) {
+  const removedBlobCandidates: string[] = existingPhotos.filter(
+    (p) => !photos.some((next) => isSameStoredImageUrl(p, next))
+  );
+  if (existingReceipt && !isSameStoredImageUrl(existingReceipt, receiptImage)) {
     removedBlobCandidates.push(existingReceipt);
   }
   if (shouldRefreshCover && currentCover) {
@@ -3734,7 +3754,7 @@ export async function deleteReviewFromPlace(
   const shouldClearCover =
     Boolean(currentCover) &&
     currentCoverOwner === reviewOwnerId &&
-    deletedPhotos.includes(currentCover);
+    deletedPhotos.some((p) => isSameStoredImageUrl(p, currentCover));
 
   const deleteStmts = [
     { sql: `DELETE FROM review_likes WHERE review_id = ?`, args: [reviewId] },

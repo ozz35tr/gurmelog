@@ -1721,16 +1721,21 @@ export default function App() {
   }|${bestInAreaActive ? 'best1' : 'best0'}|${userCoords ? 'loc1' : 'loc0'}|${sortField}|${sortDir}|${listDensity}`;
 
   const handleExport = async () => {
-    const payload = await exportBackup(actor);
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `gurme-log-yedek-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setNotice('Yedek dosyası indirildi.');
-    window.setTimeout(() => setNotice(null), 2500);
+    try {
+      const payload = await exportBackup(actor);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gurme-log-yedek-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice('Yedek dosyası indirildi.');
+      window.setTimeout(() => setNotice(null), 2500);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Yedek indirilemedi.');
+      window.setTimeout(() => setNotice(null), 3500);
+    }
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {

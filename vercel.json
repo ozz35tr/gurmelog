@@ -28,7 +28,7 @@
       ]
     },
     {
-      "source": "/(favicon\\.ico|apple-touch-icon.*\\.png|pwa-.*\\.png|gurme-.*\\.png)",
+      "source": "/(favicon\\.ico|og-image\\.png|apple-touch-icon.*\\.png|pin-taste-.*\\.png|pwa-.*\\.png|gurme-.*\\.png)",
       "headers": [
         {
           "key": "Cache-Control",

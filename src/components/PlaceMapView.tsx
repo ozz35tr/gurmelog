@@ -1142,6 +1142,8 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                   <ResilientImage
                     src={selectedEntry.place.coverImage}
                     alt={selectedEntry.place.name}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onPermanentError={() => setPreviewImgError(true)}
                     className="w-full h-full object-cover"
@@ -1441,6 +1443,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                             src={item.place.coverImage}
                             alt=""
                             loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             showRetryFallback
                             className="w-full h-full object-cover"

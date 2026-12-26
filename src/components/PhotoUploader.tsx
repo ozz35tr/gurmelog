@@ -1,11 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ClipboardPaste, ImagePlus, Loader2, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import {
-  compressAndUploadImageFile,
-  compressImageFile,
-  resolveDisplayImageUrl,
-} from '../lib/imageUtils';
+import { compressAndUploadImageFile, compressImageFile } from '../lib/imageUtils';
+import { ResilientImage } from './ResilientImage';
 import { STORAGE_LIMITS } from '../types/place';
 
 interface PhotoUploaderProps {
@@ -203,10 +200,13 @@ export const PhotoUploader: React.FC<PhotoUploaderProps> = ({
               key={idx}
               className="relative aspect-[4/3] rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface-subtle)]"
             >
-              <img
-                src={resolveDisplayImageUrl(src)}
+              <ResilientImage
+                src={src}
                 alt={`Yüklenen fotoğraf ${idx + 1}`}
                 referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                showRetryFallback
                 className="w-full h-full object-cover"
               />
               <button

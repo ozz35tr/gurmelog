@@ -281,10 +281,14 @@ export async function uploadImageBlobToServer(blob: Blob, ext = 'webp'): Promise
   if (!res.ok) {
     throw new Error(payload?.error || `Görsel yüklenemedi (HTTP ${res.status}).`);
   }
-  if (!payload?.url || typeof payload.url !== 'string' || !/^https?:\/\//i.test(payload.url)) {
+  if (!payload?.url || typeof payload.url !== 'string') {
     throw new Error('Sunucudan geçerli bir görsel bağlantısı alınamadı.');
   }
-  return payload.url;
+  const resolvedUrl = resolveDisplayImageUrl(payload.url);
+  if (!resolvedUrl || !/^https?:\/\//i.test(resolvedUrl)) {
+    throw new Error('Sunucudan geçerli bir görsel bağlantısı alınamadı.');
+  }
+  return resolvedUrl;
 }
 
 export async function compressAndUploadImageFile(file: File): Promise<string> {
@@ -297,35 +301,178 @@ export async function compressAndUploadImageDataUrl(dataUrl: string): Promise<st
   return uploadImageBlobToServer(blob, ext);
 }
 
-const R2_PROXY_KEY_PATTERN =
+export const DEFAULT_MEDIA_BASE_URL = 'https://media.gurmelog.com';
+
+const R2_PUBLIC_KEY_PATTERN =
   /^places\/[a-zA-Z0-9_-]{1,64}\/[a-zA-Z0-9._-]{1,128}\.(webp|jpg|jpeg|png|gif)$/i;
 
-/**
- * Rewrites shared *.r2.dev public URLs to same-origin /api/image?r2=<key>
- * so Turkish mobile carriers that block/filter r2.dev still render photos.
- * Custom domains and Vercel Blob URLs are returned unchanged.
- */
-export function resolveDisplayImageUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || !trimmed.startsWith('https://')) {
-    return trimmed;
-  }
+const KNOWN_APP_ORIGINS = new Set(['https://www.gurmelog.com', 'https://gurmelog.com']);
+
+function normalizeMediaBaseUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_MEDIA_BASE_URL;
+  const trimmed = raw.trim().replace(/^["']+|["']+$/g, '').replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_MEDIA_BASE_URL;
   try {
     const parsed = new URL(trimmed);
-    if (!parsed.hostname.toLowerCase().endsWith('.r2.dev')) {
-      return trimmed;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      host.endsWith('.r2.dev') ||
+      KNOWN_APP_ORIGINS.has(parsed.origin.toLowerCase()) ||
+      parsed.pathname.toLowerCase().startsWith('/api/image')
+    ) {
+      return DEFAULT_MEDIA_BASE_URL;
     }
-    const rawKey = parsed.pathname.replace(/^\/+/, '');
-    if (!rawKey) return trimmed;
-    const decodedKey = rawKey
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return DEFAULT_MEDIA_BASE_URL;
+  }
+}
+
+export const MEDIA_BASE_URL = normalizeMediaBaseUrl(
+  import.meta.env.VITE_MEDIA_BASE_URL as string | undefined
+);
+
+const MEDIA_BASE_PARSED = (() => {
+  try {
+    const parsed = new URL(MEDIA_BASE_URL);
+    return {
+      origin: parsed.origin.toLowerCase(),
+      basePath: parsed.pathname.replace(/\/+$/, ''),
+    };
+  } catch {
+    return { origin: 'https://media.gurmelog.com', basePath: '' };
+  }
+})();
+
+function decodeSafeR2ObjectKey(rawKey: string): string | null {
+  const cleaned = rawKey.replace(/^\/+/, '').trim();
+  if (!cleaned) return null;
+  try {
+    const decoded = cleaned
       .split('/')
       .map((seg) => decodeURIComponent(seg))
       .join('/');
-    if (!R2_PROXY_KEY_PATTERN.test(decodedKey)) {
-      return trimmed;
+    if (
+      !decoded ||
+      decoded.includes('..') ||
+      decoded.includes('\\') ||
+      !R2_PUBLIC_KEY_PATTERN.test(decoded)
+    ) {
+      return null;
     }
-    return `/api/image?r2=${encodeURIComponent(decodedKey)}`;
+    return decoded;
   } catch {
-    return trimmed;
+    return null;
   }
+}
+
+export function buildDirectMediaUrl(objectKey: string): string | null {
+  const safeKey = decodeSafeR2ObjectKey(objectKey);
+  if (!safeKey) return null;
+  const encodedPath = safeKey
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${MEDIA_BASE_URL}/${encodedPath}`;
+}
+
+export function extractPublicR2Key(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  // 1) Relative legacy proxy path: /api/image?r2=places%2F...
+  if (trimmed.startsWith('/api/image?')) {
+    try {
+      const parsed = new URL(trimmed, 'https://local.invalid');
+      if (parsed.pathname !== '/api/image') return null;
+      const r2Param = parsed.searchParams.get('r2');
+      return r2Param ? decodeSafeR2ObjectKey(r2Param) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    const originLower = parsed.origin.toLowerCase();
+    const hostLower = parsed.hostname.toLowerCase();
+
+    // 2) Absolute legacy proxy URL on app / Vercel preview / Cloud Run dev domains
+    const isAppOrigin =
+      KNOWN_APP_ORIGINS.has(originLower) ||
+      hostLower.endsWith('.vercel.app') ||
+      hostLower.endsWith('.run.app') ||
+      (typeof window !== 'undefined' && originLower === window.location.origin.toLowerCase());
+    if (isAppOrigin && parsed.pathname === '/api/image') {
+      const r2Param = parsed.searchParams.get('r2');
+      return r2Param ? decodeSafeR2ObjectKey(r2Param) : null;
+    }
+
+    if (protocol !== 'https:') {
+      return null;
+    }
+
+    // 3) Legacy shared *.r2.dev public URLs
+    if (hostLower.endsWith('.r2.dev')) {
+      return decodeSafeR2ObjectKey(parsed.pathname);
+    }
+
+    // 4) Configured custom media domain (e.g., https://media.gurmelog.com/places/...)
+    if (originLower === MEDIA_BASE_PARSED.origin) {
+      const prefix = MEDIA_BASE_PARSED.basePath ? `${MEDIA_BASE_PARSED.basePath}/` : '/';
+      if (!parsed.pathname.startsWith(prefix)) return null;
+      return decodeSafeR2ObjectKey(parsed.pathname.slice(prefix.length));
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves public Cloudflare R2 image URLs (*.r2.dev and legacy /api/image?r2=...)
+ * directly to the configured custom media domain (VITE_MEDIA_BASE_URL, default
+ * https://media.gurmelog.com) so image traffic bypasses Vercel Serverless Functions.
+ * Legacy DB base64 endpoints (/api/image?kind=...), Vercel Blob URLs, inline data URLs,
+ * and third-party external URLs are returned unchanged.
+ */
+export function resolveDisplayImageUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const r2Key = extractPublicR2Key(trimmed);
+  if (r2Key) {
+    return buildDirectMediaUrl(r2Key) || trimmed;
+  }
+  return trimmed;
+}
+
+/**
+ * Returns a canonical dedupe key so identical photos stored under legacy *.r2.dev,
+ * /api/image?r2=..., and https://media.gurmelog.com/... collapse to one entry.
+ */
+export function getCanonicalImageDedupeKey(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const r2Key = extractPublicR2Key(trimmed);
+  if (r2Key) {
+    return `r2:${r2Key}`;
+  }
+  if (trimmed.startsWith('/api/image?')) {
+    try {
+      const parsed = new URL(trimmed, 'https://local.invalid');
+      const v = parsed.searchParams.get('v');
+      if (v) return `v:${v}`;
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed;
 }

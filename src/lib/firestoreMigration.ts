@@ -134,7 +134,7 @@ function mapRawReview(id: string, placeId: string, data: DocumentData): ReviewIt
 }
 
 export async function fetchTursoMigrationStatus(): Promise<TursoStatusSummary> {
-  return apiRequest<TursoStatusSummary>('/api/migrate', { method: 'GET' });
+  return apiRequest<TursoStatusSummary>('/api/migrate', { method: 'GET', requireAuth: true });
 }
 
 export async function scanFirestoreForMigration(
