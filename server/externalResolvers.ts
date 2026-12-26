@@ -1359,6 +1359,134 @@ function buildSearchQueryText(params: {
   return parts.join(' ').trim();
 }
 
+export type GooglePlacesErrorCode =
+  | 'billing'
+  | 'quota'
+  | 'rate_limit'
+  | 'api_key_referrer'
+  | 'api_key_restriction'
+  | 'api_disabled'
+  | 'invalid_key'
+  | 'permission'
+  | 'other';
+
+interface GoogleApiErrorDetail {
+  reason?: string;
+  domain?: string;
+  metadata?: Record<string, unknown>;
+}
+
+async function parseGooglePlacesApiError(
+  response: Response,
+  fallbackPrefix: string
+): Promise<{ message: string; errorCode: GooglePlacesErrorCode }> {
+  let rawMsg = '';
+  let rpcStatus = '';
+  let reason = '';
+
+  try {
+    const errJson = (await response.json()) as {
+      error?: {
+        message?: string;
+        status?: string;
+        details?: GoogleApiErrorDetail[];
+      };
+    };
+    rawMsg = typeof errJson?.error?.message === 'string' ? errJson.error.message.trim() : '';
+    rpcStatus = typeof errJson?.error?.status === 'string' ? errJson.error.status.trim() : '';
+    if (Array.isArray(errJson?.error?.details)) {
+      const withReason = errJson.error.details.find(
+        (d) => d && typeof d.reason === 'string' && d.reason.trim().length > 0
+      );
+      if (withReason?.reason) {
+        reason = withReason.reason.trim();
+      }
+    }
+  } catch {
+    // keep defaults
+  }
+
+  const combined = `${reason} ${rpcStatus} ${rawMsg}`.toUpperCase();
+
+  if (
+    response.status === 429 ||
+    combined.includes('RATE_LIMIT_EXCEEDED') ||
+    combined.includes('QUOTA_EXCEEDED') ||
+    combined.includes('RESOURCE_EXHAUSTED')
+  ) {
+    const detailSuffix = rawMsg ? ` (${rawMsg.slice(0, 140)})` : '';
+    return {
+      errorCode: 'rate_limit',
+      message: `Google Places anlık/günlük kota sınırına (429) takıldı${detailSuffix}`,
+    };
+  }
+
+  if (
+    reason === 'BILLING_DISABLED' ||
+    combined.includes('BILLING_DISABLED') ||
+    combined.includes('BILLING NOT ENABLED') ||
+    combined.includes('MUST ENABLE BILLING')
+  ) {
+    const detailSuffix = rawMsg ? ` — ${rawMsg.slice(0, 140)}` : '';
+    return {
+      errorCode: 'billing',
+      message: `Google Cloud Billing bu API anahtarının bağlı olduğu projede etkin görünmüyor (${reason || 'BILLING_DISABLED'})${detailSuffix}`,
+    };
+  }
+
+  if (
+    reason === 'API_KEY_HTTP_REFERRER_BLOCKED' ||
+    combined.includes('REFERRER_BLOCKED') ||
+    combined.includes('REFERER') && combined.includes('BLOCKED')
+  ) {
+    return {
+      errorCode: 'api_key_referrer',
+      message: `API anahtarında HTTP referrer (alan adı) kısıtlaması olduğu için sunucu isteği reddedildi (403 ${reason || 'API_KEY_HTTP_REFERRER_BLOCKED'}). Sunucu tarafı için kısıtlaması "None" veya yalnızca Places API (New) kısıtlı bir GOOGLE_MAPS_API_KEY tanımlanmalı.`,
+    };
+  }
+
+  if (reason === 'API_KEY_IP_ADDRESS_BLOCKED' || combined.includes('IP_ADDRESS_BLOCKED')) {
+    return {
+      errorCode: 'api_key_restriction',
+      message: `API anahtarında IP kısıtlaması olduğu için sunucu isteği reddedildi (403 ${reason || 'API_KEY_IP_ADDRESS_BLOCKED'}). Vercel sunucu IP'leri dinamik olduğu için IP kısıtlaması kaldırılmalı.`,
+    };
+  }
+
+  if (reason === 'API_KEY_SERVICE_BLOCKED' || combined.includes('SERVICE_BLOCKED')) {
+    return {
+      errorCode: 'api_key_restriction',
+      message: `Bu API anahtarında Places API (New) izni kapalı (403 ${reason || 'API_KEY_SERVICE_BLOCKED'}). Google Cloud Console → API keys → API restrictions bölümünde "Places API (New)" işaretlenmeli.`,
+    };
+  }
+
+  if (reason === 'SERVICE_DISABLED' || combined.includes('HAS NOT BEEN USED IN PROJECT') || combined.includes('IS DISABLED')) {
+    return {
+      errorCode: 'api_disabled',
+      message: `Places API (New) bu API anahtarının projesinde etkinleştirilmemiş (403 ${reason || 'SERVICE_DISABLED'}).${rawMsg ? ` — ${rawMsg.slice(0, 120)}` : ''}`,
+    };
+  }
+
+  if (reason === 'API_KEY_INVALID' || combined.includes('API KEY NOT VALID')) {
+    return {
+      errorCode: 'invalid_key',
+      message: `Google Maps API anahtarı geçersiz görünüyor (${reason || response.status}).`,
+    };
+  }
+
+  if (response.status === 403 || rpcStatus === 'PERMISSION_DENIED') {
+    const tag = reason || rpcStatus || '403';
+    return {
+      errorCode: 'permission',
+      message: `Google Places API erişim hatası (${tag}): ${rawMsg || 'Yetki veya API kısıtlaması.'}`,
+    };
+  }
+
+  return {
+    errorCode: 'other',
+    message: rawMsg || `${fallbackPrefix} (${response.status}).`,
+  };
+}
+
 async function searchPlacesWithGooglePlacesApi(params: {
   apiKey: string;
   textQuery: string;
@@ -1372,6 +1500,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
   status: number;
   candidates: AutoFillPlaceCandidate[];
   errorMessage?: string;
+  errorCode?: GooglePlacesErrorCode;
   quotaExceeded?: boolean;
 }> {
   const quota = await reserveGooglePlacesQuota('google_places_text');
@@ -1381,6 +1510,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
       status: 429,
       candidates: [],
       errorMessage: quota.message,
+      errorCode: 'quota',
       quotaExceeded: true,
     };
   }
@@ -1454,23 +1584,17 @@ async function searchPlacesWithGooglePlacesApi(params: {
     if (response.status === 403 || response.status === 429 || response.status >= 500) {
       await releaseGooglePlacesQuota('google_places_text', quota.monthKey);
     }
-    let message = `Google Places araması başarısız oldu (${response.status}).`;
-    try {
-      const errJson = (await response.json()) as {
-        error?: { message?: string; status?: string };
-      };
-      const rawMsg = errJson?.error?.message || '';
-      if (response.status === 429) {
-        message = 'Google Places arama kotası aşıldı. Lütfen biraz sonra tekrar deneyin.';
-      } else if (response.status === 403) {
-        message = `Google Places API erişim hatası: ${rawMsg || 'Yetki veya API kısıtlaması.'}`;
-      } else if (rawMsg) {
-        message = rawMsg;
-      }
-    } catch {
-      // keep default message
-    }
-    return { ok: false, status: response.status, candidates: [], errorMessage: message };
+    const parsedErr = await parseGooglePlacesApiError(
+      response,
+      'Google Places araması başarısız oldu'
+    );
+    return {
+      ok: false,
+      status: response.status,
+      candidates: [],
+      errorMessage: parsedErr.message,
+      errorCode: parsedErr.errorCode,
+    };
   }
 
   const data = (await response.json()) as { places?: GooglePlacesTextSearchPlace[] };
@@ -2398,6 +2522,7 @@ async function searchNearbyWithGooglePlacesApi(params: {
   status: number;
   candidates: AutoFillPlaceCandidate[];
   errorMessage?: string;
+  errorCode?: GooglePlacesErrorCode;
   quotaExceeded?: boolean;
 }> {
   const quota = await reserveGooglePlacesQuota('google_places_nearby');
@@ -2407,6 +2532,7 @@ async function searchNearbyWithGooglePlacesApi(params: {
       status: 429,
       candidates: [],
       errorMessage: quota.message,
+      errorCode: 'quota',
       quotaExceeded: true,
     };
   }
@@ -2468,18 +2594,17 @@ async function searchNearbyWithGooglePlacesApi(params: {
     if (response.status === 403 || response.status === 429 || response.status >= 500) {
       await releaseGooglePlacesQuota('google_places_nearby', quota.monthKey);
     }
-    let message = `Google Places yakın arama başarısız oldu (${response.status}).`;
-    try {
-      const errJson = (await response.json()) as { error?: { message?: string } };
-      if (response.status === 429) {
-        message = 'Google Places arama kotası aşıldı.';
-      } else if (errJson?.error?.message) {
-        message = errJson.error.message;
-      }
-    } catch {
-      // keep default message
-    }
-    return { ok: false, status: response.status, candidates: [], errorMessage: message };
+    const parsedErr = await parseGooglePlacesApiError(
+      response,
+      'Google Places yakın arama başarısız oldu'
+    );
+    return {
+      ok: false,
+      status: response.status,
+      candidates: [],
+      errorMessage: parsedErr.message,
+      errorCode: parsedErr.errorCode,
+    };
   }
 
   const data = (await response.json()) as { places?: GooglePlacesTextSearchPlace[] };
@@ -2853,6 +2978,8 @@ export interface PlacePhoneLookupResult {
   matchedName?: string;
   matchedArea?: string;
   error?: string;
+  errorCode?: GooglePlacesErrorCode;
+  errorStatus?: number;
 }
 
 function isPhoneLookupCandidateMatch(params: {
@@ -3001,13 +3128,21 @@ export async function lookupPhoneForPlaceRecord(input: {
   }
 
   let diagnosticError = '';
+  let diagnosticErrorCode: GooglePlacesErrorCode | undefined;
+  let diagnosticErrorStatus: number | undefined;
 
   // 1) Google Places API (New) — skipped when user chooses billing-free mode
-  const googleMapsApiKey =
-    process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const serverMapsKey = process.env.GOOGLE_MAPS_API_KEY?.trim() || '';
+  const clientMapsKey = process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const googleMapsApiKey = serverMapsKey || clientMapsKey;
+  const usingClientFallbackKey = !serverMapsKey && Boolean(clientMapsKey);
+
   if (!input.skipGooglePlaces && googleMapsApiKey && cleanName) {
     if (Date.now() < googlePlacesCooldownUntil) {
-      diagnosticError = 'Google Places arama kotası geçici olarak beklemede (429).';
+      diagnosticError =
+        'Google Places anlık kota koruması (429) nedeniyle geçici olarak beklemede. Biraz sonra tekrar deneyin.';
+      diagnosticErrorCode = 'rate_limit';
+      diagnosticErrorStatus = 429;
     } else {
       try {
         const textQuery = [cleanName, cleanArea].filter(Boolean).join(' ');
@@ -3049,14 +3184,25 @@ export async function lookupPhoneForPlaceRecord(input: {
           if (placesLookup.status === 429 && !placesLookup.quotaExceeded) {
             googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
           }
-          diagnosticError = (
-            placesLookup.errorMessage || `Google Places hatası (${placesLookup.status}).`
-          ).slice(0, 180);
+          diagnosticErrorCode = placesLookup.errorCode || (placesLookup.quotaExceeded ? 'quota' : 'other');
+          diagnosticErrorStatus = placesLookup.status;
+          let msg = placesLookup.errorMessage || `Google Places hatası (${placesLookup.status}).`;
+          if (
+            usingClientFallbackKey &&
+            (diagnosticErrorCode === 'api_key_referrer' ||
+              diagnosticErrorCode === 'api_key_restriction' ||
+              diagnosticErrorCode === 'billing' ||
+              diagnosticErrorCode === 'api_disabled')
+          ) {
+            msg = `${msg} (Not: Sunucuda GOOGLE_MAPS_API_KEY tanımlı olmadığı için VITE_GOOGLE_MAPS_API_KEY kullanıldı.)`;
+          }
+          diagnosticError = msg.slice(0, 320);
         }
       } catch (err) {
+        diagnosticErrorCode = 'other';
         diagnosticError = (
           err instanceof Error ? `Google Places isteği başarısız: ${err.message}` : 'Google Places isteği başarısız.'
-        ).slice(0, 180);
+        ).slice(0, 220);
       }
     }
   }
@@ -3161,6 +3307,8 @@ export async function lookupPhoneForPlaceRecord(input: {
     phone: '',
     source: 'none',
     ...(diagnosticError ? { error: diagnosticError } : {}),
+    ...(diagnosticErrorCode ? { errorCode: diagnosticErrorCode } : {}),
+    ...(typeof diagnosticErrorStatus === 'number' ? { errorStatus: diagnosticErrorStatus } : {}),
   };
 }
 

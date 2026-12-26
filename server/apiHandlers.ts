@@ -571,12 +571,22 @@ export async function handleAdminPhones(
         listPlacesMissingPhone(),
         getGooglePlacesMonthlyQuotaStatus(),
       ]);
-      const googlePlacesConfigured = Boolean(
-        process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()
-      );
+      const serverKeyConfigured = Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim());
+      const clientFallbackConfigured = Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim());
+      const googlePlacesConfigured = serverKeyConfigured || clientFallbackConfigured;
+      const googlePlacesKeySource: 'server' | 'client_fallback' | 'none' = serverKeyConfigured
+        ? 'server'
+        : clientFallbackConfigured
+          ? 'client_fallback'
+          : 'none';
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Vary', 'Authorization');
-      sendJson(res, 200, { ...data, googlePlacesConfigured, googlePlacesQuota });
+      sendJson(res, 200, {
+        ...data,
+        googlePlacesConfigured,
+        googlePlacesKeySource,
+        googlePlacesQuota,
+      });
       return;
     }
 
@@ -617,6 +627,8 @@ export async function handleAdminPhones(
           matchedName?: string;
           matchedArea?: string;
           error?: string;
+          errorCode?: string;
+          errorStatus?: number;
         }> = [];
 
         const concurrency = 3;

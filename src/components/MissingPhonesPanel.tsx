@@ -15,6 +15,8 @@ import {
   applyMissingPhones,
   fetchMissingPhonePlaces,
   lookupMissingPhonesBatch,
+  type GooglePlacesErrorCode,
+  type GooglePlacesKeySource,
   type GooglePlacesMonthlyQuota,
   type MissingPhonePlace,
   type PhoneLookupResult,
@@ -85,16 +87,63 @@ function buildGoogleSearchUrl(place: MissingPhonePlace): string {
   return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
 
+type FallbackReason = 'quota' | 'billing' | 'rate_limit' | 'config';
+
 function isQuotaExhaustedMessage(message?: string): boolean {
   if (!message) return false;
   return /ayki ücretsiz Google Places|ücret oluşmaması/i.test(message);
 }
 
-function isBlockingGoogleError(message?: string): boolean {
-  if (!message) return false;
-  return /403|429|kotası|erişim hatası|Permission denied|API key|kısıtlama|billing|ücret oluşmaması/i.test(
-    message
-  );
+function classifyGoogleFallbackReason(result?: Pick<PhoneLookupResult, 'error' | 'errorCode' | 'errorStatus'>): FallbackReason | null {
+  if (!result) return null;
+  const code: GooglePlacesErrorCode | undefined = result.errorCode;
+  const msg = result.error || '';
+
+  if (code === 'quota' || isQuotaExhaustedMessage(msg)) {
+    return 'quota';
+  }
+  if (code === 'billing') {
+    return 'billing';
+  }
+  if (code === 'rate_limit' || result.errorStatus === 429) {
+    return 'rate_limit';
+  }
+  if (
+    code === 'api_key_referrer' ||
+    code === 'api_key_restriction' ||
+    code === 'api_disabled' ||
+    code === 'invalid_key' ||
+    code === 'permission' ||
+    result.errorStatus === 403
+  ) {
+    return 'config';
+  }
+
+  // Fallback for responses without structured errorCode
+  if (!msg) return null;
+  if (/BILLING_DISABLED|billing not enabled|must enable billing|Cloud Billing/i.test(msg)) {
+    return 'billing';
+  }
+  if (/429|RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|QUOTA_EXCEEDED|kotası/i.test(msg)) {
+    return 'rate_limit';
+  }
+  if (/403|erişim hatası|Permission denied|API key|API_KEY_|SERVICE_DISABLED|REFERRER|kısıtlama/i.test(msg)) {
+    return 'config';
+  }
+  return null;
+}
+
+function buildFallbackSummaryText(reason: FallbackReason): string {
+  switch (reason) {
+    case 'quota':
+      return 'Aylık ücretsiz Google Places kotasına ulaşıldığı için ücretsiz kaynaklar kullanıldı.';
+    case 'billing':
+      return 'Google Cloud Billing hatası döndüğü için ücretsiz kaynaklar kullanıldı.';
+    case 'rate_limit':
+      return 'Google Places anlık/günlük kota sınırına (429) takıldığı için ücretsiz kaynaklar kullanıldı.';
+    case 'config':
+      return 'Google Places API anahtarı/erişim kısıtlaması (403) nedeniyle ücretsiz kaynaklar kullanıldı.';
+  }
 }
 
 export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
@@ -108,9 +157,11 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
   const [places, setPlaces] = useState<MissingPhonePlace[]>([]);
   const [totalPlaces, setTotalPlaces] = useState(0);
   const [googlePlacesConfigured, setGooglePlacesConfigured] = useState(true);
+  const [googlePlacesKeySource, setGooglePlacesKeySource] = useState<GooglePlacesKeySource | undefined>(undefined);
   const [quota, setQuota] = useState<GooglePlacesMonthlyQuota | null>(null);
   const [freeOnlyMode, setFreeOnlyMode] = useState(false);
-  const [autoSwitchedFree, setAutoSwitchedFree] = useState<'quota' | 'billing' | null>(null);
+  const [autoSwitchedFree, setAutoSwitchedFree] = useState<FallbackReason | null>(null);
+  const [autoSwitchedDetail, setAutoSwitchedDetail] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -147,11 +198,13 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
       setPlaces(data.places);
       setTotalPlaces(data.totalPlaces);
       setGooglePlacesConfigured(data.googlePlacesConfigured);
+      setGooglePlacesKeySource(data.googlePlacesKeySource);
       if (data.googlePlacesQuota) {
         setQuota(data.googlePlacesQuota);
         if (data.googlePlacesQuota.textRemaining <= 0) {
           setFreeOnlyMode(true);
           setAutoSwitchedFree('quota');
+          setAutoSwitchedDetail(null);
         }
       }
       if (!data.googlePlacesConfigured) {
@@ -217,7 +270,7 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
             source: found?.source ?? 'none',
             matchedName: found?.matchedName,
             matchedArea: found?.matchedArea,
-            error: found?.error && !isBlockingGoogleError(found.error) ? found.error : undefined,
+            error: found?.error || undefined,
           };
         }
         return next;
@@ -268,31 +321,35 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
         setQuota(googlePlacesQuota);
       }
       const matched = applyLookupResults([place], results);
-      const firstError = results[0]?.error;
+      const firstResult = results[0];
+      const firstError = firstResult?.error;
       const quotaExhausted =
         isQuotaExhaustedMessage(firstError) ||
+        firstResult?.errorCode === 'quota' ||
         (googlePlacesQuota ? googlePlacesQuota.textRemaining <= 0 : false);
-      if (quotaExhausted) {
+      const fallbackReason = quotaExhausted
+        ? 'quota'
+        : classifyGoogleFallbackReason(firstResult);
+
+      if (fallbackReason) {
         setFreeOnlyMode(true);
-        setAutoSwitchedFree('quota');
-      } else if (isBlockingGoogleError(firstError)) {
-        setFreeOnlyMode(true);
-        setAutoSwitchedFree('billing');
+        setAutoSwitchedFree(fallbackReason);
+        setAutoSwitchedDetail(firstError || null);
       }
       if (matched > 0) {
         setFeedback({
           tone: 'success',
           text: `"${place.name}" için telefon numarası bulundu. Kontrol edip kaydedebilirsiniz.`,
         });
-      } else if (quotaExhausted) {
+      } else if (fallbackReason === 'quota') {
         setFeedback({
           tone: 'warning',
           text: `Bu ayki ücretsiz Google Places kotası dolduğu için ücretsiz kaynaklar denendi ancak "${place.name}" bulunamadı. "Ara" ile elle ekleyebilirsiniz.`,
         });
-      } else if (isBlockingGoogleError(firstError)) {
+      } else if (fallbackReason) {
         setFeedback({
           tone: 'warning',
-          text: `Google Places API Billing/erişim kapalı olduğu için ücretsiz kaynaklar (Google Maps + OpenStreetMap) denendi ancak "${place.name}" bulunamadı. "Ara" ile elle ekleyebilirsiniz.`,
+          text: `${buildFallbackSummaryText(fallbackReason)} "${place.name}" ücretsiz kaynaklarda bulunamadı.${firstError ? ` Ayrıntı: ${firstError}` : ''}`,
         });
       } else if (firstError) {
         setError(`${place.name}: ${firstError}`);
@@ -328,7 +385,8 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
     let matchedTotal = 0;
     let stopped = false;
     let skipGoogleForRun = freeOnlyMode;
-    let fellBackReason: 'quota' | 'billing' | null = null;
+    let fellBackReason: FallbackReason | null = null;
+    let fellBackDetail: string | null = null;
 
     try {
       for (let i = 0; i < listToScan.length; i += LOOKUP_BATCH_SIZE) {
@@ -353,31 +411,37 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
         const hitQuotaLimit =
           !skipGoogleForRun &&
           ((googlePlacesQuota && googlePlacesQuota.textRemaining <= 0) ||
-            results.some((item) => isQuotaExhaustedMessage(item.error)));
+            results.some(
+              (item) => item.errorCode === 'quota' || isQuotaExhaustedMessage(item.error)
+            ));
 
         if (hitQuotaLimit) {
           skipGoogleForRun = true;
           fellBackReason = 'quota';
+          fellBackDetail = null;
           setFreeOnlyMode(true);
           setAutoSwitchedFree('quota');
-        } else if (
-          !skipGoogleForRun &&
-          results.some((item) => !hasValidPhoneDigits(item.phone) && isBlockingGoogleError(item.error))
-        ) {
-          skipGoogleForRun = true;
-          fellBackReason = 'billing';
-          setFreeOnlyMode(true);
-          setAutoSwitchedFree('billing');
+          setAutoSwitchedDetail(null);
+        } else if (!skipGoogleForRun) {
+          const blockingItem = results.find(
+            (item) => !hasValidPhoneDigits(item.phone) && Boolean(classifyGoogleFallbackReason(item))
+          );
+          const reason = classifyGoogleFallbackReason(blockingItem);
+          if (reason && blockingItem) {
+            skipGoogleForRun = true;
+            fellBackReason = reason;
+            fellBackDetail = blockingItem.error || null;
+            setFreeOnlyMode(true);
+            setAutoSwitchedFree(reason);
+            setAutoSwitchedDetail(fellBackDetail);
+          }
         }
       }
 
       if (mountedRef.current) {
-        const freeNote =
-          fellBackReason === 'quota'
-            ? ' (Aylık ücretsiz Google Places kotasına ulaşıldığı için ücret oluşmaması adına kalanlar ücretsiz kaynaklarla tarandı.)'
-            : fellBackReason === 'billing'
-              ? ' (Google Places Billing/erişim kapalı olduğu için kalanlar ücretsiz kaynaklarla tarandı.)'
-              : '';
+        const freeNote = fellBackReason
+          ? ` (${buildFallbackSummaryText(fellBackReason)}${fellBackDetail ? ` Ayrıntı: ${fellBackDetail}` : ''})`
+          : '';
         if (stopped) {
           setFeedback({
             tone: matchedTotal > 0 ? 'success' : 'warning',
@@ -587,7 +651,10 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
                   disabled={scanning || saving || (quota !== null && quota.textRemaining <= 0)}
                   onChange={(e) => {
                     setFreeOnlyMode(e.target.checked);
-                    if (!e.target.checked) setAutoSwitchedFree(null);
+                    if (!e.target.checked) {
+                      setAutoSwitchedFree(null);
+                      setAutoSwitchedDetail(null);
+                    }
                   }}
                   className="h-3.5 w-3.5 rounded border-slate-300 dark:border-zinc-600 text-emerald-700 focus:ring-emerald-600 disabled:opacity-50"
                 />
@@ -649,10 +716,66 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
           {autoSwitchedFree === 'billing' && (
             <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>
+                  Google Cloud Billing bu API anahtarının projesinde etkin görünmediği için tarama{' '}
+                  <strong>ücretsiz moda</strong> alındı. Billing hesabını yeni bağladıysanız birkaç
+                  dakika bekleyip yeniden deneyin ve anahtarın aynı Cloud projesine ait olduğundan
+                  emin olun.
+                </p>
+                {autoSwitchedDetail && (
+                  <p className="font-mono text-[10px] opacity-90 break-words">
+                    {autoSwitchedDetail}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {autoSwitchedFree === 'rate_limit' && (
+            <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>
+                  Google Places API <strong>anlık/günlük kota sınırına (429)</strong> takıldığı için
+                  tarama geçici olarak <strong>ücretsiz moda</strong> alındı. Bu bir Billing hatası
+                  değildir.
+                </p>
+                {autoSwitchedDetail && (
+                  <p className="font-mono text-[10px] opacity-90 break-words">
+                    {autoSwitchedDetail}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {autoSwitchedFree === 'config' && (
+            <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>
+                  Google Places API <strong>erişim veya anahtar kısıtlaması (403)</strong> döndüğü
+                  için tarama <strong>ücretsiz moda</strong> alındı. Bu hata Billing kapalı anlamına
+                  gelmez; Google&apos;dan dönen gerçek neden aşağıdadır:
+                </p>
+                {autoSwitchedDetail && (
+                  <p className="font-mono text-[10px] opacity-90 break-words">
+                    {autoSwitchedDetail}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {googlePlacesConfigured && googlePlacesKeySource === 'client_fallback' && !autoSwitchedFree && (
+            <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                Google Cloud Billing bağlı olmadığı için tarama otomatik olarak{' '}
-                <strong>ücretsiz moda</strong> alındı (Google Maps bağlantıları + OpenStreetMap
-                Overpass &amp; Nominatim).
+                Sunucuda <code className="font-mono text-[10px]">GOOGLE_MAPS_API_KEY</code> tanımlı
+                değil; geçici olarak <code className="font-mono text-[10px]">VITE_GOOGLE_MAPS_API_KEY</code>{' '}
+                kullanılıyor. Bu anahtarda alan adı (HTTP referrer) kısıtlaması varsa sunucu
+                aramaları 403 hatası verebilir.
               </span>
             </div>
           )}

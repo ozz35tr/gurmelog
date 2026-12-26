@@ -2076,6 +2076,19 @@ export async function reviewPlaceEditSuggestion(
 
 export type PhoneLookupSource = 'google_places' | 'google_maps' | 'osm' | 'none';
 
+export type GooglePlacesErrorCode =
+  | 'billing'
+  | 'quota'
+  | 'rate_limit'
+  | 'api_key_referrer'
+  | 'api_key_restriction'
+  | 'api_disabled'
+  | 'invalid_key'
+  | 'permission'
+  | 'other';
+
+export type GooglePlacesKeySource = 'server' | 'client_fallback' | 'none';
+
 export interface MissingPhonePlace {
   id: string;
   name: string;
@@ -2095,6 +2108,8 @@ export interface PhoneLookupResult {
   matchedName?: string;
   matchedArea?: string;
   error?: string;
+  errorCode?: GooglePlacesErrorCode;
+  errorStatus?: number;
 }
 
 export interface GooglePlacesMonthlyQuota {
@@ -2111,6 +2126,7 @@ export interface MissingPhoneListResponse {
   missingCount: number;
   places: MissingPhonePlace[];
   googlePlacesConfigured: boolean;
+  googlePlacesKeySource?: GooglePlacesKeySource;
   googlePlacesQuota?: GooglePlacesMonthlyQuota;
 }
 
@@ -2130,6 +2146,7 @@ export async function fetchMissingPhonePlaces(): Promise<MissingPhoneListRespons
     missingCount: Math.max(0, Number(res.missingCount || 0)),
     places: Array.isArray(res.places) ? res.places : [],
     googlePlacesConfigured: Boolean(res.googlePlacesConfigured),
+    googlePlacesKeySource: res.googlePlacesKeySource,
     googlePlacesQuota: res.googlePlacesQuota,
   };
 }
