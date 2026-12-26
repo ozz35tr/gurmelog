@@ -2074,4 +2074,129 @@ export async function reviewPlaceEditSuggestion(
   return res;
 }
 
+export type PhoneLookupSource = 'google_places' | 'google_maps' | 'osm' | 'none';
 
+export interface MissingPhonePlace {
+  id: string;
+  name: string;
+  locationArea: string;
+  category: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+}
+
+export interface PhoneLookupResult {
+  placeId: string;
+  name: string;
+  locationArea: string;
+  phone: string;
+  source: PhoneLookupSource;
+  matchedName?: string;
+  matchedArea?: string;
+  error?: string;
+}
+
+export interface GooglePlacesMonthlyQuota {
+  monthKey: string;
+  limit: number;
+  textUsed: number;
+  textRemaining: number;
+  nearbyUsed: number;
+  nearbyRemaining: number;
+}
+
+export interface MissingPhoneListResponse {
+  totalPlaces: number;
+  missingCount: number;
+  places: MissingPhonePlace[];
+  googlePlacesConfigured: boolean;
+  googlePlacesQuota?: GooglePlacesMonthlyQuota;
+}
+
+export interface ApplyMissingPhonesResponse {
+  updatedCount: number;
+  skippedCount: number;
+  applied: Array<{ placeId: string; phone: string }>;
+}
+
+export async function fetchMissingPhonePlaces(): Promise<MissingPhoneListResponse> {
+  const res = await apiRequest<Partial<MissingPhoneListResponse>>('/api/admin?fn=phones', {
+    method: 'GET',
+    requireAuth: true,
+  });
+  return {
+    totalPlaces: Math.max(0, Number(res.totalPlaces || 0)),
+    missingCount: Math.max(0, Number(res.missingCount || 0)),
+    places: Array.isArray(res.places) ? res.places : [],
+    googlePlacesConfigured: Boolean(res.googlePlacesConfigured),
+    googlePlacesQuota: res.googlePlacesQuota,
+  };
+}
+
+export async function lookupMissingPhonesBatch(
+  placeIds: string[],
+  options?: { skipGooglePlaces?: boolean }
+): Promise<{
+  results: PhoneLookupResult[];
+  googlePlacesQuota?: GooglePlacesMonthlyQuota;
+}> {
+  const res = await apiRequest<{
+    results?: PhoneLookupResult[];
+    googlePlacesQuota?: GooglePlacesMonthlyQuota;
+  }>('/api/admin?fn=phones', {
+    method: 'POST',
+    body: {
+      action: 'lookup',
+      placeIds,
+      ...(options?.skipGooglePlaces ? { skipGooglePlaces: true } : {}),
+    },
+    requireAuth: true,
+  });
+  return {
+    results: Array.isArray(res.results) ? res.results : [],
+    googlePlacesQuota: res.googlePlacesQuota,
+  };
+}
+
+export async function applyMissingPhones(
+  updates: Array<{ placeId: string; phone: string }>
+): Promise<ApplyMissingPhonesResponse> {
+  const res = await apiRequest<Partial<ApplyMissingPhonesResponse>>('/api/admin?fn=phones', {
+    method: 'POST',
+    body: {
+      action: 'apply',
+      updates,
+    },
+    requireAuth: true,
+  });
+
+  const applied = Array.isArray(res.applied) ? res.applied : [];
+  const updatedCount = Math.max(0, Number(res.updatedCount || applied.length));
+  const skippedCount = Math.max(0, Number(res.skippedCount || 0));
+
+  if (updatedCount > 0 && applied.length > 0) {
+    markRecentServerMutation();
+    if (bootstrapState.data) {
+      const phoneMap = new Map(applied.map((item) => [item.placeId, item.phone]));
+      const now = Date.now();
+      const applyList = (list: PlaceItem[]) =>
+        list.map((place) => {
+          const nextPhone = phoneMap.get(place.id);
+          if (!nextPhone) return place;
+          return {
+            ...place,
+            phone: nextPhone,
+            updatedAt: now,
+          };
+        });
+      await persistBootstrapToCache(bootstrapState.uid, {
+        ...bootstrapState.data,
+        places: applyList(bootstrapState.data.places),
+        myWishlistPlaces: applyList(bootstrapState.data.myWishlistPlaces),
+      });
+    }
+  }
+
+  return { updatedCount, skippedCount, applied };
+}

@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   MessageSquareText,
+  Phone,
   RefreshCw,
   ShieldCheck,
   X,
@@ -13,12 +14,14 @@ import {
 import { formatFriendlyFirestoreError } from '../lib/firebase';
 import { fetchEditSuggestions, reviewPlaceEditSuggestion } from '../lib/tursoService';
 import { getCategoryLabel, type PlaceEditSuggestion } from '../types/place';
+import { MissingPhonesPanel } from './MissingPhonesPanel';
 
 interface EditSuggestionsModalProps {
   open: boolean;
   onClose: () => void;
   onOpenPlace?: (placeId: string) => void;
   onChanged?: (pendingCount: number) => void;
+  onPhonesUpdated?: (updates: Array<{ placeId: string; phone: string }>) => void;
 }
 
 function formatSuggestionTime(ts: number): string {
@@ -42,12 +45,16 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
   onClose,
   onOpenPlace,
   onChanged,
+  onPhonesUpdated,
 }) => {
+  const [tab, setTab] = useState<'suggestions' | 'phones'>('suggestions');
   const [items, setItems] = useState<PlaceEditSuggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actingId, setActingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [missingPhoneCount, setMissingPhoneCount] = useState<number | null>(null);
+  const [phonesBusy, setPhonesBusy] = useState(false);
 
   const loadSuggestions = async () => {
     setLoading(true);
@@ -72,13 +79,15 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !actingId && !phonesBusy) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, actingId, phonesBusy]);
 
   if (!open) return null;
+
+  const isAnyBusy = Boolean(actingId) || phonesBusy;
 
   const handleDecision = async (suggestion: PlaceEditSuggestion, decision: 'approve' | 'reject') => {
     if (actingId) return;
@@ -109,10 +118,10 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
       aria-labelledby="edit-suggestions-title"
       className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !actingId) onClose();
+        if (e.target === e.currentTarget && !isAnyBusy) onClose();
       }}
     >
-      <div className="w-full sm:max-w-lg max-h-[86dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)]">
+      <div className="w-full sm:max-w-xl max-h-[86dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[var(--app-surface)] border border-[var(--app-border)] shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)]">
         <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[var(--app-border)] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
@@ -121,23 +130,27 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
                 id="edit-suggestions-title"
                 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate"
               >
-                Bekleyen Düzenleme Önerileri
+                Yönetim Paneli
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                Kilitli mekân türü ve ürün çeşidi değişiklik talepleri
+                {tab === 'suggestions'
+                  ? 'Kilitli mekân türü ve ürün çeşidi değişiklik talepleri'
+                  : 'Eksik telefon numaralarını tara, doğrula ve kaydet'}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => void loadSuggestions()}
-              disabled={loading || Boolean(actingId)}
-              aria-label="Yenile"
-              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+            {tab === 'suggestions' && (
+              <button
+                type="button"
+                onClick={() => void loadSuggestions()}
+                disabled={loading || Boolean(actingId)}
+                aria-label="Yenile"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:bg-[var(--app-surface-subtle)] disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -149,6 +162,59 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
           </div>
         </div>
 
+        <div className="grid grid-cols-2 gap-1.5 px-4 py-2 border-b border-[var(--app-border)] bg-[var(--app-surface-soft)] shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('suggestions')}
+            className={`min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              tab === 'suggestions'
+                ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 border border-[var(--app-border)] shadow-2xs'
+                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Öneriler</span>
+            {items.length > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                {items.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('phones')}
+            className={`min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              tab === 'phones'
+                ? 'bg-[var(--app-surface)] text-slate-900 dark:text-zinc-100 border border-[var(--app-border)] shadow-2xs'
+                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Phone className="w-3.5 h-3.5" />
+            <span>Eksik Telefonlar</span>
+            {missingPhoneCount !== null && (
+              <span
+                className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold ${
+                  missingPhoneCount > 0
+                    ? 'bg-emerald-600/15 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-slate-200 dark:bg-zinc-700 text-slate-600 dark:text-zinc-300'
+                }`}
+              >
+                {missingPhoneCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <MissingPhonesPanel
+          active={tab === 'phones'}
+          onClose={onClose}
+          onOpenPlace={onOpenPlace}
+          onCountChange={setMissingPhoneCount}
+          onPhonesUpdated={onPhonesUpdated}
+          onBusyChange={setPhonesBusy}
+        />
+
+        {tab === 'suggestions' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {error && (
             <div className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
@@ -274,6 +340,7 @@ export const EditSuggestionsModal: React.FC<EditSuggestionsModalProps> = ({
             })
           )}
         </div>
+        )}
       </div>
     </div>
   );

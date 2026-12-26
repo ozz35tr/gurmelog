@@ -3583,6 +3583,22 @@ export default function App() {
           open={editSuggestionsOpen}
           onClose={() => setEditSuggestionsOpen(false)}
           onChanged={(count) => setPendingSuggestionsCount(count)}
+          onPhonesUpdated={(updates) => {
+            if (updates.length === 0) return;
+            const phoneMap = new Map(updates.map((item) => [item.placeId, item.phone]));
+            const now = Date.now();
+            setAllPlaces((prev) =>
+              prev.map((place) => {
+                const nextPhone = phoneMap.get(place.id);
+                return nextPhone ? { ...place, phone: nextPhone, updatedAt: now } : place;
+              })
+            );
+            setDetailPlace((prev) => {
+              if (!prev) return prev;
+              const nextPhone = phoneMap.get(prev.id);
+              return nextPhone ? { ...prev, phone: nextPhone, updatedAt: now } : prev;
+            });
+          }}
           onOpenPlace={(targetPlaceId) => {
             const target = allPlaces.find((p) => p.id === targetPlaceId);
             if (target) setDetailPlace(target);

@@ -18,6 +18,7 @@ const globalForTurso = globalThis as unknown as {
   _tursoRawClient?: Client;
   _tursoClientUrl?: string;
   _tursoSchemaPromise?: Promise<void>;
+  _monthlyUsageTablePromise?: Promise<void>;
   _legacyOzanUidsMarkedDone?: boolean;
 };
 
@@ -359,6 +360,13 @@ const SCHEMA_STATEMENTS = [
     upload_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, day_key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS api_monthly_usage (
+    service_key TEXT NOT NULL,
+    month_key TEXT NOT NULL,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (service_key, month_key)
   )`,
 ];
 
@@ -801,3 +809,215 @@ export async function releaseDailyUploadSlot(userId: string, dayKey: string): Pr
     console.warn('[Upload Limit Release Warning]', err instanceof Error ? err.message : err);
   }
 }
+
+export type GooglePlacesQuotaSku = 'google_places_text' | 'google_places_nearby';
+
+export interface GooglePlacesQuotaStatus {
+  monthKey: string;
+  limit: number;
+  textUsed: number;
+  textRemaining: number;
+  nearbyUsed: number;
+  nearbyRemaining: number;
+}
+
+const DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT = 950; // Safe buffer under Google's 1,000 free/month Enterprise cap
+const PACIFIC_MONTH_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+});
+
+export function getGooglePlacesMonthlyLimit(): number {
+  const raw = process.env.GOOGLE_PLACES_MONTHLY_LIMIT?.trim();
+  if (!raw) return DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT;
+  return Math.min(parsed, 100000);
+}
+
+function getGoogleBillingMonthKey(nowMs = Date.now()): string {
+  const parts = PACIFIC_MONTH_FORMATTER.formatToParts(new Date(nowMs));
+  const year = parts.find((p) => p.type === 'year')?.value || String(new Date(nowMs).getUTCFullYear());
+  const month = parts.find((p) => p.type === 'month')?.value || String(new Date(nowMs).getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+async function ensureMonthlyUsageTable(client: Client): Promise<void> {
+  if (!globalForTurso._monthlyUsageTablePromise) {
+    globalForTurso._monthlyUsageTablePromise = (async () => {
+      try {
+        await client.execute({
+          sql: `CREATE TABLE IF NOT EXISTS api_monthly_usage (
+                  service_key TEXT NOT NULL,
+                  month_key TEXT NOT NULL,
+                  request_count INTEGER NOT NULL DEFAULT 0,
+                  updated_at INTEGER NOT NULL,
+                  PRIMARY KEY (service_key, month_key)
+                )`,
+          args: [],
+        });
+      } catch (err) {
+        globalForTurso._monthlyUsageTablePromise = undefined;
+        throw err;
+      }
+    })();
+  }
+  await globalForTurso._monthlyUsageTablePromise;
+}
+
+export function buildGooglePlacesQuotaMessage(
+  sku: GooglePlacesQuotaSku,
+  limit: number
+): string {
+  if (sku === 'google_places_nearby') {
+    return `Bu ayki ücretsiz Google Places yakın arama kotasına (${limit}/${limit}) ulaşıldı. Ücret oluşmaması için Google Places yakın araması yeni ay başına kadar durduruldu; OpenStreetMap ile devam ediliyor.`;
+  }
+  return `Bu ayki ücretsiz Google Places kotasına (${limit}/${limit}) ulaşıldı. Ücret oluşmaması için Google Places araması yeni ay başına kadar durduruldu; ücretsiz harita kaynakları çalışmaya devam ediyor.`;
+}
+
+export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promise<{
+  allowed: boolean;
+  monthKey: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  message?: string;
+}> {
+  const limit = getGooglePlacesMonthlyLimit();
+  const nowMs = Date.now();
+  const monthKey = getGoogleBillingMonthKey(nowMs);
+
+  // Fail closed if Turso is unavailable so an outage can never cause unexpected billing.
+  if (!isTursoConfigured()) {
+    return {
+      allowed: false,
+      monthKey,
+      used: 0,
+      limit,
+      remaining: 0,
+      message: 'Kota sayacı şu an erişilebilir olmadığı için güvenlik amacıyla Google Places çağrısı durduruldu.',
+    };
+  }
+
+  try {
+    const client = await ensureTursoSchema();
+    await ensureMonthlyUsageTable(client);
+
+    const res = await client.execute({
+      sql: `INSERT INTO api_monthly_usage (service_key, month_key, request_count, updated_at)
+            VALUES (?, ?, 1, ?)
+            ON CONFLICT(service_key, month_key) DO UPDATE SET
+              request_count = request_count + 1,
+              updated_at = excluded.updated_at
+            WHERE request_count < ?`,
+      args: [sku, monthKey, nowMs, limit],
+    });
+
+    if (Number(res.rowsAffected || 0) === 0) {
+      return {
+        allowed: false,
+        monthKey,
+        used: limit,
+        limit,
+        remaining: 0,
+        message: buildGooglePlacesQuotaMessage(sku, limit),
+      };
+    }
+
+    const rowRes = await client.execute({
+      sql: `SELECT request_count FROM api_monthly_usage WHERE service_key = ? AND month_key = ?`,
+      args: [sku, monthKey],
+    });
+    const used = Math.min(limit, Math.max(0, Number(rowRes.rows[0]?.request_count ?? 1)));
+    return {
+      allowed: true,
+      monthKey,
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+    };
+  } catch (err) {
+    console.warn('[Google Places Quota Check Error]', err instanceof Error ? err.message : err);
+    return {
+      allowed: false,
+      monthKey,
+      used: 0,
+      limit,
+      remaining: 0,
+      message: 'Kota kontrolü yapılamadığı için güvenlik amacıyla Google Places çağrısı durduruldu.',
+    };
+  }
+}
+
+export async function releaseGooglePlacesQuota(
+  sku: GooglePlacesQuotaSku,
+  monthKey: string
+): Promise<void> {
+  if (!monthKey || !isTursoConfigured()) return;
+  try {
+    const client = await ensureTursoSchema();
+    await ensureMonthlyUsageTable(client);
+    await client.execute({
+      sql: `UPDATE api_monthly_usage
+            SET request_count = MAX(0, request_count - 1), updated_at = ?
+            WHERE service_key = ? AND month_key = ?`,
+      args: [Date.now(), sku, monthKey],
+    });
+  } catch (err) {
+    console.warn('[Google Places Quota Release Warning]', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQuotaStatus> {
+  const limit = getGooglePlacesMonthlyLimit();
+  const monthKey = getGoogleBillingMonthKey();
+  if (!isTursoConfigured()) {
+    return {
+      monthKey,
+      limit,
+      textUsed: 0,
+      textRemaining: limit,
+      nearbyUsed: 0,
+      nearbyRemaining: limit,
+    };
+  }
+  try {
+    const client = await ensureTursoSchema();
+    await ensureMonthlyUsageTable(client);
+    const res = await client.execute({
+      sql: `SELECT service_key, request_count
+            FROM api_monthly_usage
+            WHERE month_key = ?
+              AND service_key IN ('google_places_text', 'google_places_nearby')`,
+      args: [monthKey],
+    });
+    let textUsed = 0;
+    let nearbyUsed = 0;
+    for (const row of res.rows) {
+      const key = String(row.service_key || '');
+      const count = Math.max(0, Number(row.request_count || 0));
+      if (key === 'google_places_text') textUsed = count;
+      if (key === 'google_places_nearby') nearbyUsed = count;
+    }
+    return {
+      monthKey,
+      limit,
+      textUsed,
+      textRemaining: Math.max(0, limit - textUsed),
+      nearbyUsed,
+      nearbyRemaining: Math.max(0, limit - nearbyUsed),
+    };
+  } catch (err) {
+    console.warn('[Google Places Quota Status Warning]', err instanceof Error ? err.message : err);
+    return {
+      monthKey,
+      limit,
+      textUsed: 0,
+      textRemaining: limit,
+      nearbyUsed: 0,
+      nearbyRemaining: limit,
+    };
+  }
+}
+

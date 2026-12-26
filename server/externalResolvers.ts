@@ -8,6 +8,7 @@ import {
   type UnifiedResponse,
 } from './httpUtils.js';
 import { normalizePhone } from './validators.js';
+import { releaseGooglePlacesQuota, reserveGooglePlacesQuota } from './turso.js';
 
 const ALLOWED_MAPS_HOSTS = [
   'maps.app.goo.gl',
@@ -1371,7 +1372,19 @@ async function searchPlacesWithGooglePlacesApi(params: {
   status: number;
   candidates: AutoFillPlaceCandidate[];
   errorMessage?: string;
+  quotaExceeded?: boolean;
 }> {
+  const quota = await reserveGooglePlacesQuota('google_places_text');
+  if (!quota.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      candidates: [],
+      errorMessage: quota.message,
+      quotaExceeded: true,
+    };
+  }
+
   const endpoint = 'https://places.googleapis.com/v1/places:searchText';
   const fieldMaskParts = [
     'places.id',
@@ -1419,19 +1432,28 @@ async function searchPlacesWithGooglePlacesApi(params: {
   }
 
   // Do not automatically retry 429/403/400 responses from Places API (New)
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Goog-Api-Key': params.apiKey,
-      'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-      'X-Goog-FieldMask': fieldMask,
-    },
-    body: JSON.stringify(requestBody),
-    signal: AbortSignal.timeout(8000),
-  });
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': params.apiKey,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        'X-Goog-FieldMask': fieldMask,
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    await releaseGooglePlacesQuota('google_places_text', quota.monthKey);
+    throw err;
+  }
 
   if (!response.ok) {
+    if (response.status === 403 || response.status === 429 || response.status >= 500) {
+      await releaseGooglePlacesQuota('google_places_text', quota.monthKey);
+    }
     let message = `Google Places araması başarısız oldu (${response.status}).`;
     try {
       const errJson = (await response.json()) as {
@@ -1989,7 +2011,7 @@ export async function handleAutofillPlace(
           return;
         }
       } else {
-        if (placesResult.status === 429) {
+        if (placesResult.status === 429 && !placesResult.quotaExceeded) {
           googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
         }
         placesErrorMessage = placesResult.errorMessage || '';
@@ -2376,7 +2398,19 @@ async function searchNearbyWithGooglePlacesApi(params: {
   status: number;
   candidates: AutoFillPlaceCandidate[];
   errorMessage?: string;
+  quotaExceeded?: boolean;
 }> {
+  const quota = await reserveGooglePlacesQuota('google_places_nearby');
+  if (!quota.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      candidates: [],
+      errorMessage: quota.message,
+      quotaExceeded: true,
+    };
+  }
+
   const endpoint = 'https://places.googleapis.com/v1/places:searchNearby';
   const fieldMask = [
     'places.id',
@@ -2397,34 +2431,43 @@ async function searchNearbyWithGooglePlacesApi(params: {
   ].join(',');
 
   // Do not automatically retry 429/403/400 responses from Places API (New)
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Goog-Api-Key': params.apiKey,
-      'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-      'X-Goog-FieldMask': fieldMask,
-    },
-    body: JSON.stringify({
-      includedPrimaryTypes: NEARBY_FOOD_PRIMARY_TYPES,
-      maxResultCount: params.maxResultCount ?? 15,
-      rankPreference: 'DISTANCE',
-      languageCode: 'tr',
-      regionCode: 'TR',
-      locationRestriction: {
-        circle: {
-          center: {
-            latitude: params.lat,
-            longitude: params.lng,
-          },
-          radius: params.radiusMeters,
-        },
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': params.apiKey,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        'X-Goog-FieldMask': fieldMask,
       },
-    }),
-    signal: AbortSignal.timeout(8000),
-  });
+      body: JSON.stringify({
+        includedPrimaryTypes: NEARBY_FOOD_PRIMARY_TYPES,
+        maxResultCount: params.maxResultCount ?? 15,
+        rankPreference: 'DISTANCE',
+        languageCode: 'tr',
+        regionCode: 'TR',
+        locationRestriction: {
+          circle: {
+            center: {
+              latitude: params.lat,
+              longitude: params.lng,
+            },
+            radius: params.radiusMeters,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    await releaseGooglePlacesQuota('google_places_nearby', quota.monthKey);
+    throw err;
+  }
 
   if (!response.ok) {
+    if (response.status === 403 || response.status === 429 || response.status >= 500) {
+      await releaseGooglePlacesQuota('google_places_nearby', quota.monthKey);
+    }
     let message = `Google Places yakın arama başarısız oldu (${response.status}).`;
     try {
       const errJson = (await response.json()) as { error?: { message?: string } };
@@ -2716,7 +2759,7 @@ export async function handleNearbyPlaces(
         return;
       }
 
-      if (placesRes.status === 429) {
+      if (placesRes.status === 429 && !placesRes.quotaExceeded) {
         googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
       }
     } catch {
@@ -2801,4 +2844,324 @@ export async function handleResolveDispatch(
   }
   sendJson(res, 400, { error: 'Geçersiz çözümleme işlemi.' });
 }
+
+export type PhoneLookupSource = 'google_places' | 'google_maps' | 'osm' | 'none';
+
+export interface PlacePhoneLookupResult {
+  phone: string;
+  source: PhoneLookupSource;
+  matchedName?: string;
+  matchedArea?: string;
+  error?: string;
+}
+
+function isPhoneLookupCandidateMatch(params: {
+  candidate: AutoFillPlaceCandidate;
+  expectedName: string;
+  expectedArea: string;
+  hasCoords: boolean;
+}): boolean {
+  const { candidate, expectedName, expectedArea, hasCoords } = params;
+  if (typeof candidate.lat !== 'number' || typeof candidate.lng !== 'number') return false;
+  if (!isValidResolvedCoordPair(candidate.lat, candidate.lng)) return false;
+  if (isKnownBogusGoogleCenter(candidate.lat, candidate.lng)) return false;
+
+  const allowForeign = hasExplicitForeignLocationHint(`${expectedName} ${expectedArea}`);
+  if (!allowForeign && !isWithinTurkeyBounds(candidate.lat, candidate.lng)) {
+    return false;
+  }
+
+  const candidateNameFolded = foldTurkishText(`${candidate.name} ${candidate.address || ''}`);
+  const nameTokens = extractSignificantTokens(expectedName);
+  if (nameTokens.length > 0 && !nameTokens.some((token) => candidateNameFolded.includes(token))) {
+    return false;
+  }
+
+  // If the stored place has valid coordinates and Google returned a close match,
+  // don't reject it just because Google omits neighborhood names like Çamdibi/Mersinli.
+  if (hasCoords && typeof candidate.distanceMeters === 'number' && candidate.distanceMeters <= 450) {
+    return true;
+  }
+
+  return isReasonableTextFallbackMatch({ candidate, expectedName, expectedArea });
+}
+
+async function lookupPhoneWithOverpass(params: {
+  lat: number;
+  lng: number;
+  expectedName: string;
+}): Promise<{ phone: string; matchedName: string; matchedArea: string } | null> {
+  const nameTokens = extractSignificantTokens(params.expectedName);
+  if (nameTokens.length === 0) return null;
+
+  const latStr = params.lat.toFixed(6);
+  const lngStr = params.lng.toFixed(6);
+  const query = `[out:json][timeout:4];(node(around:220,${latStr},${lngStr})[name];way(around:220,${latStr},${lngStr})[name];);out center tags 40;`;
+
+  try {
+    const response = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'Gurmelog/1.0',
+        Accept: 'application/json',
+      },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) return null;
+
+    const payload = (await response.json()) as {
+      elements?: Array<{
+        lat?: number;
+        lon?: number;
+        center?: { lat?: number; lon?: number };
+        tags?: Record<string, string | undefined>;
+      }>;
+    };
+    const elements = Array.isArray(payload.elements) ? payload.elements : [];
+    const expectedFolded = foldTurkishText(params.expectedName);
+
+    let best: {
+      phone: string;
+      matchedName: string;
+      matchedArea: string;
+      score: number;
+      distance: number;
+    } | null = null;
+
+    for (const el of elements) {
+      const tags = el.tags;
+      if (!tags) continue;
+      const rawPhone =
+        tags['contact:phone'] || tags.phone || tags['contact:mobile'] || tags['phone:TR'] || '';
+      const cleanPhone = normalizePhone(rawPhone);
+      if (!cleanPhone) continue;
+
+      const elName = (tags['name:tr'] || tags.name || '').trim();
+      if (!elName) continue;
+      const elNameFolded = foldTurkishText(elName);
+
+      const matchedTokenCount = nameTokens.filter((token) => elNameFolded.includes(token)).length;
+      if (matchedTokenCount === 0) continue;
+
+      const elLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+      const elLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+      const distance =
+        typeof elLat === 'number' && typeof elLng === 'number'
+          ? computeServerDistanceMeters(params.lat, params.lng, elLat, elLng)
+          : 9999;
+
+      const exactBonus = elNameFolded === expectedFolded ? 10 : 0;
+      const score = exactBonus + matchedTokenCount * 3 - Math.min(distance, 250) / 100;
+
+      if (!best || score > best.score) {
+        best = {
+          phone: cleanPhone,
+          matchedName: elName.slice(0, 100),
+          matchedArea: [tags['addr:suburb'], tags['addr:district'], tags['addr:city']]
+            .filter(Boolean)
+            .join(', ')
+            .slice(0, 100),
+          score,
+          distance,
+        };
+      }
+    }
+
+    if (!best) return null;
+    return {
+      phone: best.phone,
+      matchedName: best.matchedName,
+      matchedArea: best.matchedArea,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupPhoneForPlaceRecord(input: {
+  name: string;
+  locationArea?: string;
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl?: string;
+  skipGooglePlaces?: boolean;
+}): Promise<PlacePhoneLookupResult> {
+  const cleanName = input.name.trim().slice(0, 120);
+  const cleanArea = (input.locationArea || '').trim().slice(0, 100);
+  const hasCoords =
+    typeof input.lat === 'number' &&
+    typeof input.lng === 'number' &&
+    isValidResolvedCoordPair(input.lat, input.lng) &&
+    !isKnownBogusGoogleCenter(input.lat, input.lng);
+
+  if (!cleanName && !input.mapsUrl) {
+    return { phone: '', source: 'none' };
+  }
+
+  let diagnosticError = '';
+
+  // 1) Google Places API (New) — skipped when user chooses billing-free mode
+  const googleMapsApiKey =
+    process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  if (!input.skipGooglePlaces && googleMapsApiKey && cleanName) {
+    if (Date.now() < googlePlacesCooldownUntil) {
+      diagnosticError = 'Google Places arama kotası geçici olarak beklemede (429).';
+    } else {
+      try {
+        const textQuery = [cleanName, cleanArea].filter(Boolean).join(' ');
+        const placesLookup = await searchPlacesWithGooglePlacesApi({
+          apiKey: googleMapsApiKey,
+          textQuery,
+          locationBias: hasCoords ? { lat: input.lat as number, lng: input.lng as number } : undefined,
+          pageSize: 6,
+          skipPhotos: true,
+        });
+        if (placesLookup.ok && placesLookup.candidates.length > 0) {
+          const matching = placesLookup.candidates
+            .filter(
+              (cand) =>
+                Boolean(cand.phone) &&
+                isPhoneLookupCandidateMatch({
+                  candidate: cand,
+                  expectedName: cleanName,
+                  expectedArea: cleanArea,
+                  hasCoords,
+                })
+            )
+            .sort((a, b) => {
+              const distA = typeof a.distanceMeters === 'number' ? a.distanceMeters : Number.MAX_SAFE_INTEGER;
+              const distB = typeof b.distanceMeters === 'number' ? b.distanceMeters : Number.MAX_SAFE_INTEGER;
+              return distA - distB;
+            });
+
+          const matched = matching[0];
+          if (matched?.phone) {
+            return {
+              phone: normalizePhone(matched.phone),
+              source: 'google_places',
+              matchedName: matched.name,
+              matchedArea: matched.locationArea || matched.address,
+            };
+          }
+        } else if (!placesLookup.ok) {
+          if (placesLookup.status === 429 && !placesLookup.quotaExceeded) {
+            googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+          }
+          diagnosticError = (
+            placesLookup.errorMessage || `Google Places hatası (${placesLookup.status}).`
+          ).slice(0, 180);
+        }
+      } catch (err) {
+        diagnosticError = (
+          err instanceof Error ? `Google Places isteği başarısız: ${err.message}` : 'Google Places isteği başarısız.'
+        ).slice(0, 180);
+      }
+    }
+  }
+
+  // 2) Google Maps URL HTML extraction fallback (free, follows safe redirect hops only)
+  const initialMapsUrl = input.mapsUrl ? isAllowedGoogleMapsUrl(input.mapsUrl.trim()) : null;
+  if (initialMapsUrl) {
+    try {
+      let currentUrl = initialMapsUrl.toString();
+      let finalHtml = '';
+      for (let hop = 0; hop < 4; hop += 1) {
+        const response = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Cookie: 'CONSENT=YES+cb; SOCS=CAESHAgBEhJnd3NfMjAyNDAyMjEtMF9SQzIaAmVuIAEaBgiA_LquBg',
+            Accept: 'text/html,application/xhtml+xml',
+            'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        const location = response.headers.get('location');
+        if (response.status >= 300 && response.status < 400 && location) {
+          const nextAbsolute = new URL(location, currentUrl).toString();
+          const allowedHop = isAllowedMapsRedirectHopUrl(nextAbsolute);
+          if (!allowedHop) break;
+          const unwrapped = parseDetailsFromUrl(allowedHop.toString());
+          currentUrl = unwrapped.unwrappedUrl || allowedHop.toString();
+          continue;
+        }
+        if (response.ok) {
+          finalHtml = (await response.text()).slice(0, 350000);
+        }
+        break;
+      }
+      if (finalHtml) {
+        const htmlPhone = extractPhoneFromGoogleHtml(finalHtml);
+        if (htmlPhone) {
+          return {
+            phone: htmlPhone,
+            source: 'google_maps',
+            matchedName: cleanName,
+            matchedArea: cleanArea,
+          };
+        }
+      }
+    } catch {
+      // Fall through to OSM fallback
+    }
+  }
+
+  // 3) Free OpenStreetMap Overpass coordinate lookup (no API key, no billing)
+  if (hasCoords && cleanName && !hasExplicitForeignLocationHint(`${cleanName} ${cleanArea}`)) {
+    const overpassMatch = await lookupPhoneWithOverpass({
+      lat: input.lat as number,
+      lng: input.lng as number,
+      expectedName: cleanName,
+    });
+    if (overpassMatch?.phone) {
+      return {
+        phone: overpassMatch.phone,
+        source: 'osm',
+        matchedName: overpassMatch.matchedName,
+        matchedArea: overpassMatch.matchedArea || cleanArea,
+      };
+    }
+  }
+
+  // 4) Free OpenStreetMap Nominatim fallback (Turkey only, strict name/area match)
+  if (cleanName && !hasExplicitForeignLocationHint(`${cleanName} ${cleanArea}`)) {
+    try {
+      const osmQuery = [cleanName, cleanArea].filter(Boolean).join(' ');
+      const osmResult = await searchPlacesWithNominatim(osmQuery);
+      if (osmResult.ok && osmResult.candidates.length > 0) {
+        const matched = osmResult.candidates.find(
+          (cand) =>
+            Boolean(cand.phone) &&
+            isPhoneLookupCandidateMatch({
+              candidate: cand,
+              expectedName: cleanName,
+              expectedArea: cleanArea,
+              hasCoords,
+            })
+        );
+        if (matched?.phone) {
+          return {
+            phone: normalizePhone(matched.phone),
+            source: 'osm',
+            matchedName: matched.name,
+            matchedArea: matched.locationArea || matched.address,
+          };
+        }
+      }
+    } catch {
+      // Return not found
+    }
+  }
+
+  return {
+    phone: '',
+    source: 'none',
+    ...(diagnosticError ? { error: diagnosticError } : {}),
+  };
+}
+
 

@@ -5347,3 +5347,154 @@ async function reviewEditSuggestion(
   };
 }
 
+export interface MissingPhonePlaceDto {
+  id: string;
+  name: string;
+  locationArea: string;
+  category: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+}
+
+export async function listPlacesMissingPhone(filterIds?: string[]): Promise<{
+  totalPlaces: number;
+  missingCount: number;
+  places: MissingPhonePlaceDto[];
+}> {
+  const client = await ensureTursoSchema();
+
+  const countsRes = await client.execute({
+    sql: `SELECT
+            COUNT(*) AS total_count,
+            SUM(CASE WHEN TRIM(COALESCE(phone, '')) = '' THEN 1 ELSE 0 END) AS missing_count
+          FROM places`,
+    args: [],
+  });
+  const countRow = countsRes.rows[0];
+  const totalPlaces = Number(countRow?.total_count ?? 0);
+  const missingCount = Number(countRow?.missing_count ?? 0);
+
+  const sanitizedIds = Array.isArray(filterIds)
+    ? Array.from(
+        new Set(
+          filterIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .map((id) => id.trim())
+        )
+      ).slice(0, 20)
+    : [];
+
+  const rowsRes =
+    sanitizedIds.length > 0
+      ? await client.execute({
+          sql: `SELECT id, name, location_area, category, lat, lng, maps_url
+                FROM places
+                WHERE TRIM(COALESCE(phone, '')) = ''
+                  AND id IN (${sanitizedIds.map(() => '?').join(', ')})
+                ORDER BY updated_at DESC`,
+          args: sanitizedIds,
+        })
+      : await client.execute({
+          sql: `SELECT id, name, location_area, category, lat, lng, maps_url
+                FROM places
+                WHERE TRIM(COALESCE(phone, '')) = ''
+                ORDER BY updated_at DESC`,
+          args: [],
+        });
+
+  const places: MissingPhonePlaceDto[] = rowsRes.rows.map((row: Row) => ({
+    id: String(row.id || ''),
+    name: String(row.name || ''),
+    locationArea: String(row.location_area || ''),
+    category: String(row.category || 'restaurant'),
+    lat: row.lat === null || row.lat === undefined ? null : Number(row.lat),
+    lng: row.lng === null || row.lng === undefined ? null : Number(row.lng),
+    mapsUrl: String(row.maps_url || ''),
+  }));
+
+  return {
+    totalPlaces,
+    missingCount,
+    places,
+  };
+}
+
+export async function applyMissingPhonesBatch(
+  adminUid: string,
+  adminName: string,
+  updates: Array<{ placeId: string; phone: string }>
+): Promise<{
+  updatedCount: number;
+  skippedCount: number;
+  applied: Array<{ placeId: string; phone: string }>;
+}> {
+  const client = await ensureTursoSchema();
+  const deduped = new Map<string, string>();
+  let skippedCount = 0;
+
+  for (const rawItem of updates.slice(0, 100)) {
+    const placeId = assertValidDocId(rawItem.placeId, 'mekân');
+    const cleanPhone = normalizePhone(rawItem.phone);
+    if (!cleanPhone) {
+      skippedCount += 1;
+      continue;
+    }
+    if (!deduped.has(placeId)) {
+      deduped.set(placeId, cleanPhone);
+    }
+  }
+
+  const now = Date.now();
+  const applied: Array<{ placeId: string; phone: string }> = [];
+
+  for (const [placeId, phone] of deduped.entries()) {
+    const updatePlaceRes = await client.execute({
+      sql: `UPDATE places
+            SET phone = ?,
+                phone_owner_id = ?,
+                updated_at = ?
+            WHERE id = ?
+              AND TRIM(COALESCE(phone, '')) = ''`,
+      args: [phone, adminUid, now, placeId],
+    });
+
+    if (updatePlaceRes.rowsAffected > 0) {
+      applied.push({ placeId, phone });
+      await client.execute({
+        sql: `UPDATE user_wishlist
+              SET phone = ?,
+                  phone_owner_id = ?,
+                  updated_at = ?
+              WHERE place_id = ?
+                AND TRIM(COALESCE(phone, '')) = ''`,
+        args: [phone, adminUid, now, placeId],
+      });
+    } else {
+      skippedCount += 1;
+    }
+  }
+
+  if (applied.length > 0) {
+    const cleanAdminName = (adminName || 'Admin').trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX);
+    await recordAdminAuditLog(client, {
+      adminUid,
+      adminName: cleanAdminName,
+      action: 'admin_backfill_phones',
+      targetType: 'place',
+      targetId: 'batch',
+      details: {
+        requestedCount: updates.length,
+        updatedCount: applied.length,
+        updatedPlaceIds: applied.slice(0, 50).map((item) => item.placeId),
+      },
+      createdAt: now,
+    });
+  }
+
+  return {
+    updatedCount: applied.length,
+    skippedCount,
+    applied,
+  };
+}

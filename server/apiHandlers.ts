@@ -23,6 +23,7 @@ import {
 import {
   addOrMarkWishlist,
   addReviewToPlace,
+  applyMissingPhonesBatch,
   clearPlaceFavoritesAsAdmin,
   createPlace,
   deletePlace,
@@ -36,6 +37,7 @@ import {
   getUserBootstrapState,
   importBackupData,
   listEditSuggestions,
+  listPlacesMissingPhone,
   migrateChunkToTurso,
   removeFromWishlist,
   togglePlaceFavorite,
@@ -45,7 +47,9 @@ import {
   type CreatePlacePayload,
   type MigrationChunkInput,
 } from './placesRepo.js';
+import { lookupPhoneForPlaceRecord } from './externalResolvers.js';
 import {
+  getGooglePlacesMonthlyQuotaStatus,
   isTursoConfigured,
   releaseDailyUploadSlot,
   reserveDailyUploadSlot,
@@ -552,6 +556,133 @@ export async function handleReviewsDispatch(
   sendJson(res, 400, { error: 'Geçersiz yorum işlemi.' });
 }
 
+export async function handleAdminPhones(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  try {
+    const actor = await requireVerifiedActor(req);
+    if (!actor.isAdmin) {
+      throw new HttpError(403, 'Bu işlem için yönetici yetkisi gerekiyor.');
+    }
+
+    if (req.method === 'GET') {
+      const [data, googlePlacesQuota] = await Promise.all([
+        listPlacesMissingPhone(),
+        getGooglePlacesMonthlyQuotaStatus(),
+      ]);
+      const googlePlacesConfigured = Boolean(
+        process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()
+      );
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Vary', 'Authorization');
+      sendJson(res, 200, { ...data, googlePlacesConfigured, googlePlacesQuota });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody<{
+        action?: unknown;
+        placeIds?: unknown;
+        updates?: unknown;
+        skipGooglePlaces?: unknown;
+      }>(req);
+
+      const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+      const skipGooglePlaces = Boolean(body.skipGooglePlaces);
+
+      if (action === 'lookup') {
+        if (!Array.isArray(body.placeIds) || body.placeIds.length === 0) {
+          throw new HttpError(400, 'Taranacak mekân listesi boş.');
+        }
+        const requestedIds = Array.from(
+          new Set(
+            body.placeIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim())
+          )
+        ).slice(0, 6);
+
+        if (requestedIds.length === 0) {
+          throw new HttpError(400, 'Geçerli mekân kimliği bulunamadı.');
+        }
+
+        const { places } = await listPlacesMissingPhone(requestedIds);
+        const results: Array<{
+          placeId: string;
+          name: string;
+          locationArea: string;
+          phone: string;
+          source: 'google_places' | 'google_maps' | 'osm' | 'none';
+          matchedName?: string;
+          matchedArea?: string;
+          error?: string;
+        }> = [];
+
+        const concurrency = 3;
+        for (let i = 0; i < places.length; i += concurrency) {
+          const chunk = places.slice(i, i + concurrency);
+          const chunkResults = await Promise.all(
+            chunk.map(async (place) => {
+              try {
+                const found = await lookupPhoneForPlaceRecord({
+                  name: place.name,
+                  locationArea: place.locationArea,
+                  lat: place.lat,
+                  lng: place.lng,
+                  mapsUrl: place.mapsUrl,
+                  skipGooglePlaces,
+                });
+                return {
+                  placeId: place.id,
+                  name: place.name,
+                  locationArea: place.locationArea,
+                  ...found,
+                };
+              } catch (err) {
+                return {
+                  placeId: place.id,
+                  name: place.name,
+                  locationArea: place.locationArea,
+                  phone: '',
+                  source: 'none' as const,
+                  error: err instanceof Error ? err.message : 'Sorgu başarısız oldu.',
+                };
+              }
+            })
+          );
+          results.push(...chunkResults);
+        }
+
+        const googlePlacesQuota = await getGooglePlacesMonthlyQuotaStatus();
+        sendJson(res, 200, { results, googlePlacesQuota });
+        return;
+      }
+
+      if (action === 'apply') {
+        if (!Array.isArray(body.updates) || body.updates.length === 0) {
+          throw new HttpError(400, 'Kaydedilecek telefon güncellemesi bulunamadı.');
+        }
+        const normalizedUpdates = body.updates
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            placeId: typeof item.placeId === 'string' ? item.placeId : '',
+            phone: typeof item.phone === 'string' ? item.phone : '',
+          }));
+        const result = await applyMissingPhonesBatch(actor.uid, actor.authorName, normalizedUpdates);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      throw new HttpError(400, 'Geçersiz telefon güncelleme işlemi.');
+    }
+
+    methodNotAllowed(res);
+  } catch (err) {
+    handleApiError(res, err, 'Eksik telefon işlemi tamamlanamadı.');
+  }
+}
+
 export async function handleAdminDispatch(
   req: UnifiedRequest,
   res: UnifiedResponse
@@ -563,6 +694,10 @@ export async function handleAdminDispatch(
   }
   if (fn === 'migrate') {
     await handleMigrate(req, res);
+    return;
+  }
+  if (fn === 'phones') {
+    await handleAdminPhones(req, res);
     return;
   }
   sendJson(res, 400, { error: 'Geçersiz yönetim işlemi.' });
