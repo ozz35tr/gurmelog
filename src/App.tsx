@@ -2256,9 +2256,9 @@ export default function App() {
               })}
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full md:w-auto min-w-0 flex-1">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 w-full md:w-auto min-w-0 flex-1">
               <div className="flex items-center justify-between sm:justify-start gap-2">
-                <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-semibold text-slate-900 dark:text-zinc-100 tabular-nums shrink-0">
+                <span className="min-h-[38px] inline-flex items-center px-3 py-1.5 rounded-xl bg-[var(--app-surface)] border border-[var(--app-border)] text-xs font-semibold text-slate-900 dark:text-zinc-100 tabular-nums shrink-0">
                   Mekânlar ({totalCatalogCount})
                 </span>
                 {!unverifiedUser && (
@@ -2268,23 +2268,25 @@ export default function App() {
                 )}
               </div>
               {!unverifiedUser && (
-                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto min-w-0">
                   <span className="hidden sm:inline text-xs text-slate-500 dark:text-zinc-400 leading-snug shrink-0">
                     Giriş seçin:
                   </span>
-                  <GoogleSignInButton
-                    theme={theme}
-                    variant="compact"
-                    disabled={signingIn}
-                    loading={signingIn}
-                    onCredentialSignIn={handleGoogleCredentialSignIn}
-                    onFallbackSignIn={() => void handleGoogleSignIn()}
-                  />
+                  <div className="inline-flex items-center shrink-0">
+                    <GoogleSignInButton
+                      theme={theme}
+                      variant="compact"
+                      disabled={signingIn}
+                      loading={signingIn}
+                      onCredentialSignIn={handleGoogleCredentialSignIn}
+                      onFallbackSignIn={() => void handleGoogleSignIn()}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => openAuthModal('login')}
                     disabled={signingIn}
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full border border-emerald-200 dark:border-emerald-400/35 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-xs font-semibold whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full border border-emerald-200 dark:border-emerald-400/35 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-xs font-semibold whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                   >
                     <Mail className="w-3.5 h-3.5 shrink-0" />
                     <span>E-posta &amp; Şifre</span>

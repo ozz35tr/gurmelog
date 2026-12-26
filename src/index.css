@@ -316,5 +316,11 @@ html.dark.theme-gray {
 .gis-button-host iframe {
   color-scheme: light !important;
   background: transparent !important;
-  max-width: 100% !important;
+  overflow: visible !important;
+}
+
+.gis-button-host iframe {
+  display: block !important;
+  border: 0 !important;
+  max-width: none !important;
 }

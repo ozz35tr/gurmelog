@@ -81,10 +81,12 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
 
         container.innerHTML = '';
         const availableWidth = container.parentElement?.clientWidth || container.clientWidth || 320;
+        const viewportSafeWidth =
+          typeof window !== 'undefined' ? window.innerWidth - 48 : 280;
         const buttonWidth =
           variant === 'full'
-            ? Math.max(220, Math.min(390, availableWidth))
-            : undefined;
+            ? Math.max(220, Math.min(360, availableWidth > 200 ? availableWidth - 24 : viewportSafeWidth))
+            : Math.max(220, Math.min(280, viewportSafeWidth));
 
         api.renderButton(container, {
           type: 'standard',
@@ -146,8 +148,8 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       }}
       className={
         variant === 'full'
-          ? 'relative w-full max-w-full min-h-[44px] flex items-center justify-center overflow-hidden'
-          : 'relative inline-flex items-center justify-center min-h-[40px] max-w-full overflow-hidden shrink-0'
+          ? 'relative w-full min-h-[44px] flex items-center justify-center overflow-visible'
+          : 'relative inline-flex items-center justify-center min-h-[44px] shrink-0 overflow-visible px-0.5'
       }
     >
       {showFallback && (
@@ -173,9 +175,11 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       <div
         ref={containerRef}
         style={{ colorScheme: 'light' }}
-        className={`gis-button-host max-w-full overflow-hidden ${
-          gisReady ? 'flex items-center justify-center' : 'hidden'
-        } ${disabled || loading ? 'pointer-events-none opacity-50' : ''}`}
+        className={`gis-button-host overflow-visible ${
+          variant === 'full' ? 'w-full' : 'shrink-0'
+        } ${gisReady ? 'flex items-center justify-center' : 'hidden'} ${
+          disabled || loading ? 'pointer-events-none opacity-50' : ''
+        }`}
       />
 
       {loading && gisReady && (
