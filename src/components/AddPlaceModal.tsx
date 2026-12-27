@@ -667,7 +667,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         return replaced;
       });
 
-      if (typeof res.quotaRemaining === 'number' && res.quotaRemaining <= 150) {
+      if (typeof res.dailyRemaining === 'number' && res.dailyRemaining <= 5) {
+        setAltPhotoNotice({
+          tone: 'warn',
+          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}). Uyarı: Günlük foto kotası azalıyor (${res.dailyRemaining}/${res.dailyLimit ?? 35} kaldı).`,
+        });
+      } else if (typeof res.quotaRemaining === 'number' && res.quotaRemaining <= 150) {
         setAltPhotoNotice({
           tone: 'warn',
           text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}). Uyarı: Aylık foto kotası azalıyor (${res.quotaRemaining} kaldı).`,

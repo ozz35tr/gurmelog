@@ -2134,6 +2134,9 @@ export interface GooglePlacesMonthlyQuota {
   nearbyRemaining: number;
   photoUsed?: number;
   photoRemaining?: number;
+  photoDailyLimit?: number;
+  photoDailyUsed?: number;
+  photoDailyRemaining?: number;
   geminiLimit?: number;
   geminiUsed?: number;
   geminiRemaining?: number;

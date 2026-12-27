@@ -20,6 +20,7 @@ const globalForTurso = globalThis as unknown as {
   _tursoClientUrl?: string;
   _tursoSchemaPromise?: Promise<void>;
   _monthlyUsageTablePromise?: Promise<void>;
+  _dailyUsageTablePromise?: Promise<void>;
   _legacyOzanUidsMarkedDone?: boolean;
 };
 
@@ -818,7 +819,7 @@ export type GooglePlacesQuotaSku =
 
 export type MeteredApiServiceKey = GooglePlacesQuotaSku | 'gemini_autofill';
 
-export type QuotaDenyReason = 'zero_google' | 'monthly_limit' | 'quota_unavailable';
+export type QuotaDenyReason = 'zero_google' | 'daily_limit' | 'monthly_limit' | 'quota_unavailable';
 
 export interface GooglePlacesQuotaStatus {
   monthKey: string;
@@ -829,6 +830,9 @@ export interface GooglePlacesQuotaStatus {
   nearbyRemaining: number;
   photoUsed?: number;
   photoRemaining?: number;
+  photoDailyLimit?: number;
+  photoDailyUsed?: number;
+  photoDailyRemaining?: number;
   geminiLimit?: number;
   geminiUsed?: number;
   geminiRemaining?: number;
@@ -837,11 +841,18 @@ export interface GooglePlacesQuotaStatus {
 
 const DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT = 950; // Safe buffer under Google's 1,000 free/month Enterprise cap
 const DEFAULT_GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT = 950;
+const DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT = 35; // Mirrors Google Cloud GetPhotoMediaRequest per day limit
 const DEFAULT_GEMINI_MONTHLY_LIMIT = 300;
 const PACIFIC_MONTH_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles',
   year: 'numeric',
   month: '2-digit',
+});
+const PACIFIC_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
 });
 
 function parsePositiveEnvInt(raw: string | undefined, fallback: number, max = 100000): number {
@@ -872,11 +883,26 @@ export function getMeteredServiceMonthlyLimit(serviceKey: MeteredApiServiceKey):
   }
 }
 
+export function getGooglePlacesPhotoDailyLimit(): number {
+  return parsePositiveEnvInt(
+    process.env.GOOGLE_PLACES_PHOTO_DAILY_LIMIT,
+    DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT
+  );
+}
+
 function getGoogleBillingMonthKey(nowMs = Date.now()): string {
   const parts = PACIFIC_MONTH_FORMATTER.formatToParts(new Date(nowMs));
   const year = parts.find((p) => p.type === 'year')?.value || String(new Date(nowMs).getUTCFullYear());
   const month = parts.find((p) => p.type === 'month')?.value || String(new Date(nowMs).getUTCMonth() + 1).padStart(2, '0');
   return `${year}-${month}`;
+}
+
+function getGoogleQuotaDayKey(nowMs = Date.now()): string {
+  const parts = PACIFIC_DAY_FORMATTER.formatToParts(new Date(nowMs));
+  const year = parts.find((p) => p.type === 'year')?.value || String(new Date(nowMs).getUTCFullYear());
+  const month = parts.find((p) => p.type === 'month')?.value || String(new Date(nowMs).getUTCMonth() + 1).padStart(2, '0');
+  const day = parts.find((p) => p.type === 'day')?.value || String(new Date(nowMs).getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 async function ensureMonthlyUsageTable(client: Client): Promise<void> {
@@ -902,6 +928,29 @@ async function ensureMonthlyUsageTable(client: Client): Promise<void> {
   await globalForTurso._monthlyUsageTablePromise;
 }
 
+async function ensureDailyUsageTable(client: Client): Promise<void> {
+  if (!globalForTurso._dailyUsageTablePromise) {
+    globalForTurso._dailyUsageTablePromise = (async () => {
+      try {
+        await client.execute({
+          sql: `CREATE TABLE IF NOT EXISTS api_daily_usage (
+                  service_key TEXT NOT NULL,
+                  day_key TEXT NOT NULL,
+                  request_count INTEGER NOT NULL DEFAULT 0,
+                  updated_at INTEGER NOT NULL,
+                  PRIMARY KEY (service_key, day_key)
+                )`,
+          args: [],
+        });
+      } catch (err) {
+        globalForTurso._dailyUsageTablePromise = undefined;
+        throw err;
+      }
+    })();
+  }
+  await globalForTurso._dailyUsageTablePromise;
+}
+
 export function buildGooglePlacesQuotaMessage(
   sku: MeteredApiServiceKey,
   limit: number
@@ -921,21 +970,29 @@ export function buildGooglePlacesQuotaMessage(
 export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): Promise<{
   allowed: boolean;
   monthKey: string;
+  dayKey?: string;
   used: number;
   limit: number;
   remaining: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyRemaining?: number;
   reason?: QuotaDenyReason;
   message?: string;
 }> {
   const limit = getMeteredServiceMonthlyLimit(serviceKey);
+  const dailyLimit =
+    serviceKey === 'google_places_photo' ? getGooglePlacesPhotoDailyLimit() : undefined;
   const nowMs = Date.now();
   const monthKey = getGoogleBillingMonthKey(nowMs);
+  const dayKey = dailyLimit !== undefined ? getGoogleQuotaDayKey(nowMs) : undefined;
 
   // Hard kill-switch: never hit Google/Gemini when ZERO_GOOGLE_MODE is enabled.
   if (isZeroGoogleMode()) {
     return {
       allowed: false,
       monthKey,
+      ...(dayKey ? { dayKey, dailyUsed: 0, dailyLimit, dailyRemaining: 0 } : {}),
       used: 0,
       limit,
       remaining: 0,
@@ -949,6 +1006,7 @@ export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): 
     return {
       allowed: false,
       monthKey,
+      ...(dayKey ? { dayKey, dailyUsed: 0, dailyLimit, dailyRemaining: 0 } : {}),
       used: 0,
       limit,
       remaining: 0,
@@ -957,9 +1015,47 @@ export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): 
     };
   }
 
+  let dailyReserved = false;
   try {
     const client = await ensureTursoSchema();
     await ensureMonthlyUsageTable(client);
+
+    let dailyUsed: number | undefined;
+    let dailyRemaining: number | undefined;
+    if (dailyLimit !== undefined && dayKey) {
+      await ensureDailyUsageTable(client);
+      const dailyRes = await client.execute({
+        sql: `INSERT INTO api_daily_usage (service_key, day_key, request_count, updated_at)
+              VALUES (?, ?, 1, ?)
+              ON CONFLICT(service_key, day_key) DO UPDATE SET
+                request_count = request_count + 1,
+                updated_at = excluded.updated_at
+              WHERE request_count < ?`,
+        args: [serviceKey, dayKey, nowMs, dailyLimit],
+      });
+      if (Number(dailyRes.rowsAffected || 0) === 0) {
+        return {
+          allowed: false,
+          monthKey,
+          dayKey,
+          used: 0,
+          limit,
+          remaining: 0,
+          dailyUsed: dailyLimit,
+          dailyLimit,
+          dailyRemaining: 0,
+          reason: 'daily_limit',
+          message: `Bugünkü Google Places fotoğraf kotasına (${dailyLimit}/${dailyLimit}) ulaşıldı. Fotoğraf çekme yeni gün (Pasifik saati 00:00) başlayana kadar durduruldu.`,
+        };
+      }
+      dailyReserved = true;
+      const dailyRowRes = await client.execute({
+        sql: `SELECT request_count FROM api_daily_usage WHERE service_key = ? AND day_key = ?`,
+        args: [serviceKey, dayKey],
+      });
+      dailyUsed = Math.min(dailyLimit, Math.max(0, Number(dailyRowRes.rows[0]?.request_count ?? 1)));
+      dailyRemaining = Math.max(0, dailyLimit - dailyUsed);
+    }
 
     const res = await client.execute({
       sql: `INSERT INTO api_monthly_usage (service_key, month_key, request_count, updated_at)
@@ -972,9 +1068,30 @@ export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): 
     });
 
     if (Number(res.rowsAffected || 0) === 0) {
+      if (dailyReserved && dayKey) {
+        await client
+          .execute({
+            sql: `UPDATE api_daily_usage
+                  SET request_count = MAX(0, request_count - 1), updated_at = ?
+                  WHERE service_key = ? AND day_key = ?`,
+            args: [Date.now(), serviceKey, dayKey],
+          })
+          .catch(() => {});
+      }
       return {
         allowed: false,
         monthKey,
+        ...(dayKey
+          ? {
+              dayKey,
+              dailyUsed: typeof dailyUsed === 'number' ? Math.max(0, dailyUsed - 1) : undefined,
+              dailyLimit,
+              dailyRemaining:
+                typeof dailyRemaining === 'number' && dailyLimit !== undefined
+                  ? Math.min(dailyLimit, dailyRemaining + 1)
+                  : undefined,
+            }
+          : {}),
         used: limit,
         limit,
         remaining: 0,
@@ -991,15 +1108,30 @@ export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): 
     return {
       allowed: true,
       monthKey,
+      ...(dayKey ? { dayKey, dailyUsed, dailyLimit, dailyRemaining } : {}),
       used,
       limit,
       remaining: Math.max(0, limit - used),
     };
   } catch (err) {
+    if (dailyReserved && dayKey) {
+      try {
+        const client = await ensureTursoSchema();
+        await client.execute({
+          sql: `UPDATE api_daily_usage
+                SET request_count = MAX(0, request_count - 1), updated_at = ?
+                WHERE service_key = ? AND day_key = ?`,
+          args: [Date.now(), serviceKey, dayKey],
+        });
+      } catch {
+        // Best-effort refund
+      }
+    }
     console.warn('[API Quota Check Error]', serviceKey, err instanceof Error ? err.message : err);
     return {
       allowed: false,
       monthKey,
+      ...(dayKey ? { dayKey, dailyUsed: 0, dailyLimit, dailyRemaining: 0 } : {}),
       used: 0,
       limit,
       remaining: 0,
@@ -1015,18 +1147,31 @@ export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku) {
 
 export async function releaseMeteredApiQuota(
   serviceKey: MeteredApiServiceKey,
-  monthKey: string
+  monthKey: string,
+  dayKey?: string
 ): Promise<void> {
-  if (!monthKey || !isTursoConfigured()) return;
+  if ((!monthKey && !dayKey) || !isTursoConfigured()) return;
   try {
     const client = await ensureTursoSchema();
-    await ensureMonthlyUsageTable(client);
-    await client.execute({
-      sql: `UPDATE api_monthly_usage
-            SET request_count = MAX(0, request_count - 1), updated_at = ?
-            WHERE service_key = ? AND month_key = ?`,
-      args: [Date.now(), serviceKey, monthKey],
-    });
+    const nowMs = Date.now();
+    if (monthKey) {
+      await ensureMonthlyUsageTable(client);
+      await client.execute({
+        sql: `UPDATE api_monthly_usage
+              SET request_count = MAX(0, request_count - 1), updated_at = ?
+              WHERE service_key = ? AND month_key = ?`,
+        args: [nowMs, serviceKey, monthKey],
+      });
+    }
+    if (dayKey) {
+      await ensureDailyUsageTable(client);
+      await client.execute({
+        sql: `UPDATE api_daily_usage
+              SET request_count = MAX(0, request_count - 1), updated_at = ?
+              WHERE service_key = ? AND day_key = ?`,
+        args: [nowMs, serviceKey, dayKey],
+      });
+    }
   } catch (err) {
     console.warn('[API Quota Release Warning]', serviceKey, err instanceof Error ? err.message : err);
   }
@@ -1042,8 +1187,10 @@ export async function releaseGooglePlacesQuota(
 export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQuotaStatus> {
   const limit = getGooglePlacesMonthlyLimit();
   const photoLimit = getMeteredServiceMonthlyLimit('google_places_photo');
+  const photoDailyLimit = getGooglePlacesPhotoDailyLimit();
   const geminiLimit = getMeteredServiceMonthlyLimit('gemini_autofill');
   const monthKey = getGoogleBillingMonthKey();
+  const dayKey = getGoogleQuotaDayKey();
   const zeroGoogleMode = isZeroGoogleMode();
 
   if (!isTursoConfigured()) {
@@ -1056,6 +1203,9 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       nearbyRemaining: zeroGoogleMode ? 0 : limit,
       photoUsed: 0,
       photoRemaining: zeroGoogleMode ? 0 : photoLimit,
+      photoDailyLimit,
+      photoDailyUsed: 0,
+      photoDailyRemaining: zeroGoogleMode ? 0 : photoDailyLimit,
       geminiLimit,
       geminiUsed: 0,
       geminiRemaining: zeroGoogleMode ? 0 : geminiLimit,
@@ -1065,13 +1215,22 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
   try {
     const client = await ensureTursoSchema();
     await ensureMonthlyUsageTable(client);
-    const res = await client.execute({
-      sql: `SELECT service_key, request_count
-            FROM api_monthly_usage
-            WHERE month_key = ?
-              AND service_key IN ('google_places_text', 'google_places_nearby', 'google_places_photo', 'gemini_autofill')`,
-      args: [monthKey],
-    });
+    await ensureDailyUsageTable(client);
+    const [res, dailyRes] = await Promise.all([
+      client.execute({
+        sql: `SELECT service_key, request_count
+              FROM api_monthly_usage
+              WHERE month_key = ?
+                AND service_key IN ('google_places_text', 'google_places_nearby', 'google_places_photo', 'gemini_autofill')`,
+        args: [monthKey],
+      }),
+      client.execute({
+        sql: `SELECT request_count
+              FROM api_daily_usage
+              WHERE service_key = 'google_places_photo' AND day_key = ?`,
+        args: [dayKey],
+      }),
+    ]);
     let textUsed = 0;
     let nearbyUsed = 0;
     let photoUsed = 0;
@@ -1084,6 +1243,7 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       if (key === 'google_places_photo') photoUsed = count;
       if (key === 'gemini_autofill') geminiUsed = count;
     }
+    const photoDailyUsed = Math.max(0, Number(dailyRes.rows[0]?.request_count || 0));
     return {
       monthKey,
       limit,
@@ -1093,6 +1253,9 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       nearbyRemaining: zeroGoogleMode ? 0 : Math.max(0, limit - nearbyUsed),
       photoUsed,
       photoRemaining: zeroGoogleMode ? 0 : Math.max(0, photoLimit - photoUsed),
+      photoDailyLimit,
+      photoDailyUsed,
+      photoDailyRemaining: zeroGoogleMode ? 0 : Math.max(0, photoDailyLimit - photoDailyUsed),
       geminiLimit,
       geminiUsed,
       geminiRemaining: zeroGoogleMode ? 0 : Math.max(0, geminiLimit - geminiUsed),
@@ -1109,6 +1272,9 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       nearbyRemaining: 0,
       photoUsed: 0,
       photoRemaining: 0,
+      photoDailyLimit,
+      photoDailyUsed: 0,
+      photoDailyRemaining: 0,
       geminiLimit,
       geminiUsed: 0,
       geminiRemaining: 0,

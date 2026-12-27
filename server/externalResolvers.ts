@@ -1225,6 +1225,9 @@ interface GooglePlacePhotoFetchResult {
   quotaUsed?: number;
   quotaLimit?: number;
   quotaRemaining?: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyRemaining?: number;
   quotaDenied?: boolean;
   zeroGoogle?: boolean;
   error?: string;
@@ -1267,10 +1270,13 @@ async function fetchGooglePlacePhotoWithQuota(
       quotaUsed: quota.used,
       quotaLimit: quota.limit,
       quotaRemaining: quota.remaining,
+      ...(typeof quota.dailyUsed === 'number' ? { dailyUsed: quota.dailyUsed } : {}),
+      ...(typeof quota.dailyLimit === 'number' ? { dailyLimit: quota.dailyLimit } : {}),
+      ...(typeof quota.dailyRemaining === 'number' ? { dailyRemaining: quota.dailyRemaining } : {}),
       quotaDenied: true,
       zeroGoogle: quota.reason === 'zero_google',
       status: 429,
-      error: quota.message || 'Aylık Google fotoğraf kotası doldu.',
+      error: quota.message || 'Google fotoğraf kotası doldu.',
     };
   }
 
@@ -1288,7 +1294,7 @@ async function fetchGooglePlacePhotoWithQuota(
     );
     if (!mediaMetaRes.ok) {
       if (mediaMetaRes.status === 403 || mediaMetaRes.status === 429 || mediaMetaRes.status >= 500) {
-        await releaseMeteredApiQuota('google_places_photo', quota.monthKey);
+        await releaseMeteredApiQuota('google_places_photo', quota.monthKey, quota.dayKey);
       }
       if (mediaMetaRes.status === 429 || mediaMetaRes.status === 403) {
         googlePlacesCooldownUntil =
@@ -1302,6 +1308,9 @@ async function fetchGooglePlacePhotoWithQuota(
         quotaUsed: quota.used,
         quotaLimit: quota.limit,
         quotaRemaining: quota.remaining,
+        ...(typeof quota.dailyUsed === 'number' ? { dailyUsed: quota.dailyUsed } : {}),
+        ...(typeof quota.dailyLimit === 'number' ? { dailyLimit: quota.dailyLimit } : {}),
+        ...(typeof quota.dailyRemaining === 'number' ? { dailyRemaining: quota.dailyRemaining } : {}),
         status: mediaMetaRes.status,
         error: TEMPORARY_ACCESS_ISSUE_MESSAGE,
       };
@@ -1313,6 +1322,9 @@ async function fetchGooglePlacePhotoWithQuota(
         quotaUsed: quota.used,
         quotaLimit: quota.limit,
         quotaRemaining: quota.remaining,
+        ...(typeof quota.dailyUsed === 'number' ? { dailyUsed: quota.dailyUsed } : {}),
+        ...(typeof quota.dailyLimit === 'number' ? { dailyLimit: quota.dailyLimit } : {}),
+        ...(typeof quota.dailyRemaining === 'number' ? { dailyRemaining: quota.dailyRemaining } : {}),
         status: 404,
         error: 'Fotoğraf bağlantısı bulunamadı.',
       };
@@ -1324,6 +1336,9 @@ async function fetchGooglePlacePhotoWithQuota(
         quotaUsed: quota.used,
         quotaLimit: quota.limit,
         quotaRemaining: quota.remaining,
+        ...(typeof quota.dailyUsed === 'number' ? { dailyUsed: quota.dailyUsed } : {}),
+        ...(typeof quota.dailyLimit === 'number' ? { dailyLimit: quota.dailyLimit } : {}),
+        ...(typeof quota.dailyRemaining === 'number' ? { dailyRemaining: quota.dailyRemaining } : {}),
         status: 422,
         error: 'Bu fotoğraf uygun format veya boyutta olmadığı için atlandı.',
       };
@@ -1333,10 +1348,13 @@ async function fetchGooglePlacePhotoWithQuota(
       quotaUsed: quota.used,
       quotaLimit: quota.limit,
       quotaRemaining: quota.remaining,
+      ...(typeof quota.dailyUsed === 'number' ? { dailyUsed: quota.dailyUsed } : {}),
+      ...(typeof quota.dailyLimit === 'number' ? { dailyLimit: quota.dailyLimit } : {}),
+      ...(typeof quota.dailyRemaining === 'number' ? { dailyRemaining: quota.dailyRemaining } : {}),
       status: 200,
     };
   } catch {
-    await releaseMeteredApiQuota('google_places_photo', quota.monthKey);
+    await releaseMeteredApiQuota('google_places_photo', quota.monthKey, quota.dayKey);
     return {
       dataUrl: '',
       status: 502,
@@ -3389,6 +3407,9 @@ async function handleResolvePlacePhoto(
       ...(typeof result.quotaUsed === 'number' ? { quotaUsed: result.quotaUsed } : {}),
       ...(typeof result.quotaLimit === 'number' ? { quotaLimit: result.quotaLimit } : {}),
       ...(typeof result.quotaRemaining === 'number' ? { quotaRemaining: result.quotaRemaining } : {}),
+      ...(typeof result.dailyUsed === 'number' ? { dailyUsed: result.dailyUsed } : {}),
+      ...(typeof result.dailyLimit === 'number' ? { dailyLimit: result.dailyLimit } : {}),
+      ...(typeof result.dailyRemaining === 'number' ? { dailyRemaining: result.dailyRemaining } : {}),
       ...(result.quotaDenied ? { quotaDenied: true } : {}),
       ...(result.zeroGoogle ? { zeroGoogle: true } : {}),
     });
@@ -3400,6 +3421,9 @@ async function handleResolvePlacePhoto(
     ...(typeof result.quotaUsed === 'number' ? { quotaUsed: result.quotaUsed } : {}),
     ...(typeof result.quotaLimit === 'number' ? { quotaLimit: result.quotaLimit } : {}),
     ...(typeof result.quotaRemaining === 'number' ? { quotaRemaining: result.quotaRemaining } : {}),
+    ...(typeof result.dailyUsed === 'number' ? { dailyUsed: result.dailyUsed } : {}),
+    ...(typeof result.dailyLimit === 'number' ? { dailyLimit: result.dailyLimit } : {}),
+    ...(typeof result.dailyRemaining === 'number' ? { dailyRemaining: result.dailyRemaining } : {}),
   });
 }
 

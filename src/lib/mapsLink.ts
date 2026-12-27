@@ -670,6 +670,9 @@ export interface AlternatePlacePhotoResult {
   quotaUsed?: number;
   quotaLimit?: number;
   quotaRemaining?: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyRemaining?: number;
   quotaDenied?: boolean;
   zeroGoogle?: boolean;
 }
@@ -697,6 +700,9 @@ export async function fetchAlternateGooglePlacePhoto(
         quotaUsed: parsed.quotaUsed,
         quotaLimit: parsed.quotaLimit,
         quotaRemaining: parsed.quotaRemaining,
+        dailyUsed: parsed.dailyUsed,
+        dailyLimit: parsed.dailyLimit,
+        dailyRemaining: parsed.dailyRemaining,
         quotaDenied: parsed.quotaDenied,
         zeroGoogle: parsed.zeroGoogle,
       };

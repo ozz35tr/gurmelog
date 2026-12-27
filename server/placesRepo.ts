@@ -40,6 +40,7 @@ import {
   normalizeTimestamp,
   SERVER_LIMITS,
   shortImageVersionHash,
+  toTurkishTitleCase,
 } from './validators.js';
 
 function externalizeFromImageMeta(
@@ -4098,7 +4099,7 @@ export async function addOrMarkWishlist(
   const placeId = assertValidDocId(source.id ?? payload.placeId, 'mekân');
   const now = Date.now();
 
-  const rawName = typeof source.name === 'string' ? source.name.trim() : '';
+  const rawName = typeof source.name === 'string' ? toTurkishTitleCase(source.name) : '';
   const cleanName = (rawName.length >= SERVER_LIMITS.NAME_MIN ? rawName : 'Mekan').slice(
     0,
     SERVER_LIMITS.NAME_MAX
@@ -4363,7 +4364,7 @@ export async function migrateChunkToTurso(
         typeof raw.authorName === 'string' && raw.authorName.trim()
           ? raw.authorName.trim().slice(0, SERVER_LIMITS.AUTHOR_NAME_MAX)
           : authorName;
-      const cleanName = rawName.slice(0, SERVER_LIMITS.NAME_MAX);
+      const cleanName = toTurkishTitleCase(rawName).slice(0, SERVER_LIMITS.NAME_MAX);
       const cleanCategory = normalizeCategory(raw.category);
       const { cuisineTypes, cuisineType } = normalizeCuisineTags(raw.cuisineTypes, raw.cuisineType);
       const cleanArea =
@@ -4600,7 +4601,7 @@ export async function migrateChunkToTurso(
     for (const raw of wishlistList) {
       if (!raw || typeof raw !== 'object') continue;
       const placeId = assertValidDocId(raw.id, 'mekân');
-      const rawName = typeof raw.name === 'string' ? raw.name.trim() : '';
+      const rawName = typeof raw.name === 'string' ? toTurkishTitleCase(raw.name) : '';
       const cleanName = (rawName.length >= SERVER_LIMITS.NAME_MIN ? rawName : 'Mekan').slice(
         0,
         SERVER_LIMITS.NAME_MAX
