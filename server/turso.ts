@@ -841,7 +841,7 @@ export interface GooglePlacesQuotaStatus {
 
 const DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT = 950; // Safe buffer under Google's 1,000 free/month Enterprise cap
 const DEFAULT_GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT = 950;
-const DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT = 35; // Mirrors Google Cloud GetPhotoMediaRequest per day limit
+const DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT = 100; // Mirrors Google Cloud GetPhotoMediaRequest per day limit
 const DEFAULT_GEMINI_MONTHLY_LIMIT = 300;
 const PACIFIC_MONTH_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles',
