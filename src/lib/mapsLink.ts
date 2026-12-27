@@ -443,9 +443,11 @@ export async function resolveGoogleMapsLink(
               : undefined,
           photoFromOgImage: data.photoFromOgImage === true ? true : undefined,
           photoCandidates: Array.isArray(data.photoCandidates)
-            ? data.photoCandidates.filter(
-                (item): item is string => typeof item === 'string' && item.trim().length > 0
-              )
+            ? data.photoCandidates
+                .filter(
+                  (item): item is string => typeof item === 'string' && item.trim().length > 0
+                )
+                .slice(0, 3)
             : undefined,
           lat,
           lng,

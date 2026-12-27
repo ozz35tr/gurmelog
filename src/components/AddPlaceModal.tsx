@@ -547,7 +547,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           current.photos[0] === autoFilledPhotoRef.current));
 
     const incomingPhotoCandidates = Array.isArray(data.photoCandidates)
-      ? data.photoCandidates.filter((item) => typeof item === 'string' && item.trim().length > 0)
+      ? data.photoCandidates
+          .filter((item) => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 3)
       : [];
     if (incomingPhotoCandidates.length > 0 && !photosTouchedRef.current) {
       setPhotoCandidates(incomingPhotoCandidates);

@@ -1166,7 +1166,7 @@ async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
 }
 
 const VALID_GOOGLE_PHOTO_NAME_RE = /^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/;
-const MAX_PHOTO_CANDIDATES = 6;
+const MAX_PHOTO_CANDIDATES = 3;
 
 function rankGooglePlacePhotos(photos: GooglePlacesPhoto[]): string[] {
   const scored: Array<{ name: string; score: number; index: number }> = [];

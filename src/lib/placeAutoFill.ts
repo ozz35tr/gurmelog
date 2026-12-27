@@ -108,9 +108,11 @@ function normalizeCandidate(raw: Record<string, unknown>): AutoFillPlaceCandidat
         ? raw.photoDataUrl
         : undefined,
     photoCandidates: Array.isArray(raw.photoCandidates)
-      ? raw.photoCandidates.filter(
-          (item): item is string => typeof item === 'string' && item.trim().length > 0
-        )
+      ? raw.photoCandidates
+          .filter(
+            (item): item is string => typeof item === 'string' && item.trim().length > 0
+          )
+          .slice(0, 3)
       : undefined,
     lat: typeof raw.lat === 'number' && Number.isFinite(raw.lat) ? raw.lat : null,
     lng: typeof raw.lng === 'number' && Number.isFinite(raw.lng) ? raw.lng : null,
