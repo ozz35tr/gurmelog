@@ -12,6 +12,7 @@ import {
   handlePlacesDispatch,
   handleReviewLikes,
   handleReviewsDispatch,
+  handleSitemap,
   handleUpload,
   handleWishlist,
 } from './server/apiHandlers.js';
@@ -22,12 +23,55 @@ import {
   handleResolveSocialLink,
   handleReverseGeocode,
 } from './server/externalResolvers.js';
+import {
+  applyResponseHeaders,
+  buildNotFoundHtml,
+  buildSecurityHeaders,
+  isApiPath,
+  isKnownSpaPath,
+  isNoIndexPath,
+  isSecureRequest,
+  resolveCacheControlForPath,
+  resolveCanonicalRedirect,
+} from './server/responseHeaders.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
+
+  app.use((req, res, next) => {
+    const isProd = process.env.NODE_ENV === 'production';
+    if (isProd) {
+      const redirectUrl = resolveCanonicalRedirect(req);
+      if (redirectUrl) {
+        res.redirect(308, redirectUrl);
+        return;
+      }
+    }
+
+    const reqIsApi = isApiPath(req.path);
+    const reqNoIndex = isNoIndexPath(req.path);
+    applyResponseHeaders(
+      res,
+      buildSecurityHeaders({
+        isApi: reqIsApi,
+        noIndex: reqNoIndex,
+        includeCsp: isProd,
+        includeHsts: isProd && isSecureRequest(req),
+      })
+    );
+    next();
+  });
+
+  app.get(['/site.webmanifest', '/manifest.json'], (_req, res) => {
+    res.redirect(308, '/manifest.webmanifest');
+  });
+
+  app.get('/sitemap.xml', (req, res) => void handleSitemap(req, res));
 
   app.all('/api/bootstrap', (req, res) => void handleBootstrap(req, res));
   app.get('/api/image', (req, res) => void handleImage(req, res));
@@ -46,6 +90,13 @@ async function startServer() {
   app.get('/api/resolve-social-link', (req, res) => void handleResolveSocialLink(req, res));
   app.get('/api/reverse-geocode', (req, res) => void handleReverseGeocode(req, res));
   app.post('/api/autofill-place', (req, res) => void handleAutofillPlace(req, res));
+
+  // Ensure unknown /api/* routes always return JSON 404, never HTML
+  app.all('/api/*', (_req, res) => {
+    res.status(404).setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ error: 'API uç noktası bulunamadı.' });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     let resolvedVite: ViteDevServer | null = null;
@@ -96,21 +147,44 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(import.meta.dirname, 'dist');
-    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
     app.use(
-      express.static(distDir, {
-        maxAge: '1h',
-        setHeaders: (res, filePath) => {
-          const base = path.basename(filePath);
-          if (base === 'sw.js' || base === 'manifest.webmanifest' || base === 'index.html') {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          }
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          const relative = path.relative(distDir, filePath).replace(/\\/g, '/');
+          res.setHeader('Cache-Control', resolveCacheControlForPath(`/${relative}`));
+        },
+      })
+    );
+
+    app.get('*', (req, res) => {
+      if (isKnownSpaPath(req.path)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (isNoIndexPath(req.path)) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        res.sendFile(path.join(distDir, 'index.html'));
+        return;
+      }
+
+      // Return real HTTP 404 instead of SPA soft-404 for unknown routes
+      res.status(404);
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(buildNotFoundHtml(req.path));
     });
   }
 

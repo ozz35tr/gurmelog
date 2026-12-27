@@ -86,6 +86,7 @@ import {
   reverseGeocodeArea,
 } from './lib/mapsLink';
 import { sharePlaceDetails } from './lib/sharePlace';
+import { applyPageSeo } from './lib/seo';
 import {
   readSharedPayloadFromLocation,
   stripShareQueryParamsFromWindowUrl,
@@ -750,6 +751,32 @@ export default function App() {
       setDetailPlace(matched);
     }
   }, [allPlaces, loadingPlaces]);
+
+  useEffect(() => {
+    const isPersonalView =
+      listFilter === 'wishlist' ||
+      listFilter === 'favorites' ||
+      listFilter === 'mine';
+    const isPrivateModalOpen = authModalOpen || showAddModal || editSuggestionsOpen;
+    const sectionTitle =
+      listFilter === 'wishlist'
+        ? 'Gitmek İstediklerim'
+        : listFilter === 'favorites'
+          ? 'Favorilerim'
+          : listFilter === 'mine'
+            ? 'Eklediklerim'
+            : listFilter === 'explore'
+              ? 'Keşfet'
+              : listFilter === 'visited'
+                ? 'Gidilen Mekanlar'
+                : undefined;
+
+    applyPageSeo({
+      place: liveDetailPlace,
+      sectionTitle: liveDetailPlace ? undefined : sectionTitle,
+      noIndex: isPersonalView || isPrivateModalOpen,
+    });
+  }, [liveDetailPlace, listFilter, authModalOpen, showAddModal, editSuggestionsOpen]);
 
   useEffect(() => {
     if (!authReady || !pendingSharePrefill) return;

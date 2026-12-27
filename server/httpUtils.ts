@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import zlib from 'node:zlib';
+import { applyResponseHeaders, buildSecurityHeaders } from './responseHeaders.js';
 
 export interface UnifiedRequest extends IncomingMessage {
   body?: unknown;
@@ -52,6 +53,7 @@ function acceptsGzip(req: UnifiedRequest): boolean {
 }
 
 export function sendJson(res: UnifiedResponse, statusCode: number, payload: unknown): void {
+  applyResponseHeaders(res, buildSecurityHeaders({ isApi: true, noIndex: true }));
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('CDN-Cache-Control', 'no-store');
   res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
@@ -99,6 +101,7 @@ export function sendCacheableJson(
   const rawJson = JSON.stringify(payload);
   const etag = computeStrongEtag(rawJson);
 
+  applyResponseHeaders(res, buildSecurityHeaders({ isApi: true, noIndex: true }));
   res.setHeader('Cache-Control', options.cacheControl);
   if (options.cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', options.cacheControl);
@@ -140,6 +143,7 @@ export function sendCacheableBinary(
   cacheControl: string
 ): void {
   const etag = computeStrongEtag(buffer);
+  applyResponseHeaders(res, buildSecurityHeaders({ isApi: true, noIndex: false, includeCsp: false }));
   res.setHeader('Cache-Control', cacheControl);
   if (cacheControl.startsWith('public')) {
     res.setHeader('CDN-Cache-Control', cacheControl);
@@ -149,7 +153,6 @@ export function sendCacheableBinary(
     res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
   }
   res.setHeader('ETag', etag);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   if (isIfNoneMatchHit(req, etag)) {
     res.statusCode = 304;

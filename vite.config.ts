@@ -18,6 +18,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
+          'icon.svg',
           'apple-touch-icon.png',
           'apple-touch-icon-precomposed.png',
           'pin-taste-touch-180.png',
@@ -49,6 +50,12 @@ export default defineConfig(() => {
             },
           },
           icons: [
+            {
+              src: `${basePath}icon.svg?v=11`,
+              sizes: 'any',
+              type: 'image/svg+xml',
+              purpose: 'any',
+            },
             {
               src: `${basePath}pin-taste-192.png?v=11`,
               sizes: '192x192',

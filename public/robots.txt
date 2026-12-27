@@ -1,6 +1,35 @@
 User-agent: *
 Allow: /
+Allow: /?place=
+
+# Backend, auth & admin routes
 Disallow: /api/
 Disallow: /__/
+Disallow: /admin/
+Disallow: /admin
+
+# Personal & draft panels
+Disallow: /account
+Disallow: /profile
+Disallow: /settings
+Disallow: /wishlist
+Disallow: /favorites
+Disallow: /drafts
+Disallow: /login
+Disallow: /auth
+
+# Query parameter crawl traps & tracking noise
+Disallow: /*?*utm_
+Disallow: /*?*fbclid=
+Disallow: /*?*gclid=
+Disallow: /*?*msclkid=
+Disallow: /*?*share_
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*search=
+Disallow: /*?*q=
+Disallow: /*?*region=
+Disallow: /*?*product=
+Disallow: /*?*instagram=
 
 Sitemap: https://www.gurmelog.com/sitemap.xml

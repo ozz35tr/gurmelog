@@ -55,6 +55,13 @@ import {
   releaseDailyUploadSlot,
   reserveDailyUploadSlot,
 } from './turso.js';
+import {
+  applyResponseHeaders,
+  buildSecurityHeaders,
+  buildSitemapXml,
+  CANONICAL_ORIGIN,
+  isSecureRequest,
+} from './responseHeaders.js';
 
 const LARGE_BODY_LIMIT = 4 * 1024 * 1024; // 4 MB safe under Vercel 4.5 MB limit
 const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=10, s-maxage=30, stale-while-revalidate=60';
@@ -724,4 +731,47 @@ export async function handleAdminDispatch(
     return;
   }
   sendJson(res, 400, { error: 'Geçersiz yönetim işlemi.' });
+}
+
+export async function handleSitemap(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    methodNotAllowed(res);
+    return;
+  }
+
+  let places: Array<{ id: string; updatedAt?: number; createdAt?: number }> = [];
+  if (isTursoConfigured()) {
+    try {
+      const publicPlaces = await getPublicPlacesData({ limit: 500, offset: 0 });
+      places = publicPlaces.map((p) => ({
+        id: p.id,
+        updatedAt: p.updatedAt,
+        createdAt: p.createdAt,
+      }));
+    } catch (err) {
+      console.warn('[Sitemap Fallback]', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const xml = buildSitemapXml(places, CANONICAL_ORIGIN);
+  const cacheControl = 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400';
+  applyResponseHeaders(
+    res,
+    buildSecurityHeaders({
+      isApi: false,
+      noIndex: false,
+      includeCsp: false,
+      includeHsts: isSecureRequest(req),
+    })
+  );
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('CDN-Cache-Control', cacheControl);
+  res.setHeader('Vercel-CDN-Cache-Control', cacheControl);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(xml);
 }
