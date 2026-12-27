@@ -169,7 +169,7 @@ export async function handleUpload(req: UnifiedRequest, res: UnifiedResponse): P
   try {
     const actor = await requireVerifiedActor(req);
     actorUid = actor.uid;
-    const slot = await reserveDailyUploadSlot(actorUid);
+    const slot = await reserveDailyUploadSlot(actorUid, { isAdmin: actor.isAdmin });
     if (slot.reserved) {
       reservedDayKey = slot.dayKey;
     }

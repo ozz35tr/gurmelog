@@ -746,7 +746,8 @@ export async function ensureTursoSchema(): Promise<Client> {
   return client;
 }
 
-const DEFAULT_DAILY_UPLOAD_LIMIT = 20;
+const DEFAULT_DAILY_UPLOAD_LIMIT = 5;
+const DEFAULT_ADMIN_DAILY_UPLOAD_LIMIT = 50;
 const ISTANBUL_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Europe/Istanbul',
   year: 'numeric',
@@ -767,13 +768,17 @@ function getIstanbulDayKey(nowMs = Date.now()): string {
 }
 
 export async function reserveDailyUploadSlot(
-  userId: string
-): Promise<{ dayKey: string; reserved: boolean }> {
+  userId: string,
+  options?: { isAdmin?: boolean }
+): Promise<{ dayKey: string; reserved: boolean; limit: number }> {
+  const baseLimit = getDailyUploadLimit();
+  const limit = options?.isAdmin
+    ? Math.max(baseLimit, DEFAULT_ADMIN_DAILY_UPLOAD_LIMIT)
+    : baseLimit;
   if (!isTursoConfigured()) {
-    return { dayKey: '', reserved: false };
+    return { dayKey: '', reserved: false, limit };
   }
   const client = await ensureTursoSchema();
-  const limit = getDailyUploadLimit();
   const nowMs = Date.now();
   const dayKey = getIstanbulDayKey(nowMs);
 
@@ -790,11 +795,11 @@ export async function reserveDailyUploadSlot(
   if (Number(res.rowsAffected || 0) === 0) {
     throw new HttpError(
       429,
-      'Bugünkü fotoğraf yükleme sınırına ulaştınız. Yarın tekrar fotoğraf yükleyebilirsiniz.'
+      `Bugünkü fotoğraf yükleme sınırına ulaştınız (${limit}/${limit}). Yarın tekrar fotoğraf yükleyebilirsiniz.`
     );
   }
 
-  return { dayKey, reserved: true };
+  return { dayKey, reserved: true, limit };
 }
 
 export async function releaseDailyUploadSlot(userId: string, dayKey: string): Promise<void> {
@@ -841,7 +846,7 @@ export interface GooglePlacesQuotaStatus {
 
 const DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT = 950; // Safe buffer under Google's 1,000 free/month Enterprise cap
 const DEFAULT_GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT = 950;
-const DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT = 100; // Mirrors Google Cloud GetPhotoMediaRequest per day limit
+const DEFAULT_GOOGLE_PLACES_PHOTO_DAILY_LIMIT = 50; // 10 users x 5 photos/day global cap for GetPhotoMediaRequest
 const DEFAULT_GEMINI_MONTHLY_LIMIT = 300;
 const PACIFIC_MONTH_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles',

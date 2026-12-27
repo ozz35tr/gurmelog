@@ -670,7 +670,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       if (typeof res.dailyRemaining === 'number' && res.dailyRemaining <= 5) {
         setAltPhotoNotice({
           tone: 'warn',
-          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}). Uyarı: Günlük foto kotası azalıyor (${res.dailyRemaining}/${res.dailyLimit ?? 100} kaldı).`,
+          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}). Uyarı: Günlük foto kotası azalıyor (${res.dailyRemaining}/${res.dailyLimit ?? 50} kaldı).`,
         });
       } else if (typeof res.quotaRemaining === 'number' && res.quotaRemaining <= 150) {
         setAltPhotoNotice({
