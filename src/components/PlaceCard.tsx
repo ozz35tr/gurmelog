@@ -552,7 +552,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           onClick={() => onOpenDetail(place)}
           className="relative z-[1] text-left focus-visible:outline-none group/title cursor-pointer"
         >
-          <h3 className="font-display text-[17px] font-bold text-slate-900 dark:text-zinc-50 leading-snug line-clamp-1 group-hover/title:text-emerald-700 dark:group-hover/title:text-emerald-300 transition-colors">
+          <h3 className="font-card-title text-base font-bold text-slate-900 dark:text-zinc-50 leading-snug line-clamp-1 group-hover/title:text-emerald-700 dark:group-hover/title:text-emerald-300 transition-colors">
             {place.name}
           </h3>
         </button>
