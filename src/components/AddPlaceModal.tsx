@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { findPotentialDuplicatePlaces } from '../lib/duplicatePlaceCheck';
 import { auth, formatFriendlyFirestoreError } from '../lib/firebase';
-import { compressAndUploadImageDataUrl, compressImageDataUrl } from '../lib/imageUtils';
+import { compressAndUploadImageDataUrl } from '../lib/imageUtils';
 import {
   extractPromoLinkInput,
   extractSharedMapsInput,
@@ -568,33 +568,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
     if (canAttachAutoPhoto) {
       filledLabels.push('Fotoğraf');
-      setUploadingAutoPhoto(true);
-      const uploader = actor
-        ? compressAndUploadImageDataUrl(rawPhoto)
-        : compressImageDataUrl(rawPhoto);
-      void uploader
-        .then((nextPhoto) => {
-          if (incomingPhotoCandidates.length > 0 && !data.photoFromOgImage) {
-            altPhotoCacheRef.current.set(incomingPhotoCandidates[0], nextPhoto);
-          }
-          if (photosTouchedRef.current) return;
-          setPhotos((prev) => {
-            if (
-              prev.length === 0 ||
-              (prev.length === 1 && prev[0] === autoFilledPhotoRef.current)
-            ) {
-              autoFilledPhotoRef.current = nextPhoto;
-              return [nextPhoto];
-            }
-            return prev;
-          });
-        })
-        .catch(() => {
-          // Ignore optional photo compression/upload errors
-        })
-        .finally(() => {
-          setUploadingAutoPhoto(false);
-        });
+      if (incomingPhotoCandidates.length > 0 && !data.photoFromOgImage) {
+        altPhotoCacheRef.current.set(incomingPhotoCandidates[0], rawPhoto);
+      }
+      autoFilledPhotoRef.current = rawPhoto;
+      setPhotos([rawPhoto]);
     }
 
     if (filledLabels.length > 0 || snippet) {
@@ -674,17 +652,18 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         return;
       }
 
-      const uploadedUrl = await compressAndUploadImageDataUrl(res.photoDataUrl);
-      altPhotoCacheRef.current.set(candidateName, uploadedUrl);
+      // Keep validated data URL in memory for crisp instant preview; R2 WebP upload happens only when user clicks Save
+      const previewDataUrl = res.photoDataUrl;
+      altPhotoCacheRef.current.set(candidateName, previewDataUrl);
       setActivePhotoIdx(nextIdx);
       setPhotos((prev) => {
         if (prev.length === 0) {
-          autoFilledPhotoRef.current = uploadedUrl;
-          return [uploadedUrl];
+          autoFilledPhotoRef.current = previewDataUrl;
+          return [previewDataUrl];
         }
         const replaced = [...prev];
-        replaced[0] = uploadedUrl;
-        autoFilledPhotoRef.current = uploadedUrl;
+        replaced[0] = previewDataUrl;
+        autoFilledPhotoRef.current = previewDataUrl;
         return replaced;
       });
 
@@ -696,13 +675,16 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       } else {
         setAltPhotoNotice({
           tone: 'info',
-          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}) — 1 foto kotası kullanıldı.`,
+          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}) — kaydettiğinizde yüklenecek.`,
         });
       }
-    } catch {
+    } catch (err) {
       setAltPhotoNotice({
         tone: 'warn',
-        text: 'Fotoğraf yüklenirken bir sorun oluştu. Biraz sonra tekrar deneyin.',
+        text:
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Fotoğraf önizlemesi hazırlanamadı. Biraz sonra tekrar deneyin.',
       });
     } finally {
       setFetchingAltPhoto(false);
