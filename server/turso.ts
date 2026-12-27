@@ -1,4 +1,5 @@
 import { createClient, type Client } from '@libsql/client/http';
+import { isZeroGoogleMode, TEMPORARY_ACCESS_ISSUE_MESSAGE } from './apiGuard.js';
 import { HttpError } from './httpUtils.js';
 import {
   computeStoredImageMeta,
@@ -810,7 +811,14 @@ export async function releaseDailyUploadSlot(userId: string, dayKey: string): Pr
   }
 }
 
-export type GooglePlacesQuotaSku = 'google_places_text' | 'google_places_nearby';
+export type GooglePlacesQuotaSku =
+  | 'google_places_text'
+  | 'google_places_nearby'
+  | 'google_places_photo';
+
+export type MeteredApiServiceKey = GooglePlacesQuotaSku | 'gemini_autofill';
+
+export type QuotaDenyReason = 'zero_google' | 'monthly_limit' | 'quota_unavailable';
 
 export interface GooglePlacesQuotaStatus {
   monthKey: string;
@@ -819,21 +827,49 @@ export interface GooglePlacesQuotaStatus {
   textRemaining: number;
   nearbyUsed: number;
   nearbyRemaining: number;
+  photoUsed?: number;
+  photoRemaining?: number;
+  geminiLimit?: number;
+  geminiUsed?: number;
+  geminiRemaining?: number;
+  zeroGoogleMode?: boolean;
 }
 
 const DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT = 950; // Safe buffer under Google's 1,000 free/month Enterprise cap
+const DEFAULT_GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT = 950;
+const DEFAULT_GEMINI_MONTHLY_LIMIT = 300;
 const PACIFIC_MONTH_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles',
   year: 'numeric',
   month: '2-digit',
 });
 
+function parsePositiveEnvInt(raw: string | undefined, fallback: number, max = 100000): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, max);
+}
+
 export function getGooglePlacesMonthlyLimit(): number {
-  const raw = process.env.GOOGLE_PLACES_MONTHLY_LIMIT?.trim();
-  if (!raw) return DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT;
-  return Math.min(parsed, 100000);
+  return parsePositiveEnvInt(process.env.GOOGLE_PLACES_MONTHLY_LIMIT, DEFAULT_GOOGLE_PLACES_MONTHLY_LIMIT);
+}
+
+export function getMeteredServiceMonthlyLimit(serviceKey: MeteredApiServiceKey): number {
+  switch (serviceKey) {
+    case 'google_places_photo':
+      return parsePositiveEnvInt(
+        process.env.GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT,
+        DEFAULT_GOOGLE_PLACES_PHOTO_MONTHLY_LIMIT
+      );
+    case 'gemini_autofill':
+      return parsePositiveEnvInt(process.env.GEMINI_MONTHLY_LIMIT, DEFAULT_GEMINI_MONTHLY_LIMIT);
+    case 'google_places_text':
+    case 'google_places_nearby':
+    default:
+      return getGooglePlacesMonthlyLimit();
+  }
 }
 
 function getGoogleBillingMonthKey(nowMs = Date.now()): string {
@@ -867,26 +903,46 @@ async function ensureMonthlyUsageTable(client: Client): Promise<void> {
 }
 
 export function buildGooglePlacesQuotaMessage(
-  sku: GooglePlacesQuotaSku,
+  sku: MeteredApiServiceKey,
   limit: number
 ): string {
   if (sku === 'google_places_nearby') {
     return `Bu ayki ücretsiz Google Places yakın arama kotasına (${limit}/${limit}) ulaşıldı. Ücret oluşmaması için Google Places yakın araması yeni ay başına kadar durduruldu; OpenStreetMap ile devam ediliyor.`;
   }
+  if (sku === 'google_places_photo') {
+    return `Bu ayki Google Places fotoğraf kotasına (${limit}/${limit}) ulaşıldı. Fotoğraf çekme yeni ay başına kadar durduruldu.`;
+  }
+  if (sku === 'gemini_autofill') {
+    return `Bu ayki Gemini otomatik doldurma kotasına (${limit}/${limit}) ulaşıldı. Ücretsiz harita kaynakları çalışmaya devam ediyor.`;
+  }
   return `Bu ayki ücretsiz Google Places kotasına (${limit}/${limit}) ulaşıldı. Ücret oluşmaması için Google Places araması yeni ay başına kadar durduruldu; ücretsiz harita kaynakları çalışmaya devam ediyor.`;
 }
 
-export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promise<{
+export async function reserveMeteredApiQuota(serviceKey: MeteredApiServiceKey): Promise<{
   allowed: boolean;
   monthKey: string;
   used: number;
   limit: number;
   remaining: number;
+  reason?: QuotaDenyReason;
   message?: string;
 }> {
-  const limit = getGooglePlacesMonthlyLimit();
+  const limit = getMeteredServiceMonthlyLimit(serviceKey);
   const nowMs = Date.now();
   const monthKey = getGoogleBillingMonthKey(nowMs);
+
+  // Hard kill-switch: never hit Google/Gemini when ZERO_GOOGLE_MODE is enabled.
+  if (isZeroGoogleMode()) {
+    return {
+      allowed: false,
+      monthKey,
+      used: 0,
+      limit,
+      remaining: 0,
+      reason: 'zero_google',
+      message: 'Google API servisleri kapalı (zero-google modu aktif); ücretsiz/yerel kaynaklar kullanılıyor.',
+    };
+  }
 
   // Fail closed if Turso is unavailable so an outage can never cause unexpected billing.
   if (!isTursoConfigured()) {
@@ -896,7 +952,8 @@ export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promi
       used: 0,
       limit,
       remaining: 0,
-      message: 'Kota sayacı şu an erişilebilir olmadığı için güvenlik amacıyla Google Places çağrısı durduruldu.',
+      reason: 'quota_unavailable',
+      message: TEMPORARY_ACCESS_ISSUE_MESSAGE,
     };
   }
 
@@ -911,7 +968,7 @@ export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promi
               request_count = request_count + 1,
               updated_at = excluded.updated_at
             WHERE request_count < ?`,
-      args: [sku, monthKey, nowMs, limit],
+      args: [serviceKey, monthKey, nowMs, limit],
     });
 
     if (Number(res.rowsAffected || 0) === 0) {
@@ -921,13 +978,14 @@ export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promi
         used: limit,
         limit,
         remaining: 0,
-        message: buildGooglePlacesQuotaMessage(sku, limit),
+        reason: 'monthly_limit',
+        message: buildGooglePlacesQuotaMessage(serviceKey, limit),
       };
     }
 
     const rowRes = await client.execute({
       sql: `SELECT request_count FROM api_monthly_usage WHERE service_key = ? AND month_key = ?`,
-      args: [sku, monthKey],
+      args: [serviceKey, monthKey],
     });
     const used = Math.min(limit, Math.max(0, Number(rowRes.rows[0]?.request_count ?? 1)));
     return {
@@ -938,20 +996,25 @@ export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku): Promi
       remaining: Math.max(0, limit - used),
     };
   } catch (err) {
-    console.warn('[Google Places Quota Check Error]', err instanceof Error ? err.message : err);
+    console.warn('[API Quota Check Error]', serviceKey, err instanceof Error ? err.message : err);
     return {
       allowed: false,
       monthKey,
       used: 0,
       limit,
       remaining: 0,
-      message: 'Kota kontrolü yapılamadığı için güvenlik amacıyla Google Places çağrısı durduruldu.',
+      reason: 'quota_unavailable',
+      message: TEMPORARY_ACCESS_ISSUE_MESSAGE,
     };
   }
 }
 
-export async function releaseGooglePlacesQuota(
-  sku: GooglePlacesQuotaSku,
+export async function reserveGooglePlacesQuota(sku: GooglePlacesQuotaSku) {
+  return reserveMeteredApiQuota(sku);
+}
+
+export async function releaseMeteredApiQuota(
+  serviceKey: MeteredApiServiceKey,
   monthKey: string
 ): Promise<void> {
   if (!monthKey || !isTursoConfigured()) return;
@@ -962,24 +1025,41 @@ export async function releaseGooglePlacesQuota(
       sql: `UPDATE api_monthly_usage
             SET request_count = MAX(0, request_count - 1), updated_at = ?
             WHERE service_key = ? AND month_key = ?`,
-      args: [Date.now(), sku, monthKey],
+      args: [Date.now(), serviceKey, monthKey],
     });
   } catch (err) {
-    console.warn('[Google Places Quota Release Warning]', err instanceof Error ? err.message : err);
+    console.warn('[API Quota Release Warning]', serviceKey, err instanceof Error ? err.message : err);
   }
+}
+
+export async function releaseGooglePlacesQuota(
+  sku: GooglePlacesQuotaSku,
+  monthKey: string
+): Promise<void> {
+  await releaseMeteredApiQuota(sku, monthKey);
 }
 
 export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQuotaStatus> {
   const limit = getGooglePlacesMonthlyLimit();
+  const photoLimit = getMeteredServiceMonthlyLimit('google_places_photo');
+  const geminiLimit = getMeteredServiceMonthlyLimit('gemini_autofill');
   const monthKey = getGoogleBillingMonthKey();
+  const zeroGoogleMode = isZeroGoogleMode();
+
   if (!isTursoConfigured()) {
     return {
       monthKey,
       limit,
       textUsed: 0,
-      textRemaining: limit,
+      textRemaining: zeroGoogleMode ? 0 : limit,
       nearbyUsed: 0,
-      nearbyRemaining: limit,
+      nearbyRemaining: zeroGoogleMode ? 0 : limit,
+      photoUsed: 0,
+      photoRemaining: zeroGoogleMode ? 0 : photoLimit,
+      geminiLimit,
+      geminiUsed: 0,
+      geminiRemaining: zeroGoogleMode ? 0 : geminiLimit,
+      zeroGoogleMode,
     };
   }
   try {
@@ -989,24 +1069,34 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       sql: `SELECT service_key, request_count
             FROM api_monthly_usage
             WHERE month_key = ?
-              AND service_key IN ('google_places_text', 'google_places_nearby')`,
+              AND service_key IN ('google_places_text', 'google_places_nearby', 'google_places_photo', 'gemini_autofill')`,
       args: [monthKey],
     });
     let textUsed = 0;
     let nearbyUsed = 0;
+    let photoUsed = 0;
+    let geminiUsed = 0;
     for (const row of res.rows) {
       const key = String(row.service_key || '');
       const count = Math.max(0, Number(row.request_count || 0));
       if (key === 'google_places_text') textUsed = count;
       if (key === 'google_places_nearby') nearbyUsed = count;
+      if (key === 'google_places_photo') photoUsed = count;
+      if (key === 'gemini_autofill') geminiUsed = count;
     }
     return {
       monthKey,
       limit,
       textUsed,
-      textRemaining: Math.max(0, limit - textUsed),
+      textRemaining: zeroGoogleMode ? 0 : Math.max(0, limit - textUsed),
       nearbyUsed,
-      nearbyRemaining: Math.max(0, limit - nearbyUsed),
+      nearbyRemaining: zeroGoogleMode ? 0 : Math.max(0, limit - nearbyUsed),
+      photoUsed,
+      photoRemaining: zeroGoogleMode ? 0 : Math.max(0, photoLimit - photoUsed),
+      geminiLimit,
+      geminiUsed,
+      geminiRemaining: zeroGoogleMode ? 0 : Math.max(0, geminiLimit - geminiUsed),
+      zeroGoogleMode,
     };
   } catch (err) {
     console.warn('[Google Places Quota Status Warning]', err instanceof Error ? err.message : err);
@@ -1014,9 +1104,15 @@ export async function getGooglePlacesMonthlyQuotaStatus(): Promise<GooglePlacesQ
       monthKey,
       limit,
       textUsed: 0,
-      textRemaining: limit,
+      textRemaining: 0,
       nearbyUsed: 0,
-      nearbyRemaining: limit,
+      nearbyRemaining: 0,
+      photoUsed: 0,
+      photoRemaining: 0,
+      geminiLimit,
+      geminiUsed: 0,
+      geminiRemaining: 0,
+      zeroGoogleMode,
     };
   }
 }

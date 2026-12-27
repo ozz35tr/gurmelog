@@ -28,6 +28,10 @@ import {
   type MappedEntry,
   type PinTone,
 } from '../lib/mapViewTypes';
+import {
+  isClientZeroGoogleMode,
+  TEMPORARY_ACCESS_ISSUE_MESSAGE,
+} from '../lib/googleMapsGuard';
 
 function projectLngToWorldX(lng: number, worldSize: number): number {
   return ((lng + 180) / 360) * worldSize;
@@ -506,16 +510,37 @@ const InnerGoogleMap = ({
 export const GooglePlaceMapCanvas = forwardRef<MapCameraHandle, GooglePlaceMapCanvasProps>(
   function GooglePlaceMapCanvas({ apiKey, ...rest }, ref) {
     const [loadFailed, setLoadFailed] = useState(false);
+    const zeroGoogle = isClientZeroGoogleMode();
 
     const handleLoadFailed = useCallback(() => {
       setLoadFailed(true);
     }, []);
 
+    if (zeroGoogle || !apiKey) {
+      return (
+        <div
+          className="h-full w-full flex items-center justify-center p-4 bg-[var(--app-surface-subtle)]"
+          aria-label="Google Maps kapalı"
+        >
+          <div className="max-w-sm w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 text-center space-y-2 shadow-sm">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+              {zeroGoogle ? 'Harita servisi geçici olarak kapalı' : 'Google Maps anahtarı bulunamadı'}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+              {zeroGoogle
+                ? 'Ücretsiz/yerel mod aktif olduğu için Google Haritalar çağrısı yapılmıyor.'
+                : TEMPORARY_ACCESS_ISSUE_MESSAGE}
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="h-full w-full relative isolate z-0" aria-label="Google Maps harita görünümü">
         <APIProvider
           apiKey={apiKey}
-          libraries={['marker', 'places']}
+          libraries={['marker']}
           language="tr"
           region="TR"
           onError={handleLoadFailed}
@@ -530,7 +555,7 @@ export const GooglePlaceMapCanvas = forwardRef<MapCameraHandle, GooglePlaceMapCa
                 Google Maps yüklenemedi
               </h3>
               <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
-                Lütfen internet bağlantınızı, API anahtarı kısıtlamalarını veya günlük kota durumunuzu kontrol edip sayfayı yenileyin.
+                {TEMPORARY_ACCESS_ISSUE_MESSAGE}
               </p>
             </div>
           </div>

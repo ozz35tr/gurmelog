@@ -24,6 +24,7 @@ export interface AutoFillPlaceCandidate {
   phone?: string;
   noteSnippet: string;
   photoDataUrl?: string;
+  photoCandidates?: string[];
   lat: number | null;
   lng: number | null;
   rating?: number;
@@ -106,6 +107,11 @@ function normalizeCandidate(raw: Record<string, unknown>): AutoFillPlaceCandidat
       typeof raw.photoDataUrl === 'string' && raw.photoDataUrl.startsWith('data:image/')
         ? raw.photoDataUrl
         : undefined,
+    photoCandidates: Array.isArray(raw.photoCandidates)
+      ? raw.photoCandidates.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0
+        )
+      : undefined,
     lat: typeof raw.lat === 'number' && Number.isFinite(raw.lat) ? raw.lat : null,
     lng: typeof raw.lng === 'number' && Number.isFinite(raw.lng) ? raw.lng : null,
     rating:

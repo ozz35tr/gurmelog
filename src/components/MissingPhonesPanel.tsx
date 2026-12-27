@@ -158,6 +158,7 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
   const [totalPlaces, setTotalPlaces] = useState(0);
   const [googlePlacesConfigured, setGooglePlacesConfigured] = useState(true);
   const [googlePlacesKeySource, setGooglePlacesKeySource] = useState<GooglePlacesKeySource | undefined>(undefined);
+  const [zeroGoogleMode, setZeroGoogleMode] = useState(false);
   const [quota, setQuota] = useState<GooglePlacesMonthlyQuota | null>(null);
   const [freeOnlyMode, setFreeOnlyMode] = useState(false);
   const [autoSwitchedFree, setAutoSwitchedFree] = useState<FallbackReason | null>(null);
@@ -199,15 +200,21 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
       setTotalPlaces(data.totalPlaces);
       setGooglePlacesConfigured(data.googlePlacesConfigured);
       setGooglePlacesKeySource(data.googlePlacesKeySource);
+      const isZeroGoogle = Boolean(data.zeroGoogleMode || data.googlePlacesQuota?.zeroGoogleMode);
+      setZeroGoogleMode(isZeroGoogle);
       if (data.googlePlacesQuota) {
         setQuota(data.googlePlacesQuota);
-        if (data.googlePlacesQuota.textRemaining <= 0) {
+        if (isZeroGoogle) {
+          setFreeOnlyMode(true);
+          setAutoSwitchedFree(null);
+          setAutoSwitchedDetail(null);
+        } else if (data.googlePlacesQuota.textRemaining <= 0) {
           setFreeOnlyMode(true);
           setAutoSwitchedFree('quota');
           setAutoSwitchedDetail(null);
         }
       }
-      if (!data.googlePlacesConfigured) {
+      if (!data.googlePlacesConfigured || isZeroGoogle) {
         setFreeOnlyMode(true);
       }
       setLoadedOnce(true);
@@ -756,8 +763,9 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
               <div className="space-y-1">
                 <p>
                   Google Places API <strong>erişim veya anahtar kısıtlaması (403)</strong> döndüğü
-                  için tarama <strong>ücretsiz moda</strong> alındı. Bu hata Billing kapalı anlamına
-                  gelmez; Google&apos;dan dönen gerçek neden aşağıdadır:
+                  için tarama <strong>ücretsiz moda</strong> alındı. Bu hata anahtar/API kısıtlaması,
+                  proje eşleşmemesi veya faturalandırma/senkronizasyon sorunu olabilir;
+                  Google&apos;dan dönen gerçek neden aşağıdadır:
                 </p>
                 {autoSwitchedDetail && (
                   <p className="font-mono text-[10px] opacity-90 break-words">
@@ -792,7 +800,16 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
             </div>
           )}
 
-          {!googlePlacesConfigured && (
+          {zeroGoogleMode ? (
+            <div className="flex items-start gap-2 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/30 px-2.5 py-2 text-[11px] text-sky-900 dark:text-sky-200 leading-relaxed">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                <strong>Zero-Google modu</strong> aktif olduğu için Google Places API çağrısı
+                yapılmıyor. Tarama yalnızca ücretsiz Google Maps ve OpenStreetMap kaynakları
+                üzerinden yapılır.
+              </span>
+            </div>
+          ) : !googlePlacesConfigured ? (
             <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
               <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
@@ -801,7 +818,7 @@ export const MissingPhonesPanel: React.FC<MissingPhonesPanelProps> = ({
                 üzerinden yapılır. Numaraları elle de girebilirsiniz.
               </span>
             </div>
-          )}
+          ) : null}
         </div>
 
         {error && (

@@ -28,6 +28,10 @@ import {
 } from 'lucide-react';
 import { findPotentialDuplicatePlaces } from '../lib/duplicatePlaceCheck';
 import {
+  isClientZeroGoogleMode,
+  requestClientPlacesGuard,
+} from '../lib/googleMapsGuard';
+import {
   extractLocationAreaFromAddress,
   formatDistanceLabel,
   haversineDistanceKm,
@@ -318,8 +322,21 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
 
       try {
         const cleanQuery = debouncedQuery.trim();
+        const searchKind: 'text' | 'nearby' = cleanQuery.length >= 2 ? 'text' : 'nearby';
+
+        // Atomic pre-check (fail-closed): never invoke Google Places JS SDK if denied.
+        const guard = await requestClientPlacesGuard(searchKind, controller.signal);
+        if (controller.signal.aborted || seq !== searchSeqRef.current) return;
+        if (!guard.allowed) {
+          if (guard.reason === 'monthly_limit' || guard.reason === 'zero_google') {
+            onPlacesQuotaTriggeredRef.current();
+          }
+          await runBackendFallback();
+          return;
+        }
+
         const searchResponse =
-          cleanQuery.length >= 2
+          searchKind === 'text'
             ? await placesLib.Place.searchByText({
                 textQuery: cleanQuery,
                 fields: PLACE_SEARCH_FIELDS,
@@ -668,8 +685,10 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   onSelectExistingPlace,
   onBackToForm,
 }) => {
-  const googleMapsApiKey =
-    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
+  const zeroGoogleActive = isClientZeroGoogleMode();
+  const googleMapsApiKey = zeroGoogleActive
+    ? ''
+    : (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
   const isDarkMap = theme === 'black' || theme === 'gray';
 
   const defaultSeedCenter = useMemo(() => {
@@ -709,7 +728,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   const [mapLoadFailed, setMapLoadFailed] = useState<boolean>(false);
-  const [placesQuotaBlocked, setPlacesQuotaBlocked] = useState<boolean>(false);
+  const [placesQuotaBlocked, setPlacesQuotaBlocked] = useState<boolean>(() => zeroGoogleActive);
 
   const [loadingPlaces, setLoadingPlaces] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -770,7 +789,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   // Fallback server-side nearby lookup when Maps JS API key is missing or map failed to load
   const fallbackKeyRef = useRef<string>('');
   useEffect(() => {
-    if (googleMapsApiKey && !mapLoadFailed) return;
+    if (googleMapsApiKey && !mapLoadFailed && !placesQuotaBlocked) return;
     const key = `${searchCenter.lat.toFixed(4)}:${searchCenter.lng.toFixed(
       4
     )}:${radiusMeters}:${debouncedQuery.toLocaleLowerCase('tr')}:${refreshTick}`;
@@ -799,7 +818,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
     });
 
     return () => controller.abort();
-  }, [googleMapsApiKey, mapLoadFailed, searchCenter, radiusMeters, debouncedQuery, refreshTick]);
+  }, [googleMapsApiKey, mapLoadFailed, placesQuotaBlocked, searchCenter, radiusMeters, debouncedQuery, refreshTick]);
 
   const handleSearchStateChange = useCallback(
     (state: {
@@ -984,7 +1003,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
       </div>
 
       {/* İnteraktif Google Haritası */}
-      {googleMapsApiKey && !mapLoadFailed ? (
+      {googleMapsApiKey && !mapLoadFailed && !placesQuotaBlocked ? (
         <APIProvider
           apiKey={googleMapsApiKey}
           libraries={['marker', 'places']}

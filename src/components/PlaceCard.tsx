@@ -43,6 +43,7 @@ export interface PlaceCardProps {
   isMarkedWishlist: boolean;
   isFavorited: boolean;
   compact?: boolean;
+  prioritizeImage?: boolean;
   onOpenDetail: (place: PlaceItem, options?: { openReviewForm?: boolean }) => void;
   onToggleWishlist: (place: PlaceItem) => void;
   onToggleFavorite: (place: PlaceItem) => void;
@@ -118,6 +119,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   isMarkedWishlist,
   isFavorited,
   compact = false,
+  prioritizeImage = false,
   onOpenDetail,
   onToggleWishlist,
   onToggleFavorite,
@@ -228,7 +230,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               src={place.coverImage}
               alt={place.name}
               referrerPolicy="no-referrer"
-              loading="lazy"
+              loading={prioritizeImage ? 'eager' : 'lazy'}
+              fetchPriority={prioritizeImage ? 'high' : 'auto'}
               decoding="async"
               onPermanentError={() => setImgError(true)}
               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
@@ -436,7 +439,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 src={place.coverImage}
                 alt={place.name}
                 referrerPolicy="no-referrer"
-                loading="lazy"
+                loading={prioritizeImage ? 'eager' : 'lazy'}
+                fetchPriority={prioritizeImage ? 'high' : 'auto'}
                 decoding="async"
                 onPermanentError={() => setImgError(true)}
                 className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"

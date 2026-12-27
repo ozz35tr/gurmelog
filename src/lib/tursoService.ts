@@ -23,7 +23,7 @@ const BOOTSTRAP_RELOAD_CACHE_TTL_MS = 2 * 60 * 1000;
 const REVIEWS_TTL_MS = 15 * 60 * 1000;
 const REVIEWS_RELOAD_CACHE_TTL_MS = 5 * 60 * 1000;
 const EDIT_SUGGESTIONS_TTL_MS = 30 * 1000;
-const RECENT_MUTATION_BYPASS_MS = 15 * 1000;
+const RECENT_MUTATION_BYPASS_MS = 2 * 60 * 1000;
 
 const CACHE_KEY_BOOTSTRAP = 'gourmand_turso_bootstrap_v1';
 const CACHE_KEY_REVIEWS_PREFIX = 'gourmand_turso_reviews_v1_';
@@ -33,6 +33,7 @@ const validatedBootstrapScopesInLoad = new Set<string>();
 const validatedReviewsInLoad = new Set<string>();
 
 function markRecentServerMutation(): void {
+  invalidateInFlightBootstrap();
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LAST_MUTATION_TS_KEY, String(Date.now()));
@@ -579,6 +580,12 @@ const bootstrapState: BootstrapState = {
 let bootstrapInFlight: Promise<BootstrapResponse> | null = null;
 let bootstrapInFlightUid: string | null = null;
 let bootstrapSeq = 0;
+
+function invalidateInFlightBootstrap(): void {
+  bootstrapSeq += 1;
+  bootstrapInFlight = null;
+  bootstrapInFlightUid = null;
+}
 
 const placesListeners = new Set<(places: PlaceItem[]) => void>();
 const placesErrorListeners = new Set<(err: Error) => void>();
@@ -1186,7 +1193,7 @@ export async function createPlaceWithInitialReview(
   });
   markRecentServerMutation();
 
-  if (bootstrapState.data) {
+  if (res.place && bootstrapState.data && bootstrapState.uid === userId) {
     const nextPlaces = [
       res.place,
       ...bootstrapState.data.places.filter((p) => p.id !== res.placeId),
@@ -1204,14 +1211,20 @@ export async function createPlaceWithInitialReview(
         ? Array.from(new Set([...bootstrapState.data.myFavoritePlaceIds, res.placeId]))
         : bootstrapState.data.myFavoritePlaceIds;
 
-    await persistBootstrapToCache(userId, {
+    const nextBootstrap: BootstrapResponse = {
       ...bootstrapState.data,
       places: nextPlaces,
       myWishlistPlaces: nextWish,
       myReviewedPlaceIds: nextReviewed,
       myFavoritePlaceIds: nextFavs,
-    });
+    };
+    bootstrapState.data = nextBootstrap;
+    bootstrapState.fetchedAt = Date.now();
+    bootstrapState.etag = undefined;
+    bootstrapState.publicPlacesEtag = undefined;
+    bootstrapState.userStateEtag = undefined;
     notifyAllBootstrapSubscribers();
+    await persistBootstrapToCache(userId, nextBootstrap);
   } else {
     await refreshTursoBootstrap(true);
   }
@@ -2119,6 +2132,12 @@ export interface GooglePlacesMonthlyQuota {
   textRemaining: number;
   nearbyUsed: number;
   nearbyRemaining: number;
+  photoUsed?: number;
+  photoRemaining?: number;
+  geminiLimit?: number;
+  geminiUsed?: number;
+  geminiRemaining?: number;
+  zeroGoogleMode?: boolean;
 }
 
 export interface MissingPhoneListResponse {
@@ -2128,6 +2147,7 @@ export interface MissingPhoneListResponse {
   googlePlacesConfigured: boolean;
   googlePlacesKeySource?: GooglePlacesKeySource;
   googlePlacesQuota?: GooglePlacesMonthlyQuota;
+  zeroGoogleMode?: boolean;
 }
 
 export interface ApplyMissingPhonesResponse {

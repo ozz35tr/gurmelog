@@ -306,6 +306,10 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [showAllProductPills, setShowAllProductPills] = useState(false);
+  const INITIAL_VISIBLE_PLACES = 12;
+  const PLACE_LOAD_STEP = 12;
+  const [visiblePlaceCount, setVisiblePlaceCount] = useState(INITIAL_VISIBLE_PLACES);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1719,6 +1723,37 @@ export default function App() {
   const filterTransitionKey = `${listFilter}|${productFilter}|${regionFilter}|${
     instagramOnly ? 'ig1' : 'ig0'
   }|${bestInAreaActive ? 'best1' : 'best0'}|${userCoords ? 'loc1' : 'loc0'}|${sortField}|${sortDir}|${listDensity}`;
+
+  const visiblePlaces = useMemo(
+    () => sortedAndFilteredPlaces.slice(0, visiblePlaceCount),
+    [sortedAndFilteredPlaces, visiblePlaceCount]
+  );
+  const remainingPlacesCount = Math.max(0, sortedAndFilteredPlaces.length - visiblePlaces.length);
+
+  // Reset visible batch whenever active filters, search query, sort order, or density changes
+  useEffect(() => {
+    setVisiblePlaceCount(INITIAL_VISIBLE_PLACES);
+  }, [filterTransitionKey, searchText]);
+
+  // Sequentially append next batch when the bottom sentinel approaches the viewport
+  useEffect(() => {
+    if (viewMode === 'map' || remainingPlacesCount <= 0) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisiblePlaceCount((prev) =>
+            Math.min(sortedAndFilteredPlaces.length, prev + PLACE_LOAD_STEP)
+          );
+        }
+      },
+      { rootMargin: '420px 0px', threshold: 0 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [viewMode, remainingPlacesCount, sortedAndFilteredPlaces.length, visiblePlaceCount]);
 
   const handleExport = async () => {
     try {
@@ -3407,54 +3442,79 @@ export default function App() {
                 onAddPlace={requestAddPlace}
               />
             ) : (
-              <div
-                key={`results-${filterTransitionKey}`}
-                className={`animate-filter-results ${
-                  listDensity === 'compact'
-                    ? 'grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch'
-                    : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch'
-                }`}
-              >
-                {sortedAndFilteredPlaces.map(({ place, distanceKm }) => {
-                  const isWishlistOrigin = place.visitStatus === 'wishlist' && place.reviewCount === 0;
-                  const isUnreviewed = isUnreviewedPlace(place);
-                  const isMyReviewed = actor
-                    ? (place.ownerId === actor.uid && place.visitStatus === 'visited') ||
-                      myReviewedPlaceIds.has(place.id)
-                    : false;
-                  const isMarkedWishlist = actor ? myWishlistPlaceIds.has(place.id) : false;
-                  const isFavorited = Boolean(actor && !isUnreviewed && favoritePlaceIdSet.has(place.id));
+              <>
+                <div
+                  key={`results-${filterTransitionKey}`}
+                  className={`animate-filter-results ${
+                    listDensity === 'compact'
+                      ? 'grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch'
+                      : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch'
+                  }`}
+                >
+                  {visiblePlaces.map(({ place, distanceKm }, index) => {
+                    const isWishlistOrigin = place.visitStatus === 'wishlist' && place.reviewCount === 0;
+                    const isUnreviewed = isUnreviewedPlace(place);
+                    const isMyReviewed = actor
+                      ? (place.ownerId === actor.uid && place.visitStatus === 'visited') ||
+                        myReviewedPlaceIds.has(place.id)
+                      : false;
+                    const isMarkedWishlist = actor ? myWishlistPlaceIds.has(place.id) : false;
+                    const isFavorited = Boolean(actor && !isUnreviewed && favoritePlaceIdSet.has(place.id));
 
-                  return (
-                    <PlaceCard
-                      key={`${place.id}-${isWishlistOrigin ? 'w' : place.visitStatus === 'catalog' ? 'c' : 'v'}-${listDensity}`}
-                      place={place}
-                      distanceKm={distanceKm}
-                      actor={actor}
-                      activeFilter={listFilter}
-                      compact={listDensity === 'compact'}
-                      isMyReviewed={isMyReviewed}
-                      isMarkedWishlist={isMarkedWishlist}
-                      isFavorited={isFavorited}
-                      onOpenDetail={(targetPlace, options) => {
-                        setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
-                        setDetailPlace(targetPlace);
-                      }}
-                      onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
-                      onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
-                      onShare={(targetPlace) => void handleSharePlace(targetPlace)}
-                      onDelete={(placeId, targetIsWishlist) => {
-                        setDeletePlaceError(null);
-                        setPendingDeletePlace({
-                          placeId,
-                          name: place.name,
-                          isWishlist: targetIsWishlist,
-                        });
-                      }}
-                    />
-                  );
-                })}
-              </div>
+                    return (
+                      <PlaceCard
+                        key={`${place.id}-${isWishlistOrigin ? 'w' : place.visitStatus === 'catalog' ? 'c' : 'v'}-${listDensity}`}
+                        place={place}
+                        distanceKm={distanceKm}
+                        actor={actor}
+                        activeFilter={listFilter}
+                        compact={listDensity === 'compact'}
+                        prioritizeImage={index < 3}
+                        isMyReviewed={isMyReviewed}
+                        isMarkedWishlist={isMarkedWishlist}
+                        isFavorited={isFavorited}
+                        onOpenDetail={(targetPlace, options) => {
+                          setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
+                          setDetailPlace(targetPlace);
+                        }}
+                        onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
+                        onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
+                        onShare={(targetPlace) => void handleSharePlace(targetPlace)}
+                        onDelete={(placeId, targetIsWishlist) => {
+                          setDeletePlaceError(null);
+                          setPendingDeletePlace({
+                            placeId,
+                            name: place.name,
+                            isWishlist: targetIsWishlist,
+                          });
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {remainingPlacesCount > 0 && (
+                  <div
+                    ref={loadMoreSentinelRef}
+                    className="mt-6 flex flex-col items-center justify-center gap-2 py-2"
+                  >
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                      {visiblePlaces.length} / {sortedAndFilteredPlaces.length} mekân gösteriliyor
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisiblePlaceCount((prev) =>
+                          Math.min(sortedAndFilteredPlaces.length, prev + PLACE_LOAD_STEP)
+                        )
+                      }
+                      className="min-h-[40px] px-5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-[var(--app-surface-subtle)] hover:border-[var(--app-border-strong)] transition-colors cursor-pointer"
+                    >
+                      Daha fazla göster ({remainingPlacesCount} kaldı)
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -3501,12 +3561,36 @@ export default function App() {
           onCreated={(_createdId, createdStatus, addedFavorite) => {
             setShowAddModal(false);
             setActiveSharePrefill(null);
+            if (searchText.trim()) setSearchText('');
+            if (productFilter !== 'all') setProductFilter('all');
+            if (regionFilter !== 'all') setRegionFilter('all');
+            if (instagramOnly) setInstagramOnly(false);
+            if (bestInAreaActive) setBestInAreaActive(false);
+            if (
+              sortField === 'rating' ||
+              sortField === 'price' ||
+              sortField === 'mostFavorited' ||
+              (sortField === 'date' && sortDir === 'asc')
+            ) {
+              setSortField('date');
+              setSortDir('desc');
+            }
             if (createdStatus === 'catalog') {
-              if (actor && listFilter !== 'all' && listFilter !== 'explore' && listFilter !== 'mine') {
-                setListFilter('explore');
+              const targetFilter =
+                actor && listFilter !== 'all' && listFilter !== 'explore' && listFilter !== 'mine'
+                  ? 'explore'
+                  : listFilter;
+              if (actor && targetFilter !== listFilter) {
+                setListFilter(targetFilter);
               }
-              setNotice('Mekân Keşfet listesine kaydedildi.');
-              window.setTimeout(() => setNotice(null), 2600);
+              const targetLabel =
+                targetFilter === 'mine'
+                  ? 'Kayıtlarım'
+                  : targetFilter === 'all'
+                    ? 'Tümü'
+                    : 'Keşfet';
+              setNotice(`Mekân ${targetLabel} listesinin en üstüne kaydedildi.`);
+              window.setTimeout(() => setNotice(null), 3000);
               return;
             }
             if (actor) {

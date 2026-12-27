@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isClientZeroGoogleMode,
+  TEMPORARY_ACCESS_ISSUE_MESSAGE,
+} from '../lib/googleMapsGuard';
+import {
   AlertCircle,
   AlertTriangle,
   Bookmark,
@@ -206,8 +210,11 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
   actorRef.current = actor;
   const canPersistRecordRef = useRef<(place: PlaceItem) => boolean>(() => false);
 
-  const googleMapsApiKey =
-    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
+  const zeroGoogleActive = isClientZeroGoogleMode();
+  const googleMapsApiKey = zeroGoogleActive
+    ? ''
+    : (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
+  const canRenderGoogleMap = Boolean(googleMapsApiKey) && !googleQuotaExceeded;
 
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [selectedClusterIds, setSelectedClusterIds] = useState<string[] | null>(null);
@@ -1004,7 +1011,7 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
 
       {/* Map Canvas Container */}
       <div className="relative isolate z-0 h-[calc(100dvh-285px)] min-h-[430px] max-h-[680px] lg:h-[calc(100vh-250px)] lg:min-h-[540px] lg:max-h-[780px] w-full">
-        {googleMapsApiKey ? (
+        {canRenderGoogleMap ? (
           <GooglePlaceMapCanvas
             ref={cameraRef}
             apiKey={googleMapsApiKey}
@@ -1025,12 +1032,18 @@ export const PlaceMapView: React.FC<PlaceMapViewProps> = ({
                 <AlertCircle className="w-5 h-5" />
               </div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                Google Maps anahtarı bulunamadı
+                {zeroGoogleActive
+                  ? 'Harita servisi geçici olarak kapalı'
+                  : googleQuotaExceeded
+                    ? 'Harita servisi geçici olarak beklemede'
+                    : 'Google Maps anahtarı bulunamadı'}
               </h3>
               <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
-                {googleQuotaExceeded
-                  ? 'Google Maps Platform kotasına ulaşıldı.'
-                  : 'Haritayı görüntülemek için VITE_GOOGLE_MAPS_API_KEY ortam değişkeni tanımlanmalıdır.'}
+                {zeroGoogleActive
+                  ? 'Ücretsiz/yerel mod aktif olduğu için Google Haritalar çağrısı yapılmıyor. Mekân listesini ve filtreleri kullanmaya devam edebilirsiniz.'
+                  : googleQuotaExceeded
+                    ? TEMPORARY_ACCESS_ISSUE_MESSAGE
+                    : 'Haritayı görüntülemek için VITE_GOOGLE_MAPS_API_KEY ortam değişkeni tanımlanmalıdır.'}
               </p>
             </div>
           </div>

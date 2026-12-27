@@ -8,6 +8,8 @@ export interface ResolvedMapsLink {
   locationArea: string;
   phone?: string;
   photoDataUrl?: string;
+  photoFromOgImage?: boolean;
+  photoCandidates?: string[];
   lat?: number;
   lng?: number;
 }
@@ -439,6 +441,12 @@ export async function resolveGoogleMapsLink(
             typeof data.photoDataUrl === 'string' && data.photoDataUrl.startsWith('data:image/')
               ? data.photoDataUrl
               : undefined,
+          photoFromOgImage: data.photoFromOgImage === true ? true : undefined,
+          photoCandidates: Array.isArray(data.photoCandidates)
+            ? data.photoCandidates.filter(
+                (item): item is string => typeof item === 'string' && item.trim().length > 0
+              )
+            : undefined,
           lat,
           lng,
         };
@@ -652,4 +660,49 @@ export function extractAllUrlsFromText(rawText: string | null | undefined): stri
     out.push(url);
   }
   return out;
+}
+
+export interface AlternatePlacePhotoResult {
+  photoDataUrl?: string;
+  error?: string;
+  quotaUsed?: number;
+  quotaLimit?: number;
+  quotaRemaining?: number;
+  quotaDenied?: boolean;
+  zeroGoogle?: boolean;
+}
+
+export async function fetchAlternateGooglePlacePhoto(
+  photoName: string,
+  authToken?: string | null
+): Promise<AlternatePlacePhotoResult> {
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    const res = await fetch('/api/resolve?fn=place-photo', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ photoName }),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as AlternatePlacePhotoResult;
+    if (!res.ok) {
+      return {
+        error: parsed.error || 'Alternatif fotoğraf yüklenemedi.',
+        quotaUsed: parsed.quotaUsed,
+        quotaLimit: parsed.quotaLimit,
+        quotaRemaining: parsed.quotaRemaining,
+        quotaDenied: parsed.quotaDenied,
+        zeroGoogle: parsed.zeroGoogle,
+      };
+    }
+    return parsed;
+  } catch {
+    return {
+      error: 'Bağlantı hatası nedeniyle alternatif fotoğraf alınamadı.',
+    };
+  }
 }

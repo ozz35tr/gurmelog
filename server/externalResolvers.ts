@@ -8,7 +8,19 @@ import {
   type UnifiedResponse,
 } from './httpUtils.js';
 import { normalizePhone } from './validators.js';
-import { releaseGooglePlacesQuota, reserveGooglePlacesQuota } from './turso.js';
+import {
+  checkBurstGuard,
+  extractCallerKey,
+  isZeroGoogleMode,
+  TEMPORARY_ACCESS_ISSUE_MESSAGE,
+} from './apiGuard.js';
+import {
+  releaseGooglePlacesQuota,
+  releaseMeteredApiQuota,
+  reserveGooglePlacesQuota,
+  reserveMeteredApiQuota,
+} from './turso.js';
+import { requireVerifiedActor } from './firebaseAuth.js';
 
 const ALLOWED_MAPS_HOSTS = [
   'maps.app.goo.gl',
@@ -769,11 +781,13 @@ export async function handleResolveMapsLink(
     }
 
     let photoDataUrl = '';
+    let photoFromOgImage = false;
     let phone = '';
     if (finalHtml) {
       const ogImage = extractMetaTag(finalHtml, 'og:image');
       if (ogImage) {
         photoDataUrl = await fetchAndEncodeGooglePhotoUrl(ogImage);
+        photoFromOgImage = Boolean(photoDataUrl);
       }
       phone = extractPhoneFromGoogleHtml(finalHtml);
     }
@@ -783,13 +797,20 @@ export async function handleResolveMapsLink(
     const missingCoords =
       typeof urlInfo.lat !== 'number' || typeof urlInfo.lng !== 'number';
 
+    let photoCandidates: string[] = [];
     if (
       (missingCoords || !photoDataUrl || !phone) &&
       (effectiveName || (typeof urlInfo.lat === 'number' && typeof urlInfo.lng === 'number'))
     ) {
       const googleMapsApiKey =
         process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
-      if (googleMapsApiKey && Date.now() >= googlePlacesCooldownUntil) {
+      const callerKey = extractCallerKey(req);
+      const canTryPaidPlaces =
+        Boolean(googleMapsApiKey) &&
+        !isZeroGoogleMode() &&
+        Date.now() >= googlePlacesCooldownUntil &&
+        checkBurstGuard('paid_api', callerKey).allowed;
+      if (canTryPaidPlaces) {
         try {
           const query = effectiveName
             ? [effectiveName, effectiveAreaHint].filter(Boolean).join(' ')
@@ -802,6 +823,8 @@ export async function handleResolveMapsLink(
                 ? { lat: urlInfo.lat, lng: urlInfo.lng }
                 : undefined,
             pageSize: missingCoords ? 5 : 1,
+            // Zero extra photo quota: if og:image already succeeded, still return ranked photoCandidates without downloading a second photo
+            skipInitialPhotoFetch: Boolean(photoDataUrl),
           });
           if (placesLookup.ok && placesLookup.candidates.length > 0) {
             const matchedCandidate = missingCoords
@@ -817,6 +840,9 @@ export async function handleResolveMapsLink(
             if (matchedCandidate) {
               if (!photoDataUrl && matchedCandidate.photoDataUrl) {
                 photoDataUrl = matchedCandidate.photoDataUrl;
+              }
+              if (Array.isArray(matchedCandidate.photoCandidates) && matchedCandidate.photoCandidates.length > 0) {
+                photoCandidates = matchedCandidate.photoCandidates;
               }
               if (!phone && matchedCandidate.phone) {
                 phone = matchedCandidate.phone;
@@ -835,8 +861,16 @@ export async function handleResolveMapsLink(
                 name = matchedCandidate.name;
               }
             }
-          } else if (!placesLookup.ok && placesLookup.status === 429) {
-            googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+          } else if (
+            !placesLookup.ok &&
+            !placesLookup.quotaExceeded &&
+            (placesLookup.status === 429 || placesLookup.status === 403)
+          ) {
+            googlePlacesCooldownUntil =
+              Date.now() +
+              (placesLookup.status === 403
+                ? GOOGLE_PLACES_PERMISSION_COOLDOWN_MS
+                : GOOGLE_PLACES_COOLDOWN_MS);
           }
         } catch {
           // Places lookup is optional; ignore errors
@@ -900,6 +934,8 @@ export async function handleResolveMapsLink(
         address,
         ...(phone ? { phone } : {}),
         ...(photoDataUrl ? { photoDataUrl } : {}),
+        ...(photoFromOgImage ? { photoFromOgImage: true } : {}),
+        ...(photoCandidates.length > 0 ? { photoCandidates } : {}),
         lat: urlInfo.lat,
         lng: urlInfo.lng,
       },
@@ -1050,6 +1086,7 @@ export interface AutoFillPlaceCandidate {
   phone?: string;
   noteSnippet: string;
   photoDataUrl?: string;
+  photoCandidates?: string[];
   lat?: number;
   lng?: number;
   rating?: number;
@@ -1121,22 +1158,125 @@ async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
     const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!contentType.startsWith('image/')) return '';
     const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.byteLength < 1000 || buffer.byteLength > 135000) return '';
+    if (buffer.byteLength < 2500 || buffer.byteLength > 550000) return '';
     return `data:${contentType};base64,${buffer.toString('base64')}`;
   } catch {
     return '';
   }
 }
 
-async function fetchGooglePlacePhotoDataUrl(
+const VALID_GOOGLE_PHOTO_NAME_RE = /^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/;
+const MAX_PHOTO_CANDIDATES = 6;
+
+function rankGooglePlacePhotos(photos: GooglePlacesPhoto[]): string[] {
+  const scored: Array<{ name: string; score: number; index: number }> = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < photos.length; i += 1) {
+    const raw = photos[i];
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    if (!name || !VALID_GOOGLE_PHOTO_NAME_RE.test(name) || seen.has(name)) continue;
+    seen.add(name);
+
+    const w = typeof raw.widthPx === 'number' && Number.isFinite(raw.widthPx) && raw.widthPx > 0 ? raw.widthPx : 0;
+    const h = typeof raw.heightPx === 'number' && Number.isFinite(raw.heightPx) && raw.heightPx > 0 ? raw.heightPx : 0;
+
+    let score = 0;
+    if (w > 0 && h > 0) {
+      const ratio = w / h;
+      // Prefer landscape photos matching card containers (~4:3 to ~16:9)
+      if (ratio >= 1.25 && ratio <= 1.85) {
+        score += 55;
+      } else if (ratio >= 1.0 && ratio < 1.25) {
+        score += 22;
+      } else if (ratio > 1.85 && ratio <= 2.15) {
+        score += 20;
+      } else if (ratio < 0.75) {
+        score -= 40;
+      } else if (ratio < 1.0) {
+        score -= 18;
+      } else if (ratio > 2.3) {
+        score -= 25;
+      }
+
+      // Resolution quality bonus / low-res penalty (0 extra API calls)
+      if (w >= 1200 && h >= 700) {
+        score += 28;
+      } else if (w >= 800 && h >= 500) {
+        score += 20;
+      } else if (w >= 600 && h >= 400) {
+        score += 8;
+      } else if (w < 480 || h < 320) {
+        score -= 30;
+      }
+    }
+
+    // Small tie-breaker favoring Google's earlier ranking
+    score += Math.max(0, 12 - i * 1.2);
+    scored.push({ name, score, index: i });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.slice(0, MAX_PHOTO_CANDIDATES).map((item) => item.name);
+}
+
+interface GooglePlacePhotoFetchResult {
+  dataUrl: string;
+  quotaUsed?: number;
+  quotaLimit?: number;
+  quotaRemaining?: number;
+  quotaDenied?: boolean;
+  zeroGoogle?: boolean;
+  error?: string;
+  status?: number;
+}
+
+async function fetchGooglePlacePhotoWithQuota(
   photoResourceName: string,
   apiKey: string
-): Promise<string> {
+): Promise<GooglePlacePhotoFetchResult> {
+  if (isZeroGoogleMode()) {
+    return {
+      dataUrl: '',
+      zeroGoogle: true,
+      quotaDenied: true,
+      status: 503,
+      error: 'Google API servisleri kapalı (zero-google modu aktif).',
+    };
+  }
+  if (Date.now() < googlePlacesCooldownUntil) {
+    return {
+      dataUrl: '',
+      status: 429,
+      error: TEMPORARY_ACCESS_ISSUE_MESSAGE,
+    };
+  }
   const cleanName = photoResourceName.trim();
-  if (!cleanName || !/^places\/[^/]+\/photos\/[^/]+$/i.test(cleanName)) return '';
+  if (!cleanName || !VALID_GOOGLE_PHOTO_NAME_RE.test(cleanName)) {
+    return {
+      dataUrl: '',
+      status: 400,
+      error: 'Geçersiz fotoğraf kimliği.',
+    };
+  }
+
+  const quota = await reserveMeteredApiQuota('google_places_photo');
+  if (!quota.allowed) {
+    return {
+      dataUrl: '',
+      quotaUsed: quota.used,
+      quotaLimit: quota.limit,
+      quotaRemaining: quota.remaining,
+      quotaDenied: true,
+      zeroGoogle: quota.reason === 'zero_google',
+      status: 429,
+      error: quota.message || 'Aylık Google fotoğraf kotası doldu.',
+    };
+  }
+
   try {
     const mediaMetaRes = await fetch(
-      `https://places.googleapis.com/v1/${cleanName}/media?maxWidthPx=480&skipHttpRedirect=true`,
+      `https://places.googleapis.com/v1/${cleanName}/media?maxWidthPx=800&skipHttpRedirect=true`,
       {
         method: 'GET',
         headers: {
@@ -1146,13 +1286,71 @@ async function fetchGooglePlacePhotoDataUrl(
         signal: AbortSignal.timeout(4500),
       }
     );
-    if (!mediaMetaRes.ok) return '';
+    if (!mediaMetaRes.ok) {
+      if (mediaMetaRes.status === 403 || mediaMetaRes.status === 429 || mediaMetaRes.status >= 500) {
+        await releaseMeteredApiQuota('google_places_photo', quota.monthKey);
+      }
+      if (mediaMetaRes.status === 429 || mediaMetaRes.status === 403) {
+        googlePlacesCooldownUntil =
+          Date.now() +
+          (mediaMetaRes.status === 403
+            ? GOOGLE_PLACES_PERMISSION_COOLDOWN_MS
+            : GOOGLE_PLACES_COOLDOWN_MS);
+      }
+      return {
+        dataUrl: '',
+        quotaUsed: quota.used,
+        quotaLimit: quota.limit,
+        quotaRemaining: quota.remaining,
+        status: mediaMetaRes.status,
+        error: TEMPORARY_ACCESS_ISSUE_MESSAGE,
+      };
+    }
     const mediaJson = (await mediaMetaRes.json()) as { photoUri?: string };
-    if (!mediaJson.photoUri) return '';
-    return await fetchAndEncodeGooglePhotoUrl(mediaJson.photoUri);
+    if (!mediaJson.photoUri) {
+      return {
+        dataUrl: '',
+        quotaUsed: quota.used,
+        quotaLimit: quota.limit,
+        quotaRemaining: quota.remaining,
+        status: 404,
+        error: 'Fotoğraf bağlantısı bulunamadı.',
+      };
+    }
+    const dataUrl = await fetchAndEncodeGooglePhotoUrl(mediaJson.photoUri);
+    if (!dataUrl) {
+      return {
+        dataUrl: '',
+        quotaUsed: quota.used,
+        quotaLimit: quota.limit,
+        quotaRemaining: quota.remaining,
+        status: 422,
+        error: 'Bu fotoğraf uygun format veya boyutta olmadığı için atlandı.',
+      };
+    }
+    return {
+      dataUrl,
+      quotaUsed: quota.used,
+      quotaLimit: quota.limit,
+      quotaRemaining: quota.remaining,
+      status: 200,
+    };
   } catch {
-    return '';
+    await releaseMeteredApiQuota('google_places_photo', quota.monthKey);
+    return {
+      dataUrl: '',
+      status: 502,
+      error: TEMPORARY_ACCESS_ISSUE_MESSAGE,
+    };
   }
+}
+
+async function fetchGooglePlacePhotoDataUrl(
+  photoResourceName: string,
+  apiKey: string
+): Promise<string> {
+  const result = await fetchGooglePlacePhotoWithQuota(photoResourceName, apiKey);
+  return result.dataUrl;
 }
 
 function foldTurkishText(value: string): string {
@@ -1383,6 +1581,7 @@ async function parseGooglePlacesApiError(
   let rawMsg = '';
   let rpcStatus = '';
   let reason = '';
+  let metaSuffix = '';
 
   try {
     const errJson = (await response.json()) as {
@@ -1400,6 +1599,19 @@ async function parseGooglePlacesApiError(
       );
       if (withReason?.reason) {
         reason = withReason.reason.trim();
+      }
+      const meta = withReason?.metadata;
+      if (meta && typeof meta === 'object') {
+        const metaParts: string[] = [];
+        if (typeof meta.service === 'string' && meta.service.trim()) {
+          metaParts.push(`servis: ${meta.service.trim()}`);
+        }
+        if (typeof meta.consumer === 'string' && meta.consumer.trim()) {
+          metaParts.push(`proje: ${meta.consumer.trim()}`);
+        }
+        if (metaParts.length > 0) {
+          metaSuffix = ` [${metaParts.join(', ')}]`;
+        }
       }
     }
   } catch {
@@ -1477,7 +1689,7 @@ async function parseGooglePlacesApiError(
     const tag = reason || rpcStatus || '403';
     return {
       errorCode: 'permission',
-      message: `Google Places API erişim hatası (${tag}): ${rawMsg || 'Yetki veya API kısıtlaması.'}`,
+      message: `Google Places API erişim hatası (${tag}): ${rawMsg || 'Yetki veya API kısıtlaması.'}${metaSuffix}`,
     };
   }
 
@@ -1495,6 +1707,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
   pageSize?: number;
   includeRatings?: boolean;
   skipPhotos?: boolean;
+  skipInitialPhotoFetch?: boolean;
 }): Promise<{
   ok: boolean;
   status: number;
@@ -1630,10 +1843,17 @@ async function searchPlacesWithGooglePlacesApi(params: {
         : undefined;
 
     let photoDataUrl: string | undefined;
-    if (!params.skipPhotos && i === 0 && Array.isArray(place.photos) && place.photos[0]?.name) {
-      const encoded = await fetchGooglePlacePhotoDataUrl(place.photos[0].name, params.apiKey);
-      if (encoded) {
-        photoDataUrl = encoded;
+    let photoCandidates: string[] | undefined;
+    if (!params.skipPhotos && Array.isArray(place.photos) && place.photos.length > 0) {
+      const ranked = rankGooglePlacePhotos(place.photos);
+      if (ranked.length > 0) {
+        photoCandidates = ranked;
+        if (!params.skipInitialPhotoFetch && i === 0) {
+          const encoded = await fetchGooglePlacePhotoDataUrl(ranked[0], params.apiKey);
+          if (encoded) {
+            photoDataUrl = encoded;
+          }
+        }
       }
     }
 
@@ -1655,6 +1875,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
       ...(phone ? { phone } : {}),
       noteSnippet: '',
       ...(photoDataUrl ? { photoDataUrl } : {}),
+      ...(photoCandidates && photoCandidates.length > 0 ? { photoCandidates } : {}),
       lat,
       lng,
       ...(typeof place.rating === 'number' && Number.isFinite(place.rating)
@@ -1905,6 +2126,7 @@ const autoFillServerCache = new Map<
 >();
 
 const GOOGLE_PLACES_COOLDOWN_MS = 2 * 60 * 1000;
+const GOOGLE_PLACES_PERMISSION_COOLDOWN_MS = 3 * 60 * 1000;
 const GEMINI_GROUNDING_COOLDOWN_MS = 10 * 60 * 1000;
 const GEMINI_LITE_COOLDOWN_MS = 3 * 60 * 1000;
 let googlePlacesCooldownUntil = 0;
@@ -1956,10 +2178,15 @@ async function extractMetadataWithGeminiLite(params: {
   promoUrl: string;
   knownRegions: string[];
 }): Promise<AutoFillPlaceCandidate | null> {
-  if (!params.geminiApiKey || Date.now() < geminiLiteCooldownUntil) {
+  if (!params.geminiApiKey || isZeroGoogleMode() || Date.now() < geminiLiteCooldownUntil) {
     return null;
   }
   if (!params.descriptionHint && !params.promoUrl) {
+    return null;
+  }
+
+  const quota = await reserveMeteredApiQuota('gemini_autofill');
+  if (!quota.allowed) {
     return null;
   }
 
@@ -2043,6 +2270,7 @@ async function extractMetadataWithGeminiLite(params: {
       noteSnippet,
     };
   } catch (err) {
+    await releaseMeteredApiQuota('gemini_autofill', quota.monthKey);
     if (isQuotaOrRateLimitError(err)) {
       geminiLiteCooldownUntil = Date.now() + GEMINI_LITE_COOLDOWN_MS;
     }
@@ -2100,9 +2328,22 @@ export async function handleAutofillPlace(
   const textQuery = buildSearchQueryText({ nameHint, locationHint, mapsUrl });
   let placesErrorMessage = '';
   let geminiErrorMessage = '';
+  let placesAttemptFailed = false;
+
+  const zeroGoogleActive = isZeroGoogleMode();
+  const callerKey = extractCallerKey(req);
+  const paidBurstCheck = zeroGoogleActive
+    ? { allowed: false, message: undefined }
+    : checkBurstGuard('paid_api', callerKey);
 
   // 1) Primary: Google Maps Places API (New) Text Search (fast, returns multiple verified places)
-  if (googleMapsApiKey && textQuery.length >= 2 && Date.now() >= googlePlacesCooldownUntil) {
+  if (
+    googleMapsApiKey &&
+    !zeroGoogleActive &&
+    paidBurstCheck.allowed &&
+    textQuery.length >= 2 &&
+    Date.now() >= googlePlacesCooldownUntil
+  ) {
     try {
       const placesResult = await searchPlacesWithGooglePlacesApi({
         apiKey: googleMapsApiKey,
@@ -2135,18 +2376,41 @@ export async function handleAutofillPlace(
           return;
         }
       } else {
-        if (placesResult.status === 429 && !placesResult.quotaExceeded) {
-          googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+        placesAttemptFailed = true;
+        if (
+          !placesResult.quotaExceeded &&
+          (placesResult.status === 429 || placesResult.status === 403)
+        ) {
+          googlePlacesCooldownUntil =
+            Date.now() +
+            (placesResult.status === 403
+              ? GOOGLE_PLACES_PERMISSION_COOLDOWN_MS
+              : GOOGLE_PLACES_COOLDOWN_MS);
         }
         placesErrorMessage = placesResult.errorMessage || '';
       }
     } catch {
-      placesErrorMessage = 'Google Places bağlantısı zaman aşımına uğradı.';
+      placesAttemptFailed = true;
+      placesErrorMessage = TEMPORARY_ACCESS_ISSUE_MESSAGE;
     }
   }
 
   // 2) Secondary: Gemini with Google Search grounding (supports social/URL lookups & multi-candidate)
-  if (geminiApiKey && Date.now() >= geminiGroundingCooldownUntil) {
+  let geminiGroundingQuotaMonthKey = '';
+  const canTryGeminiGrounding =
+    Boolean(geminiApiKey) &&
+    !zeroGoogleActive &&
+    paidBurstCheck.allowed &&
+    Date.now() >= geminiGroundingCooldownUntil;
+  if (canTryGeminiGrounding) {
+    const geminiQuota = await reserveMeteredApiQuota('gemini_autofill');
+    if (!geminiQuota.allowed) {
+      geminiErrorMessage = geminiQuota.message || '';
+    } else {
+      geminiGroundingQuotaMonthKey = geminiQuota.monthKey;
+    }
+  }
+  if (geminiGroundingQuotaMonthKey) {
     try {
       const ai = new GoogleGenAI({
         apiKey: geminiApiKey,
@@ -2328,6 +2592,8 @@ export async function handleAutofillPlace(
           if (candidates.length > 0) {
             if (
               !candidates[0].photoDataUrl &&
+              !placesAttemptFailed &&
+              !zeroGoogleActive &&
               googleMapsApiKey &&
               Date.now() >= googlePlacesCooldownUntil &&
               (candidates[0].mapsUrl || candidates[0].locationArea || (candidates[0].lat !== undefined && candidates[0].lng !== undefined))
@@ -2343,8 +2609,13 @@ export async function handleAutofillPlace(
                       : undefined,
                   pageSize: 1,
                 });
-                if (placesPhotoLookup.ok && placesPhotoLookup.candidates[0]?.photoDataUrl) {
-                  candidates[0].photoDataUrl = placesPhotoLookup.candidates[0].photoDataUrl;
+                if (placesPhotoLookup.ok && placesPhotoLookup.candidates[0]) {
+                  if (placesPhotoLookup.candidates[0].photoDataUrl) {
+                    candidates[0].photoDataUrl = placesPhotoLookup.candidates[0].photoDataUrl;
+                  }
+                  if (placesPhotoLookup.candidates[0].photoCandidates?.length) {
+                    candidates[0].photoCandidates = placesPhotoLookup.candidates[0].photoCandidates;
+                  }
                 }
               } catch {
                 // Optional photo enrichment; ignore errors
@@ -2364,6 +2635,9 @@ export async function handleAutofillPlace(
         }
       }
     } catch (err) {
+      if (geminiGroundingQuotaMonthKey) {
+        await releaseMeteredApiQuota('gemini_autofill', geminiGroundingQuotaMonthKey);
+      }
       if (isQuotaOrRateLimitError(err)) {
         geminiGroundingCooldownUntil = Date.now() + GEMINI_GROUNDING_COOLDOWN_MS;
       }
@@ -2839,8 +3113,14 @@ export async function handleNearbyPlaces(
 
   const googleMapsApiKey =
     process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const callerKey = extractCallerKey(req);
+  const canTryPaidPlaces =
+    Boolean(googleMapsApiKey) &&
+    !isZeroGoogleMode() &&
+    Date.now() >= googlePlacesCooldownUntil &&
+    checkBurstGuard('paid_api', callerKey).allowed;
 
-  if (googleMapsApiKey && Date.now() >= googlePlacesCooldownUntil) {
+  if (canTryPaidPlaces) {
     try {
       const placesRes =
         query.length >= 2
@@ -2884,8 +3164,15 @@ export async function handleNearbyPlaces(
         return;
       }
 
-      if (placesRes.status === 429 && !placesRes.quotaExceeded) {
-        googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+      if (
+        !placesRes.quotaExceeded &&
+        (placesRes.status === 429 || placesRes.status === 403)
+      ) {
+        googlePlacesCooldownUntil =
+          Date.now() +
+          (placesRes.status === 403
+            ? GOOGLE_PLACES_PERMISSION_COOLDOWN_MS
+            : GOOGLE_PLACES_COOLDOWN_MS);
       }
     } catch {
       // Fall through to OpenStreetMap Overpass
@@ -2922,11 +3209,91 @@ export async function handleNearbyPlaces(
   sendJson(res, 200, { found: false, provider: 'openstreetmap', candidates: [] });
 }
 
+async function handlePlacesGuard(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  if (isZeroGoogleMode()) {
+    sendJson(res, 200, {
+      allowed: false,
+      reason: 'zero_google',
+      message: 'Google Maps servisleri kapalı (zero-google modu aktif); ücretsiz kaynaklar kullanılıyor.',
+    });
+    return;
+  }
+
+  const callerKey = extractCallerKey(req);
+  const burstCheck = checkBurstGuard('paid_api', callerKey);
+  if (!burstCheck.allowed) {
+    if (burstCheck.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(burstCheck.retryAfterSeconds));
+    }
+    sendJson(res, 200, {
+      allowed: false,
+      reason: burstCheck.reason,
+      retryAfterSeconds: burstCheck.retryAfterSeconds,
+      message: TEMPORARY_ACCESS_ISSUE_MESSAGE,
+    });
+    return;
+  }
+
+  if (Date.now() < googlePlacesCooldownUntil) {
+    sendJson(res, 200, {
+      allowed: false,
+      reason: 'quota_unavailable',
+      message: TEMPORARY_ACCESS_ISSUE_MESSAGE,
+    });
+    return;
+  }
+
+  let kind: 'text' | 'nearby' = 'nearby';
+  try {
+    const body = await readJsonBody<{ kind?: unknown }>(req);
+    if (body.kind === 'text') kind = 'text';
+  } catch {
+    // default to nearby
+  }
+
+  const sku = kind === 'text' ? 'google_places_text' : 'google_places_nearby';
+  const quota = await reserveMeteredApiQuota(sku);
+  if (!quota.allowed) {
+    sendJson(res, 200, {
+      allowed: false,
+      reason: quota.reason || 'monthly_limit',
+      message: quota.message || TEMPORARY_ACCESS_ISSUE_MESSAGE,
+    });
+    return;
+  }
+
+  sendJson(res, 200, { allowed: true });
+}
+
 export async function handleResolveDispatch(
   req: UnifiedRequest,
   res: UnifiedResponse
 ): Promise<void> {
   const fn = getQueryParam(req, 'fn').trim().toLowerCase();
+
+  if (fn === 'places-guard') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handlePlacesGuard(req, res);
+    return;
+  }
+
+  // Gentle burst protection for all public /api/resolve handlers (protects both paid & free APIs).
+  const callerKey = extractCallerKey(req);
+  const publicBurst = checkBurstGuard('public_resolve', callerKey);
+  if (!publicBurst.allowed) {
+    if (publicBurst.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(publicBurst.retryAfterSeconds));
+    }
+    sendJson(res, 429, { error: TEMPORARY_ACCESS_ISSUE_MESSAGE });
+    return;
+  }
+
   if (fn === 'maps') {
     if (req.method !== 'GET') {
       sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
@@ -2967,7 +3334,73 @@ export async function handleResolveDispatch(
     await handleAutofillPlace(req, res);
     return;
   }
+  if (fn === 'place-photo') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
+      return;
+    }
+    await handleResolvePlacePhoto(req, res);
+    return;
+  }
   sendJson(res, 400, { error: 'Geçersiz çözümleme işlemi.' });
+}
+
+async function handleResolvePlacePhoto(
+  req: UnifiedRequest,
+  res: UnifiedResponse
+): Promise<void> {
+  let actorUid = '';
+  try {
+    const actor = await requireVerifiedActor(req);
+    actorUid = actor.uid;
+  } catch {
+    sendJson(res, 401, { error: 'Alternatif fotoğraf yüklemek için giriş yapmanız gerekiyor.' });
+    return;
+  }
+
+  const callerKey = actorUid || extractCallerKey(req);
+  const burst = checkBurstGuard('paid_api', callerKey);
+  if (!burst.allowed) {
+    if (burst.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(burst.retryAfterSeconds));
+    }
+    sendJson(res, 429, { error: TEMPORARY_ACCESS_ISSUE_MESSAGE });
+    return;
+  }
+
+  const body = await readJsonBody<{ photoName?: string }>(req);
+  const photoName = typeof body?.photoName === 'string' ? body.photoName.trim() : '';
+  if (!photoName || !VALID_GOOGLE_PHOTO_NAME_RE.test(photoName)) {
+    sendJson(res, 400, { error: 'Geçersiz fotoğraf kimliği.' });
+    return;
+  }
+
+  const googleMapsApiKey =
+    process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  if (!googleMapsApiKey) {
+    sendJson(res, 503, { error: 'Google Places fotoğraf servisi yapılandırılmamış.' });
+    return;
+  }
+
+  const result = await fetchGooglePlacePhotoWithQuota(photoName, googleMapsApiKey);
+  if (!result.dataUrl) {
+    sendJson(res, result.status || 422, {
+      error: result.error || TEMPORARY_ACCESS_ISSUE_MESSAGE,
+      ...(typeof result.quotaUsed === 'number' ? { quotaUsed: result.quotaUsed } : {}),
+      ...(typeof result.quotaLimit === 'number' ? { quotaLimit: result.quotaLimit } : {}),
+      ...(typeof result.quotaRemaining === 'number' ? { quotaRemaining: result.quotaRemaining } : {}),
+      ...(result.quotaDenied ? { quotaDenied: true } : {}),
+      ...(result.zeroGoogle ? { zeroGoogle: true } : {}),
+    });
+    return;
+  }
+
+  sendJson(res, 200, {
+    photoDataUrl: result.dataUrl,
+    ...(typeof result.quotaUsed === 'number' ? { quotaUsed: result.quotaUsed } : {}),
+    ...(typeof result.quotaLimit === 'number' ? { quotaLimit: result.quotaLimit } : {}),
+    ...(typeof result.quotaRemaining === 'number' ? { quotaRemaining: result.quotaRemaining } : {}),
+  });
 }
 
 export type PhoneLookupSource = 'google_places' | 'google_maps' | 'osm' | 'none';
@@ -3137,10 +3570,9 @@ export async function lookupPhoneForPlaceRecord(input: {
   const googleMapsApiKey = serverMapsKey || clientMapsKey;
   const usingClientFallbackKey = !serverMapsKey && Boolean(clientMapsKey);
 
-  if (!input.skipGooglePlaces && googleMapsApiKey && cleanName) {
+  if (!input.skipGooglePlaces && !isZeroGoogleMode() && googleMapsApiKey && cleanName) {
     if (Date.now() < googlePlacesCooldownUntil) {
-      diagnosticError =
-        'Google Places anlık kota koruması (429) nedeniyle geçici olarak beklemede. Biraz sonra tekrar deneyin.';
+      diagnosticError = TEMPORARY_ACCESS_ISSUE_MESSAGE;
       diagnosticErrorCode = 'rate_limit';
       diagnosticErrorStatus = 429;
     } else {
@@ -3181,8 +3613,15 @@ export async function lookupPhoneForPlaceRecord(input: {
             };
           }
         } else if (!placesLookup.ok) {
-          if (placesLookup.status === 429 && !placesLookup.quotaExceeded) {
-            googlePlacesCooldownUntil = Date.now() + GOOGLE_PLACES_COOLDOWN_MS;
+          if (
+            !placesLookup.quotaExceeded &&
+            (placesLookup.status === 429 || placesLookup.status === 403)
+          ) {
+            googlePlacesCooldownUntil =
+              Date.now() +
+              (placesLookup.status === 403
+                ? GOOGLE_PLACES_PERMISSION_COOLDOWN_MS
+                : GOOGLE_PLACES_COOLDOWN_MS);
           }
           diagnosticErrorCode = placesLookup.errorCode || (placesLookup.quotaExceeded ? 'quota' : 'other');
           diagnosticErrorStatus = placesLookup.status;

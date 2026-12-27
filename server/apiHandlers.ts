@@ -48,6 +48,7 @@ import {
   type MigrationChunkInput,
 } from './placesRepo.js';
 import { lookupPhoneForPlaceRecord } from './externalResolvers.js';
+import { checkBurstGuard, extractCallerKey, isZeroGoogleMode } from './apiGuard.js';
 import {
   getGooglePlacesMonthlyQuotaStatus,
   isTursoConfigured,
@@ -56,7 +57,7 @@ import {
 } from './turso.js';
 
 const LARGE_BODY_LIMIT = 4 * 1024 * 1024; // 4 MB safe under Vercel 4.5 MB limit
-const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600';
+const PUBLIC_LIST_CACHE_CONTROL = 'public, max-age=10, s-maxage=30, stale-while-revalidate=60';
 
 function methodNotAllowed(res: UnifiedResponse): void {
   sendJson(res, 405, { error: 'Bu HTTP metodu desteklenmiyor.' });
@@ -571,14 +572,18 @@ export async function handleAdminPhones(
         listPlacesMissingPhone(),
         getGooglePlacesMonthlyQuotaStatus(),
       ]);
+      const zeroGoogleMode = isZeroGoogleMode();
       const serverKeyConfigured = Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim());
       const clientFallbackConfigured = Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim());
-      const googlePlacesConfigured = serverKeyConfigured || clientFallbackConfigured;
-      const googlePlacesKeySource: 'server' | 'client_fallback' | 'none' = serverKeyConfigured
-        ? 'server'
-        : clientFallbackConfigured
-          ? 'client_fallback'
-          : 'none';
+      const googlePlacesConfigured =
+        !zeroGoogleMode && (serverKeyConfigured || clientFallbackConfigured);
+      const googlePlacesKeySource: 'server' | 'client_fallback' | 'none' = zeroGoogleMode
+        ? 'none'
+        : serverKeyConfigured
+          ? 'server'
+          : clientFallbackConfigured
+            ? 'client_fallback'
+            : 'none';
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Vary', 'Authorization');
       sendJson(res, 200, {
@@ -586,6 +591,7 @@ export async function handleAdminPhones(
         googlePlacesConfigured,
         googlePlacesKeySource,
         googlePlacesQuota,
+        zeroGoogleMode,
       });
       return;
     }
@@ -599,7 +605,12 @@ export async function handleAdminPhones(
       }>(req);
 
       const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
-      const skipGooglePlaces = Boolean(body.skipGooglePlaces);
+      const zeroGoogleMode = isZeroGoogleMode();
+      const adminPaidAllowed =
+        !zeroGoogleMode &&
+        !body.skipGooglePlaces &&
+        checkBurstGuard('paid_api_admin', extractCallerKey(req, actor.uid)).allowed;
+      const skipGooglePlaces = !adminPaidAllowed;
 
       if (action === 'lookup') {
         if (!Array.isArray(body.placeIds) || body.placeIds.length === 0) {

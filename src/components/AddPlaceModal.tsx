@@ -20,17 +20,19 @@ import {
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Star,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { findPotentialDuplicatePlaces } from '../lib/duplicatePlaceCheck';
-import { formatFriendlyFirestoreError } from '../lib/firebase';
+import { auth, formatFriendlyFirestoreError } from '../lib/firebase';
 import { compressAndUploadImageDataUrl, compressImageDataUrl } from '../lib/imageUtils';
 import {
   extractPromoLinkInput,
   extractSharedMapsInput,
+  fetchAlternateGooglePlacePhoto,
   isKnownBogusGoogleCenter,
   isValidCoordinatePair,
   maskAuthorName,
@@ -222,7 +224,17 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [uploadingAutoPhoto, setUploadingAutoPhoto] = useState(false);
-  const uploadingMedia = uploadingPhoto || uploadingReceipt || uploadingAutoPhoto;
+  const [photoCandidates, setPhotoCandidates] = useState<string[]>([]);
+  const [activePhotoIdx, setActivePhotoIdx] = useState<number>(-1);
+  const [fetchingAltPhoto, setFetchingAltPhoto] = useState(false);
+  const [altPhotoNotice, setAltPhotoNotice] = useState<{
+    tone: 'info' | 'warn';
+    text: string;
+  } | null>(null);
+  const [photoQuotaBlocked, setPhotoQuotaBlocked] = useState(false);
+  const altPhotoCacheRef = useRef<Map<string, string>>(new Map());
+  const uploadingMedia =
+    uploadingPhoto || uploadingReceipt || uploadingAutoPhoto || fetchingAltPhoto;
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [addedCustomCategories, setAddedCustomCategories] = useState<string[]>([]);
 
@@ -411,6 +423,11 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     if (!photosTouchedRef.current) {
       autoFilledPhotoRef.current = '';
       setPhotos([]);
+      setPhotoCandidates([]);
+      setActivePhotoIdx(-1);
+      setAltPhotoNotice(null);
+      setPhotoQuotaBlocked(false);
+      altPhotoCacheRef.current.clear();
     }
   };
 
@@ -425,6 +442,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       phone?: string;
       noteSnippet?: string;
       photoDataUrl?: string;
+      photoFromOgImage?: boolean;
+      photoCandidates?: string[];
       lat?: number | null;
       lng?: number | null;
     },
@@ -527,6 +546,24 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           current.photos.length === 1 &&
           current.photos[0] === autoFilledPhotoRef.current));
 
+    const incomingPhotoCandidates = Array.isArray(data.photoCandidates)
+      ? data.photoCandidates.filter((item) => typeof item === 'string' && item.trim().length > 0)
+      : [];
+    if (incomingPhotoCandidates.length > 0 && !photosTouchedRef.current) {
+      setPhotoCandidates(incomingPhotoCandidates);
+      setAltPhotoNotice(null);
+      setPhotoQuotaBlocked(false);
+      if (rawPhoto && !data.photoFromOgImage) {
+        setActivePhotoIdx(0);
+      } else {
+        setActivePhotoIdx(-1);
+      }
+    } else if (force && incomingPhotoCandidates.length === 0 && !photosTouchedRef.current) {
+      setPhotoCandidates([]);
+      setActivePhotoIdx(-1);
+      setAltPhotoNotice(null);
+    }
+
     if (canAttachAutoPhoto) {
       filledLabels.push('Fotoğraf');
       setUploadingAutoPhoto(true);
@@ -535,6 +572,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         : compressImageDataUrl(rawPhoto);
       void uploader
         .then((nextPhoto) => {
+          if (incomingPhotoCandidates.length > 0 && !data.photoFromOgImage) {
+            altPhotoCacheRef.current.set(incomingPhotoCandidates[0], nextPhoto);
+          }
           if (photosTouchedRef.current) return;
           setPhotos((prev) => {
             if (
@@ -564,6 +604,107 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
 
     return { filledLabels, noteSnippet: snippet };
+  };
+
+  const canTryAlternatePhoto =
+    Boolean(actor) &&
+    (photoCandidates.length >= 2 || (photoCandidates.length === 1 && activePhotoIdx === -1));
+
+  const handleTryAlternatePhoto = async () => {
+    if (!actor || fetchingAltPhoto || uploadingAutoPhoto || photoCandidates.length === 0) return;
+
+    const nextIdx =
+      activePhotoIdx < 0
+        ? 0
+        : (activePhotoIdx + 1) % photoCandidates.length;
+    const candidateName = photoCandidates[nextIdx];
+    if (!candidateName) return;
+
+    const cached = altPhotoCacheRef.current.get(candidateName);
+    if (cached) {
+      setActivePhotoIdx(nextIdx);
+      setPhotos((prev) => {
+        if (prev.length === 0) {
+          autoFilledPhotoRef.current = cached;
+          return [cached];
+        }
+        const replaced = [...prev];
+        replaced[0] = cached;
+        autoFilledPhotoRef.current = cached;
+        return replaced;
+      });
+      setAltPhotoNotice({
+        tone: 'info',
+        text: `Önbellekten gösterildi (${nextIdx + 1}/${photoCandidates.length}) — ek kota harcanmadı.`,
+      });
+      return;
+    }
+
+    if (photoQuotaBlocked) {
+      setAltPhotoNotice({
+        tone: 'warn',
+        text: 'Google fotoğraf kotası dolu veya kapalı olduğu için yeni deneme yapılamıyor.',
+      });
+      return;
+    }
+
+    setFetchingAltPhoto(true);
+    setAltPhotoNotice(null);
+    try {
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
+      const res = await fetchAlternateGooglePlacePhoto(candidateName, token);
+      if (res.quotaDenied || res.zeroGoogle) {
+        setPhotoQuotaBlocked(true);
+        setAltPhotoNotice({
+          tone: 'warn',
+          text: res.error || 'Google fotoğraf kotası dolu olduğu için yeni deneme durduruldu.',
+        });
+        return;
+      }
+      if (!res.photoDataUrl) {
+        setActivePhotoIdx(nextIdx);
+        setAltPhotoNotice({
+          tone: 'warn',
+          text:
+            res.error ||
+            'Bu aday fotoğraf uygun değildi; tekrar tıklayıp sıradakini deneyebilirsiniz.',
+        });
+        return;
+      }
+
+      const uploadedUrl = await compressAndUploadImageDataUrl(res.photoDataUrl);
+      altPhotoCacheRef.current.set(candidateName, uploadedUrl);
+      setActivePhotoIdx(nextIdx);
+      setPhotos((prev) => {
+        if (prev.length === 0) {
+          autoFilledPhotoRef.current = uploadedUrl;
+          return [uploadedUrl];
+        }
+        const replaced = [...prev];
+        replaced[0] = uploadedUrl;
+        autoFilledPhotoRef.current = uploadedUrl;
+        return replaced;
+      });
+
+      if (typeof res.quotaRemaining === 'number' && res.quotaRemaining <= 150) {
+        setAltPhotoNotice({
+          tone: 'warn',
+          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}). Uyarı: Aylık foto kotası azalıyor (${res.quotaRemaining} kaldı).`,
+        });
+      } else {
+        setAltPhotoNotice({
+          tone: 'info',
+          text: `Fotoğraf güncellendi (${nextIdx + 1}/${photoCandidates.length}) — 1 foto kotası kullanıldı.`,
+        });
+      }
+    } catch {
+      setAltPhotoNotice({
+        tone: 'warn',
+        text: 'Fotoğraf yüklenirken bir sorun oluştu. Biraz sonra tekrar deneyin.',
+      });
+    } finally {
+      setFetchingAltPhoto(false);
+    }
   };
 
   const getProviderSourceLabel = (
@@ -881,6 +1022,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             cuisineTypes: localInferred.cuisineTypes,
             phone: resolved?.phone,
             photoDataUrl: resolved?.photoDataUrl,
+            photoFromOgImage: resolved?.photoFromOgImage,
+            photoCandidates: resolved?.photoCandidates,
             lat: typeof resolved?.lat === 'number' ? resolved.lat : null,
             lng: typeof resolved?.lng === 'number' ? resolved.lng : null,
           },
@@ -3003,6 +3146,49 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                       : undefined
                   }
                 />
+
+                {canTryAlternatePhoto && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleTryAlternatePhoto()}
+                        disabled={fetchingAltPhoto || uploadingAutoPhoto || photoQuotaBlocked}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-surface-subtle)] text-[11px] font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-200/70 dark:hover:bg-zinc-700/70 disabled:opacity-55 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        {fetchingAltPhoto ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {fetchingAltPhoto
+                            ? 'Yükleniyor...'
+                            : activePhotoIdx >= 0
+                              ? `Başka fotoğraf dene (${activePhotoIdx + 1}/${photoCandidates.length})`
+                              : `Google'dan başka fotoğraf dene (${photoCandidates.length} aday)`}
+                        </span>
+                      </button>
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        Önbellekte yoksa her deneme 1 foto kotası kullanır
+                      </span>
+                    </div>
+                    {altPhotoNotice && (
+                      <p
+                        className={`text-[11px] leading-snug flex items-start gap-1.5 ${
+                          altPhotoNotice.tone === 'warn'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-slate-600 dark:text-zinc-300'
+                        }`}
+                      >
+                        {altPhotoNotice.tone === 'warn' && (
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        )}
+                        <span>{altPhotoNotice.text}</span>
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {effectiveVisitStatus === 'visited' && (
                   <ReceiptUploader
