@@ -48,7 +48,13 @@ import {
 } from '../lib/placeAutoFill';
 import type { CloudActor } from '../lib/placeRepository';
 import type { AppTheme } from '../lib/theme';
-import { getCategoryLabel, STORAGE_LIMITS, type PlaceItem, type VisitStatus } from '../types/place';
+import {
+  getCategoryLabel,
+  normalizePhoneDisplay,
+  STORAGE_LIMITS,
+  type PlaceItem,
+  type VisitStatus,
+} from '../types/place';
 
 const FALLBACK_CENTER = { lat: 38.4237, lng: 27.1428 }; // İzmir merkez
 
@@ -89,6 +95,7 @@ const PLACE_SEARCH_FIELDS = [
   'location',
   'googleMapsURI',
   'websiteURI',
+  'nationalPhoneNumber',
   'primaryType',
   'primaryTypeDisplayName',
   'types',
@@ -206,6 +213,7 @@ interface InnerPickerCanvasProps {
   candidates: NearbyCandidateWithPreview[];
   selectedIdx: number | null;
   onMapLoadFailed: () => void;
+  onPlacesLibReady: () => void;
   onSearchCenterChange: (coords: { lat: number; lng: number }) => void;
   onSelectCandidateIdx: (idx: number) => void;
   onPlacesQuotaTriggered: () => void;
@@ -228,6 +236,7 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
   candidates,
   selectedIdx,
   onMapLoadFailed,
+  onPlacesLibReady,
   onSearchCenterChange,
   onSelectCandidateIdx,
   onPlacesQuotaTriggered,
@@ -245,10 +254,18 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
 
   const onMapLoadFailedRef = useRef(onMapLoadFailed);
   onMapLoadFailedRef.current = onMapLoadFailed;
+  const onPlacesLibReadyRef = useRef(onPlacesLibReady);
+  onPlacesLibReadyRef.current = onPlacesLibReady;
   const onPlacesQuotaTriggeredRef = useRef(onPlacesQuotaTriggered);
   onPlacesQuotaTriggeredRef.current = onPlacesQuotaTriggered;
   const onSearchStateChangeRef = useRef(onSearchStateChange);
   onSearchStateChangeRef.current = onSearchStateChange;
+
+  useEffect(() => {
+    if (placesLib) {
+      onPlacesLibReadyRef.current();
+    }
+  }, [placesLib]);
 
   useEffect(() => {
     if (
@@ -342,7 +359,7 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
                 fields: PLACE_SEARCH_FIELDS,
                 locationBias: {
                   center: { lat: targetLat, lng: targetLng },
-                  radius: radiusMeters,
+                  radius: Math.max(radiusMeters, 5000),
                 },
                 maxResultCount: 15,
                 language: 'tr',
@@ -436,6 +453,7 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
               (place.googleMapsURI || '').trim() ||
               `https://www.google.com/maps/search/?api=1&query=${pLat},${pLng}`,
             promoUrl: (place.websiteURI || '').trim(),
+            phone: normalizePhoneDisplay(place.nationalPhoneNumber || '') || undefined,
             noteSnippet: '',
             lat: pLat,
             lng: pLng,
@@ -452,6 +470,11 @@ const InnerPickerCanvas: React.FC<InnerPickerCanvasProps> = ({
         }
 
         mapped.sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
+
+        if (mapped.length === 0) {
+          await runBackendFallback();
+          return;
+        }
 
         onSearchStateChangeRef.current({
           loading: false,
@@ -728,6 +751,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   const [mapLoadFailed, setMapLoadFailed] = useState<boolean>(false);
+  const [placesLibReady, setPlacesLibReady] = useState<boolean>(false);
   const [placesQuotaBlocked, setPlacesQuotaBlocked] = useState<boolean>(() => zeroGoogleActive);
 
   const [loadingPlaces, setLoadingPlaces] = useState<boolean>(false);
@@ -785,6 +809,16 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
     }, 420);
     return () => window.clearTimeout(timer);
   }, [queryInput]);
+
+  useEffect(() => {
+    if (!googleMapsApiKey || mapLoadFailed || placesQuotaBlocked || placesLibReady) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMapLoadFailed(true);
+    }, 10000);
+    return () => window.clearTimeout(timer);
+  }, [googleMapsApiKey, mapLoadFailed, placesQuotaBlocked, placesLibReady]);
 
   // Fallback server-side nearby lookup when Maps JS API key is missing or map failed to load
   const fallbackKeyRef = useRef<string>('');
@@ -870,9 +904,12 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
     cuisineTypes: cand.cuisineTypes,
     mapsUrl: cand.mapsUrl,
     promoUrl: cand.promoUrl,
+    phone: cand.phone,
     noteSnippet: cand.noteSnippet,
     lat: cand.lat,
     lng: cand.lng,
+    rating: cand.rating,
+    userRatingCount: cand.userRatingCount,
     distanceMeters: cand.distanceMeters,
   });
 
@@ -1022,6 +1059,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
             candidates={candidates}
             selectedIdx={selectedIdx}
             onMapLoadFailed={() => setMapLoadFailed(true)}
+            onPlacesLibReady={() => setPlacesLibReady(true)}
             onSearchCenterChange={setSearchCenter}
             onSelectCandidateIdx={setSelectedIdx}
             onPlacesQuotaTriggered={() => setPlacesQuotaBlocked(true)}

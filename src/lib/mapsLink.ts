@@ -1,4 +1,5 @@
 import { normalizePhoneDisplay } from '../types/place';
+import { auth } from './firebase';
 
 export interface ResolvedMapsLink {
   cleanUrl: string;
@@ -408,8 +409,14 @@ export async function resolveGoogleMapsLink(
       });
       if (hintName) params.set('hintName', hintName);
       if (hintArea) params.set('hintArea', hintArea);
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
       const res = await fetch(`/api/resolve?${params.toString()}`, {
         signal,
+        headers,
         cache: 'default',
       });
       if (res.ok) {

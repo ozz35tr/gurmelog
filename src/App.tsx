@@ -95,17 +95,22 @@ import {
 import {
   clearFirestoreReadCaches,
   exportBackup,
+  formatVisitCooldownRemaining,
   importBackup,
+  incrementPlaceVisitCount,
   migrateLegacyHamburgerCategories,
   removePlace,
   subscribeFavoritePlaceIds,
+  subscribePlaceVisits,
   subscribeUserIsAdmin,
   subscribeUserOrLocalPlaces,
   subscribeUserWishlistPlaceIds,
   syncUserWishlistToShared,
   toggleExistingPlaceWishlist,
   toggleFavoritePlace,
+  VISIT_COOLDOWN_MS,
   type CloudActor,
+  type PlaceVisitEntry,
 } from './lib/placeRepository';
 import {
   countLegacyPersonalCloudPlaces,
@@ -248,6 +253,8 @@ export default function App() {
   const [myWishlistPlaceIds, setMyWishlistPlaceIds] = useState<Set<string>>(() => new Set());
   const [myReviewedPlaceIds, setMyReviewedPlaceIds] = useState<Set<string>>(() => new Set());
   const [favoritePlaceIds, setFavoritePlaceIds] = useState<string[]>([]);
+  const [myPlaceVisits, setMyPlaceVisits] = useState<Record<string, PlaceVisitEntry>>({});
+  const [cooldownNowMs, setCooldownNowMs] = useState(() => Date.now());
   const userReviewCacheRef = useRef<Map<string, UserReviewLookupCacheEntry>>(new Map());
 
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -289,6 +296,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const inFlightWishlistIdsRef = useRef<Set<string>>(new Set());
   const inFlightFavoriteIdsRef = useRef<Set<string>>(new Set());
+  const inFlightVisitIdsRef = useRef<Set<string>>(new Set());
   const [localLegacyCount, setLocalLegacyCount] = useState(0);
   const [legacyCloudCount, setLegacyCloudCount] = useState(0);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
@@ -622,6 +630,7 @@ export default function App() {
       setMyReviewedPlaceIds(new Set());
       setMyWishlistPlaceIds(new Set());
       setFavoritePlaceIds([]);
+      setMyPlaceVisits({});
       if (prevUid !== null) {
         clearFirestoreReadCaches();
       }
@@ -648,6 +657,7 @@ export default function App() {
       setListFilter('all');
       setMyWishlistPlaceIds(new Set());
       setFavoritePlaceIds([]);
+      setMyPlaceVisits({});
       setActiveInfoTip((prev) =>
         prev === 'legend' || prev?.startsWith('tab:') ? null : prev
       );
@@ -665,6 +675,10 @@ export default function App() {
 
     const unsubWishlistIds = subscribeUserWishlistPlaceIds(actor, (ids) => {
       setMyWishlistPlaceIds(ids);
+    });
+
+    const unsubVisits = subscribePlaceVisits(actor, (visits) => {
+      setMyPlaceVisits(visits);
     });
 
     if (actor) {
@@ -695,6 +709,7 @@ export default function App() {
       unsubPlaces();
       unsubFavorites();
       unsubWishlistIds();
+      unsubVisits();
     };
   }, [authReady, actor]);
 
@@ -720,6 +735,22 @@ export default function App() {
 
   const wishlistPlaceIdSet = myWishlistPlaceIds;
   const favoritePlaceIdSet = useMemo(() => new Set(favoritePlaceIds), [favoritePlaceIds]);
+
+  const hasActiveVisitCooldown = useMemo(() => {
+    const now = Date.now();
+    return Object.values(myPlaceVisits).some(
+      (entry) => entry && entry.lastVisitedAt > 0 && entry.lastVisitedAt + VISIT_COOLDOWN_MS > now
+    );
+  }, [myPlaceVisits]);
+
+  useEffect(() => {
+    if (!hasActiveVisitCooldown) return;
+    setCooldownNowMs(Date.now());
+    const interval = window.setInterval(() => {
+      setCooldownNowMs(Date.now());
+    }, 60000);
+    return () => window.clearInterval(interval);
+  }, [hasActiveVisitCooldown]);
 
   const liveDetailPlace = useMemo(() => {
     if (!detailPlace) return null;
@@ -974,6 +1005,87 @@ export default function App() {
       window.setTimeout(() => setNotice(null), 3500);
     } finally {
       inFlightFavoriteIdsRef.current.delete(targetPlace.id);
+    }
+  };
+
+  const handleIncrementPlaceVisit = async (targetPlace: PlaceItem) => {
+    if (!actor) {
+      setNotice(
+        unverifiedUser
+          ? 'Gidilme sayısını artırmak için önce e-posta doğrulamasını tamamlayın.'
+          : 'Gidilme sayısını artırmak için giriş yapın.'
+      );
+      window.setTimeout(() => setNotice(null), 3200);
+      openAuthModal('login');
+      return;
+    }
+    if (inFlightVisitIdsRef.current.has(targetPlace.id)) return;
+
+    const now = Date.now();
+    const prevEntry = myPlaceVisits[targetPlace.id];
+    if (prevEntry && prevEntry.lastVisitedAt > 0) {
+      const remainingMs = prevEntry.lastVisitedAt + VISIT_COOLDOWN_MS - now;
+      if (remainingMs > 0) {
+        setCooldownNowMs(now);
+        setNotice(
+          `Gidilme sayacı ${formatVisitCooldownRemaining(remainingMs)} sonra tekrar artırılabilir.`
+        );
+        window.setTimeout(() => setNotice(null), 3200);
+        return;
+      }
+    }
+
+    inFlightVisitIdsRef.current.add(targetPlace.id);
+    const prevCount = Math.max(1, prevEntry?.count ?? 1);
+    setCooldownNowMs(now);
+    setMyPlaceVisits((prev) => ({
+      ...prev,
+      [targetPlace.id]: {
+        count: prevCount + 1,
+        lastVisitedAt: now,
+      },
+    }));
+
+    try {
+      const res = await incrementPlaceVisitCount(actor, targetPlace.id);
+      setCooldownNowMs(Date.now());
+      if (!res.ok) {
+        setMyPlaceVisits((prev) => ({
+          ...prev,
+          [targetPlace.id]: {
+            count: res.count,
+            lastVisitedAt: res.lastVisitedAt,
+          },
+        }));
+        setNotice(res.error);
+        window.setTimeout(() => setNotice(null), 3200);
+        return;
+      }
+      setMyPlaceVisits((prev) => ({
+        ...prev,
+        [targetPlace.id]: {
+          count: res.count,
+          lastVisitedAt: res.lastVisitedAt,
+        },
+      }));
+      setNotice(
+        `${targetPlace.name} gidilme sayınız ${res.count} olarak güncellendi. (3 saat sonra tekrar artırılabilir)`
+      );
+      window.setTimeout(() => setNotice(null), 2800);
+    } catch (err) {
+      setMyPlaceVisits((prev) => {
+        const next = { ...prev };
+        if (prevEntry) {
+          next[targetPlace.id] = prevEntry;
+        } else {
+          delete next[targetPlace.id];
+        }
+        return next;
+      });
+      setNotice(formatFriendlyFirestoreError(err, 'Gidilme sayısı güncellenemedi.'));
+      window.setTimeout(() => setNotice(null), 3500);
+    } finally {
+      inFlightVisitIdsRef.current.delete(targetPlace.id);
     }
   };
 
@@ -1265,7 +1377,11 @@ export default function App() {
   };
 
   const handleMigrateToShared = async () => {
-    if (!actor) return;
+    if (!actor?.isAdmin) {
+      setNotice('Bu işlem için yönetici (admin) yetkisi gerekiyor.');
+      window.setTimeout(() => setNotice(null), 3000);
+      return;
+    }
     setMigratingLegacy(true);
     try {
       let totalMoved = 0;
@@ -1783,6 +1899,11 @@ export default function App() {
   }, [viewMode, remainingPlacesCount, sortedAndFilteredPlaces.length, visiblePlaceCount]);
 
   const handleExport = async () => {
+    if (!actor?.isAdmin) {
+      setNotice('Yedek indirme işlemi yalnızca yöneticiler içindir.');
+      window.setTimeout(() => setNotice(null), 3000);
+      return;
+    }
     try {
       const payload = await exportBackup(actor);
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -1812,6 +1933,12 @@ export default function App() {
       );
       window.setTimeout(() => setNotice(null), 3200);
       openAuthModal(unverifiedUser ? 'login' : 'register');
+      return;
+    }
+    if (!actor.isAdmin) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setNotice('Yedek yükleme işlemi yalnızca yöneticiler içindir.');
+      window.setTimeout(() => setNotice(null), 3000);
       return;
     }
     try {
@@ -1879,33 +2006,37 @@ export default function App() {
             <ThemeSwitcher theme={theme} onChange={setTheme} />
             <PWAInstallButton compact />
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              className="hidden"
-              onChange={(e) => void handleImport(e)}
-            />
-            <button
-              type="button"
-              onClick={() => void handleExport()}
-              title="Yedek İndir"
-              aria-label="Yedek İndir"
-              className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
-            >
-              <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span className="hidden lg:inline">Yedekle</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Yedek Yükle"
-              aria-label="Yedek Yükle"
-              className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
-            >
-              <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span className="hidden lg:inline">Yükle</span>
-            </button>
+            {actor?.isAdmin && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => void handleImport(e)}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleExport()}
+                  title="Yedek İndir"
+                  aria-label="Yedek İndir"
+                  className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span className="hidden lg:inline">Yedekle</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Yedek Yükle"
+                  aria-label="Yedek Yükle"
+                  className="hidden md:inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-[var(--app-surface-subtle)] text-xs font-medium shrink-0 transition-colors"
+                >
+                  <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span className="hidden lg:inline">Yükle</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -2007,96 +2138,102 @@ export default function App() {
               </button>
             )}
 
-            {/* Mobile overflow button + native iOS Bottom Action Sheet for backup import/export */}
-            <div className="relative md:hidden shrink-0" data-mobile-menu="true">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen((prev) => !prev)}
-                aria-label="Diğer işlemler"
-                aria-expanded={mobileMenuOpen}
-                className="h-[38px] w-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] active:scale-95 shrink-0 transition-all"
-              >
-                <MoreVertical className="w-4 h-4" />
-              </button>
+            {/* Mobile overflow button + native iOS Bottom Action Sheet for account & admin backup actions */}
+            {(actor?.isAdmin || activeAuthUser) && (
+              <div className="relative md:hidden shrink-0" data-mobile-menu="true">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((prev) => !prev)}
+                  aria-label="Diğer işlemler"
+                  aria-expanded={mobileMenuOpen}
+                  className="h-[38px] w-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-600 dark:text-zinc-300 hover:bg-[var(--app-surface-subtle)] active:scale-95 shrink-0 transition-all"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
 
-              {mobileMenuOpen &&
-                typeof document !== 'undefined' &&
-                createPortal(
-                  <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label="Diğer işlemler"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm animate-ios-backdrop"
-                  >
+                {mobileMenuOpen &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
                     <div
-                      data-mobile-menu="true"
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full rounded-t-3xl bg-[var(--app-surface)] border-t border-x border-[var(--app-border)] shadow-2xl px-4 pt-3 pb-safe animate-ios-sheet"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Diğer işlemler"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-900/55 dark:bg-black/70 backdrop-blur-sm animate-ios-backdrop"
                     >
-                      <div className="pb-3 flex justify-center">
-                        <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
-                      </div>
-                      <p className="px-2 pb-2 text-xs font-semibold text-slate-500 dark:text-zinc-400">
-                        Yedekleme ve Veri İşlemleri
-                      </p>
-                      <div role="menu" className="space-y-1.5">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMobileMenuOpen(false);
-                            void handleExport();
-                          }}
-                          className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
-                        >
-                          <Download className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                          <span>Yedek İndir</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMobileMenuOpen(false);
-                            fileInputRef.current?.click();
-                          }}
-                          className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
-                        >
-                          <Upload className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                          <span>Yedek Yükle</span>
-                        </button>
-                        {activeAuthUser && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMobileMenuOpen(false);
-                              void handleSignOut();
-                            }}
-                            className="sm:hidden w-full min-h-[48px] px-3.5 rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 flex items-center justify-between gap-3 text-sm font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 dark:hover:bg-rose-500/20 active:scale-95 text-left transition-all"
-                          >
-                            <span className="inline-flex items-center gap-3 min-w-0">
-                              <LogOut className="w-4.5 h-4.5 shrink-0" />
-                              <span>Çıkış Yap</span>
-                            </span>
-                            <span className="text-xs font-medium text-rose-600/80 dark:text-rose-300/80 truncate max-w-[140px]">
-                              {loggedInShortName}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setMobileMenuOpen(false)}
-                        className="mt-3 w-full min-h-[46px] rounded-2xl bg-[var(--app-surface-subtle)] text-sm font-semibold text-slate-700 dark:text-zinc-200 hover:opacity-90 active:scale-95 transition-all"
+                      <div
+                        data-mobile-menu="true"
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full rounded-t-3xl bg-[var(--app-surface)] border-t border-x border-[var(--app-border)] shadow-2xl px-4 pt-3 pb-safe animate-ios-sheet"
                       >
-                        Vazgeç
-                      </button>
-                    </div>
-                  </div>,
-                  document.body
-                )}
-            </div>
+                        <div className="pb-3 flex justify-center">
+                          <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
+                        </div>
+                        <p className="px-2 pb-2 text-xs font-semibold text-slate-500 dark:text-zinc-400">
+                          {actor?.isAdmin ? 'Yedekleme ve Hesap İşlemleri' : 'Hesap İşlemleri'}
+                        </p>
+                        <div role="menu" className="space-y-1.5">
+                          {actor?.isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMobileMenuOpen(false);
+                                  void handleExport();
+                                }}
+                                className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
+                              >
+                                <Download className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                                <span>Yedek İndir</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMobileMenuOpen(false);
+                                  fileInputRef.current?.click();
+                                }}
+                                className="w-full min-h-[48px] px-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface-soft)] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-[var(--app-surface-subtle)] active:scale-95 text-left transition-all"
+                              >
+                                <Upload className="w-4.5 h-4.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                                <span>Yedek Yükle</span>
+                              </button>
+                            </>
+                          )}
+                          {activeAuthUser && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMobileMenuOpen(false);
+                                void handleSignOut();
+                              }}
+                              className="sm:hidden w-full min-h-[48px] px-3.5 rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 flex items-center justify-between gap-3 text-sm font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 dark:hover:bg-rose-500/20 active:scale-95 text-left transition-all"
+                            >
+                              <span className="inline-flex items-center gap-3 min-w-0">
+                                <LogOut className="w-4.5 h-4.5 shrink-0" />
+                                <span>Çıkış Yap</span>
+                              </span>
+                              <span className="text-xs font-medium text-rose-600/80 dark:text-rose-300/80 truncate max-w-[140px]">
+                                {loggedInShortName}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setMobileMenuOpen(false)}
+                          className="mt-3 w-full min-h-[46px] rounded-2xl bg-[var(--app-surface-subtle)] text-sm font-semibold text-slate-700 dark:text-zinc-200 hover:opacity-90 active:scale-95 transition-all"
+                        >
+                          Vazgeç
+                        </button>
+                      </div>
+                    </div>,
+                    document.body
+                  )}
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -2169,7 +2306,7 @@ export default function App() {
           </div>
         )}
 
-        {localLegacyCount + legacyCloudCount > 0 && (
+        {actor?.isAdmin && localLegacyCount + legacyCloudCount > 0 && (
           <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-amber-950 dark:text-amber-100">
               Daha önce kişisel olarak kaydedilmiş{' '}
@@ -3500,12 +3637,17 @@ export default function App() {
                         isMyReviewed={isMyReviewed}
                         isMarkedWishlist={isMarkedWishlist}
                         isFavorited={isFavorited}
+                        visitEntry={actor ? myPlaceVisits[place.id] : undefined}
+                        cooldownNowMs={cooldownNowMs}
                         onOpenDetail={(targetPlace, options) => {
                           setDetailDraftOptions(options?.openReviewForm ? { openReviewForm: true } : null);
                           setDetailPlace(targetPlace);
                         }}
                         onToggleWishlist={(targetPlace) => void handleTogglePlaceWishlist(targetPlace)}
                         onToggleFavorite={(targetPlace) => void handleToggleFavoritePlace(targetPlace)}
+                        onIncrementVisit={
+                          actor ? (targetPlace) => void handleIncrementPlaceVisit(targetPlace) : undefined
+                        }
                         onShare={(targetPlace) => void handleSharePlace(targetPlace)}
                         onDelete={(placeId, targetIsWishlist) => {
                           setDeletePlaceError(null);
@@ -3651,12 +3793,22 @@ export default function App() {
                 favoritePlaceIdSet.has(liveDetailPlace.id)
               : false
           }
+          isMyVisited={
+            actor
+              ? (liveDetailPlace.ownerId === actor.uid &&
+                  liveDetailPlace.visitStatus === 'visited') ||
+                myReviewedPlaceIds.has(liveDetailPlace.id)
+              : false
+          }
+          visitEntry={actor ? myPlaceVisits[liveDetailPlace.id] : undefined}
+          cooldownNowMs={cooldownNowMs}
           initialShowReviewForm={Boolean(detailDraftOptions?.openReviewForm)}
           initialReviewRating={detailDraftOptions?.rating ?? 5}
           initialReviewPriceRating={detailDraftOptions?.priceRating ?? 3}
           initialReviewComment={detailDraftOptions?.comment ?? ''}
           onToggleUserWishlist={actor ? handleTogglePlaceWishlist : undefined}
           onToggleFavorite={actor ? handleToggleFavoritePlace : undefined}
+          onIncrementVisit={actor ? handleIncrementPlaceVisit : undefined}
           onRevertedToWishlist={(revertedPlace) => {
             setNotice(`${revertedPlace.name} Gitmek İstiyorum olarak güncellendi.`);
             window.setTimeout(() => setNotice(null), 2800);

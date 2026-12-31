@@ -31,10 +31,14 @@ import {
   subscribePlaceReviews,
   subscribePlaces,
   subscribeIsAdmin,
+  formatVisitCooldownRemaining,
+  incrementPlaceVisit as incrementTursoPlaceVisit,
   subscribeUserFavoritePlaceIds,
+  subscribeUserPlaceVisits,
   subscribeUserWishlistPlaces,
   syncUserWishlistToShared,
   togglePlaceFavorite as toggleTursoPlaceFavorite,
+  VISIT_COOLDOWN_MS,
   mergePlacesAsAdmin,
   updatePlaceCoverImage,
   updatePlaceDetails as updateTursoPlaceDetails,
@@ -48,6 +52,8 @@ import {
   type AdminClearPlaceFavoritesResult,
   type AdminUpdatePlaceInput,
   type CreatePlaceInput,
+  type IncrementPlaceVisitResult,
+  type PlaceVisitEntry,
   type TogglePlaceFavoriteResult,
   type UpdatePromoUrlOptions,
   type UpdatePlaceDetailsInput,
@@ -57,9 +63,13 @@ import {
 
 export {
   clearFirestoreReadCaches,
+  formatVisitCooldownRemaining,
   migrateLegacyHamburgerCategories,
   syncUserWishlistToShared,
+  VISIT_COOLDOWN_MS,
   type AdminUpdatePlaceInput,
+  type IncrementPlaceVisitResult,
+  type PlaceVisitEntry,
 };
 
 export interface CloudActor {
@@ -284,6 +294,28 @@ export async function toggleFavoritePlace(
     throw new Error('Favorilere eklemek için giriş yapın.');
   }
   return toggleTursoPlaceFavorite(actor.uid, place, desiredFavorite);
+}
+
+export function subscribePlaceVisits(
+  actor: CloudActor | null | undefined,
+  onData: (visits: Record<string, PlaceVisitEntry>) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (actor) {
+    return subscribeUserPlaceVisits(actor.uid, onData, onError);
+  }
+  onData({});
+  return () => {};
+}
+
+export async function incrementPlaceVisitCount(
+  actor: CloudActor | null | undefined,
+  placeId: string
+): Promise<IncrementPlaceVisitResult> {
+  if (!actor) {
+    throw new Error('Gidilme sayısını güncellemek için giriş yapın.');
+  }
+  return incrementTursoPlaceVisit(actor.uid, placeId);
 }
 
 export async function createPlace(

@@ -171,12 +171,67 @@ export interface UserReviewLookupCacheEntry {
   reviewed: boolean;
 }
 
+export const VISIT_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+
+export interface PlaceVisitEntry {
+  count: number;
+  lastVisitedAt: number;
+}
+
+export type IncrementPlaceVisitResult =
+  | {
+      ok: true;
+      placeId: string;
+      count: number;
+      lastVisitedAt: number;
+      nextAllowedAt: number;
+    }
+  | {
+      ok: false;
+      status: 429;
+      placeId: string;
+      count: number;
+      lastVisitedAt: number;
+      nextAllowedAt: number;
+      retryAfterMs: number;
+      error: string;
+    };
+
+export function formatVisitCooldownRemaining(remainingMs: number): string {
+  const safeMs = Math.max(0, remainingMs);
+  const totalMinutes = Math.ceil(safeMs / 60000);
+  if (totalMinutes <= 1) return '1 dakika';
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours} saat ${minutes} dakika`;
+  if (hours > 0) return `${hours} saat`;
+  return `${minutes} dakika`;
+}
+
+function normalizePlaceVisitsMap(raw: unknown): Record<string, PlaceVisitEntry> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, PlaceVisitEntry> = {};
+  for (const [placeId, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!placeId || !entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const count = Number(obj.count);
+    const lastVisitedAt = Number(obj.lastVisitedAt);
+    if (!Number.isFinite(count) || count < 1) continue;
+    result[placeId] = {
+      count: Math.floor(count),
+      lastVisitedAt: Number.isFinite(lastVisitedAt) && lastVisitedAt > 0 ? lastVisitedAt : 0,
+    };
+  }
+  return result;
+}
+
 interface BootstrapResponse {
   places: PlaceItem[];
   myWishlistPlaces: PlaceItem[];
   myFavoritePlaceIds: string[];
   myReviewedPlaceIds: string[];
   myLikedReviewKeys: string[];
+  myPlaceVisits: Record<string, PlaceVisitEntry>;
   isAdmin?: boolean;
 }
 
@@ -555,6 +610,7 @@ function normalizeBootstrapResponse(raw: unknown): BootstrapResponse | null {
     myLikedReviewKeys: Array.isArray(obj.myLikedReviewKeys)
       ? obj.myLikedReviewKeys.filter((x): x is string => typeof x === 'string')
       : [],
+    myPlaceVisits: normalizePlaceVisitsMap(obj.myPlaceVisits),
     isAdmin: obj.isAdmin === true,
   };
 }
@@ -592,6 +648,7 @@ const placesErrorListeners = new Set<(err: Error) => void>();
 const wishlistListeners = new Map<string, Set<(places: PlaceItem[]) => void>>();
 const favoriteListeners = new Map<string, Set<(ids: string[]) => void>>();
 const likedReviewKeysListeners = new Map<string, Set<(keys: string[]) => void>>();
+const visitListeners = new Map<string, Set<(visits: Record<string, PlaceVisitEntry>) => void>>();
 const adminListeners = new Map<string, Set<(isAdmin: boolean) => void>>();
 
 const MAX_MEMORY_REVIEWS_ENTRIES = 80;
@@ -637,6 +694,10 @@ function notifyAllBootstrapSubscribers(): void {
     if (likeSet) {
       for (const listener of likeSet) listener(data.myLikedReviewKeys);
     }
+    const visitSet = visitListeners.get(uid);
+    if (visitSet) {
+      for (const listener of visitSet) listener(data.myPlaceVisits);
+    }
     const adminSet = adminListeners.get(uid);
     if (adminSet) {
       for (const listener of adminSet) listener(Boolean(data.isAdmin));
@@ -658,6 +719,7 @@ interface UserBootstrapResponse {
   myFavoritePlaceIds?: string[];
   myReviewedPlaceIds?: string[];
   myLikedReviewKeys?: string[];
+  myPlaceVisits?: Record<string, PlaceVisitEntry>;
   isAdmin?: boolean;
 }
 
@@ -743,6 +805,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
             myFavoritePlaceIds: [],
             myReviewedPlaceIds: [],
             myLikedReviewKeys: [],
+            myPlaceVisits: {},
             isAdmin: false,
           };
         }
@@ -801,6 +864,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
           myFavoritePlaceIds: [],
           myReviewedPlaceIds: [],
           myLikedReviewKeys: [],
+          myPlaceVisits: {},
           isAdmin: false,
         };
       }
@@ -829,6 +893,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
         myFavoritePlaceIds: [],
         myReviewedPlaceIds: [],
         myLikedReviewKeys: [],
+        myPlaceVisits: {},
         isAdmin: false,
       };
       let nextUserEtag: string | undefined;
@@ -841,6 +906,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
               myFavoritePlaceIds: bootstrapState.data.myFavoritePlaceIds,
               myReviewedPlaceIds: bootstrapState.data.myReviewedPlaceIds,
               myLikedReviewKeys: bootstrapState.data.myLikedReviewKeys,
+              myPlaceVisits: bootstrapState.data.myPlaceVisits,
               isAdmin: bootstrapState.data.isAdmin,
             };
             nextUserEtag = userRes.etag || bootstrapState.userStateEtag;
@@ -864,6 +930,7 @@ export async function refreshTursoBootstrap(force = false): Promise<BootstrapRes
           myFavoritePlaceIds: [],
           myReviewedPlaceIds: [],
           myLikedReviewKeys: [],
+          myPlaceVisits: {},
           isAdmin: false,
         };
       }
@@ -1026,6 +1093,32 @@ export function subscribeUserLikedReviewKeys(
 
   return () => {
     likedReviewKeysListeners.get(userId)?.delete(onData);
+  };
+}
+
+export function subscribeUserPlaceVisits(
+  userId: string,
+  onData: (visits: Record<string, PlaceVisitEntry>) => void,
+  onError?: (error: Error) => void
+): () => void {
+  let set = visitListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    visitListeners.set(userId, set);
+  }
+  set.add(onData);
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    onData(bootstrapState.data.myPlaceVisits);
+  }
+  void refreshTursoBootstrap(false).catch((err) => {
+    if (!bootstrapState.data && onError) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return () => {
+    visitListeners.get(userId)?.delete(onData);
   };
 }
 
@@ -1814,6 +1907,107 @@ export async function togglePlaceFavorite(
     }
     throw err;
   }
+}
+
+export async function incrementPlaceVisit(
+  userId: string,
+  placeId: string
+): Promise<IncrementPlaceVisitResult> {
+  const headers = await getAuthHeaders(true);
+  if (!headers.Authorization) {
+    throw new Error('Bu işlem için giriş yapmanız gerekiyor.');
+  }
+
+  const response = await fetchWithSafeGetRetry(
+    '/api/visits',
+    {
+      method: 'POST',
+      headers,
+      cache: 'no-store',
+      body: JSON.stringify({ placeId }),
+    },
+    false
+  );
+
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (response.ok) {
+        throw new Error('Sunucudan geçersiz yanıt alındı.');
+      }
+      parsed = {};
+    }
+  }
+
+  if (response.status === 429) {
+    const count = Math.max(1, Number(parsed.count) || 1);
+    const lastVisitedAt = Number(parsed.lastVisitedAt) || 0;
+    const nextAllowedAt = Number(parsed.nextAllowedAt) || lastVisitedAt + VISIT_COOLDOWN_MS;
+    const retryAfterMs = Math.max(1000, Number(parsed.retryAfterMs) || nextAllowedAt - Date.now());
+    const error =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : `Gidilme sayacı ${formatVisitCooldownRemaining(retryAfterMs)} sonra tekrar artırılabilir.`;
+
+    if (bootstrapState.data && bootstrapState.uid === userId && lastVisitedAt > 0) {
+      await persistBootstrapToCache(userId, {
+        ...bootstrapState.data,
+        myPlaceVisits: {
+          ...bootstrapState.data.myPlaceVisits,
+          [placeId]: { count, lastVisitedAt },
+        },
+      });
+      notifyAllBootstrapSubscribers();
+    }
+
+    return {
+      ok: false,
+      status: 429,
+      placeId,
+      count,
+      lastVisitedAt,
+      nextAllowedAt,
+      retryAfterMs,
+      error,
+    };
+  }
+
+  if (!response.ok) {
+    const errMsg =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : RETRYABLE_HTTP_STATUSES.has(response.status)
+          ? 'Veritabanı şu anda geçici olarak yanıt veremiyor. Lütfen birkaç saniye sonra tekrar deneyin.'
+          : `Sunucu hatası (${response.status}).`;
+    throw new Error(errMsg);
+  }
+
+  const count = Math.max(1, Number(parsed.count) || 2);
+  const lastVisitedAt = Number(parsed.lastVisitedAt) || Date.now();
+  const nextAllowedAt = Number(parsed.nextAllowedAt) || lastVisitedAt + VISIT_COOLDOWN_MS;
+  markRecentServerMutation();
+
+  if (bootstrapState.data && bootstrapState.uid === userId) {
+    await persistBootstrapToCache(userId, {
+      ...bootstrapState.data,
+      myPlaceVisits: {
+        ...bootstrapState.data.myPlaceVisits,
+        [placeId]: { count, lastVisitedAt },
+      },
+    });
+    notifyAllBootstrapSubscribers();
+  }
+
+  return {
+    ok: true,
+    placeId: typeof parsed.placeId === 'string' ? parsed.placeId : placeId,
+    count,
+    lastVisitedAt,
+    nextAllowedAt,
+  };
 }
 
 export async function clearPlaceFavoritesAsAdmin(

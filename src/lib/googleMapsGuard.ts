@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 export const TEMPORARY_ACCESS_ISSUE_MESSAGE =
   'Şu an erişim sorunu var, lütfen biraz sonra tekrar deneyin.';
 
@@ -44,11 +46,16 @@ export async function requestClientPlacesGuard(
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     const res = await fetch('/api/resolve?fn=places-guard', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({ kind }),
       signal: timeoutController.signal,
     });

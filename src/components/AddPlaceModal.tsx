@@ -194,6 +194,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const autoFilledPhoneRef = useRef('');
   const autoFilledPhotoRef = useRef('');
   const lastLookupKeyRef = useRef('');
+  const activeManualLookupRef = useRef(false);
 
   const [phone, setPhone] = useState('');
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>([]);
@@ -738,6 +739,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       return;
     }
 
+    let quickAddConflictMessage: string | null = null;
     if (options?.quickAddToWishlist) {
       const dupes = findPotentialDuplicatePlaces(existingPlaces, {
         name: candidate.name,
@@ -753,7 +755,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         return;
       }
 
-      if (!dupes.some((d) => d.strength === 'exact' || d.strength === 'strong')) {
+      if (dupes.some((d) => d.strength === 'exact' || d.strength === 'strong')) {
+        quickAddConflictMessage =
+          'Benzer isimli veya aynı konumda bir kayıt zaten var. Aşağıdaki uyarıyı kontrol edip mevcut kayda devam edebilir veya farklı bir işletmeyse onaylayıp ekleyebilirsiniz.';
+      } else {
         try {
           const cleanName = toTurkishTitleCase(candidate.name).slice(0, STORAGE_LIMITS.NAME_MAX);
           const cleanCuisines = (candidate.cuisineTypes || []).slice(
@@ -791,6 +796,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           return;
         } catch (err) {
           setError(formatFriendlyFirestoreError(err, 'Mekân listeye eklenemedi.'));
+          return;
         }
       }
     }
@@ -825,6 +831,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       allowNameOverwrite: true,
       forceCandidateOverwrite: true,
     });
+    if (quickAddConflictMessage) {
+      setError(quickAddConflictMessage);
+    }
     setModalMode('form');
   };
 
@@ -846,6 +855,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       cleanPromo,
     ]);
 
+    if (!params.manual && activeManualLookupRef.current) {
+      return;
+    }
     if (!params.manual && lookupKey === lastLookupKeyRef.current) {
       return;
     }
@@ -853,6 +865,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       return;
     }
 
+    if (params.manual) {
+      activeManualLookupRef.current = true;
+    }
     lastLookupKeyRef.current = lookupKey;
     autoFillAbortRef.current?.abort();
     const controller = new AbortController();
@@ -884,6 +899,8 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
           locationHint: params.locationHint,
           descriptionHint: params.descriptionHint,
           knownRegions,
+          userLat: userCoords?.lat ?? null,
+          userLng: userCoords?.lng ?? null,
         },
         controller.signal
       );
@@ -940,6 +957,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       });
     } finally {
       if (!controller.signal.aborted && seq === autoFillSeqRef.current) {
+        activeManualLookupRef.current = false;
         setAutoFilling(false);
       }
     }
@@ -1024,7 +1042,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
         const hasResolvedCoords =
           typeof resolved?.lat === 'number' && typeof resolved?.lng === 'number';
-        if (!resolvedName || !resolvedArea || !hasResolvedCoords) {
+        if (
+          !activeManualLookupRef.current &&
+          (!resolvedName || !resolvedArea || !hasResolvedCoords)
+        ) {
           void runSmartAutoFill({
             source: 'maps',
             nameHint: resolvedName || latestFormRef.current.name.trim(),
@@ -1195,13 +1216,21 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
 
     if (classified.kind === 'name') {
-      if (prevSmartUrlSignatureRef.current !== '|') {
+      const nextName = (classified.nameHint || '').slice(0, STORAGE_LIMITS.NAME_MAX);
+      const prevFilledLower = autoFilledNameRef.current.trim().toLocaleLowerCase('tr');
+      const nextNameLower = nextName.trim().toLocaleLowerCase('tr');
+      const switchedNameFromAutoFill =
+        Boolean(prevFilledLower) && nextNameLower !== prevFilledLower;
+
+      if (prevSmartUrlSignatureRef.current !== '|' || switchedNameFromAutoFill) {
         prevSmartUrlSignatureRef.current = '|';
         mapsTouchedRef.current = false;
         promoTouchedRef.current = false;
         resetUntouchedAutoFilledFields({ keepName: true });
+      } else if (autoFillInfo?.error) {
+        setAutoFillInfo(null);
       }
-      const nextName = (classified.nameHint || '').slice(0, STORAGE_LIMITS.NAME_MAX);
+
       if (!nameTouchedRef.current) {
         autoFilledNameRef.current = '';
         setName(nextName);
@@ -1210,7 +1239,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         void runSmartAutoFill({
           source: 'name',
           nameHint: nextName,
-          locationHint: latestFormRef.current.locationArea.trim() || undefined,
+          locationHint:
+            switchedNameFromAutoFill && !locationTouchedRef.current
+              ? undefined
+              : latestFormRef.current.locationArea.trim() || undefined,
           manual: true,
         });
       }
@@ -1451,8 +1483,9 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     }
 
     const activeName =
-      name.trim() ||
-      (smartClassification.kind === 'name' ? smartClassification.nameHint?.trim() || '' : '');
+      smartClassification.kind === 'name'
+        ? smartClassification.nameHint?.trim() || name.trim()
+        : name.trim();
 
     if (activeName.length < 2 && !cleanMapsUrl && !parsedPromo.url) {
       return;
@@ -1641,7 +1674,18 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         const preparedPhotos: string[] = [];
         for (const p of photos) {
           if (p.startsWith('data:image/')) {
-            preparedPhotos.push(await compressAndUploadImageDataUrl(p));
+            try {
+              preparedPhotos.push(await compressAndUploadImageDataUrl(p));
+            } catch (uploadErr) {
+              const errMsg = uploadErr instanceof Error ? uploadErr.message : '';
+              const isUnconfiguredStorage =
+                p === autoFilledPhotoRef.current &&
+                (/depolama hizmeti/i.test(errMsg) || /503/.test(errMsg) || /tanımlanmamış/i.test(errMsg));
+              if (isUnconfiguredStorage) {
+                continue;
+              }
+              throw uploadErr;
+            }
           } else {
             preparedPhotos.push(p);
           }
@@ -1749,8 +1793,16 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         {modalMode === 'map_picker' ? (
           <div
             ref={contentScrollRef}
-            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5"
+            className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3"
           >
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200"
+              >
+                {error}
+              </div>
+            )}
             <MapLocationPicker
               theme={theme}
               initialUserCoords={userCoords}
@@ -2071,7 +2123,20 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 }`}
               >
                 {autoFillInfo.error ? (
-                  <p className="font-medium">{autoFillInfo.error}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium flex-1 min-w-[200px]">{autoFillInfo.error}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setModalMode('map_picker');
+                      }}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-500 transition-colors cursor-pointer"
+                    >
+                      <MapPin className="w-3 h-3" />
+                      <span>Haritadan Seç</span>
+                    </button>
+                  </div>
                 ) : (
                   <>
                     {autoFillInfo.filledLabels.length > 0 && (

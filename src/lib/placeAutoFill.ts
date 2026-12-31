@@ -1,4 +1,5 @@
 import { normalizePhoneDisplay, type PlaceCategory } from '../types/place';
+import { auth } from './firebase';
 import { toTurkishTitleCase } from './mapsLink';
 import { inferPlaceMetadataFromText } from './socialLinkResolver';
 
@@ -9,6 +10,8 @@ export interface AutoFillPlaceInput {
   locationHint?: string;
   descriptionHint?: string;
   knownRegions?: string[];
+  userLat?: number | null;
+  userLng?: number | null;
 }
 
 export interface AutoFillPlaceCandidate {
@@ -203,11 +206,21 @@ const clientAutoFillInFlight = new Map<string, Promise<AutoFillPlaceResult>>();
 const clientNearbyInFlight = new Map<string, Promise<NearbyPlacesResult>>();
 
 function buildClientCacheKey(input: AutoFillPlaceInput): string {
+  const latKey =
+    typeof input.userLat === 'number' && Number.isFinite(input.userLat)
+      ? input.userLat.toFixed(1)
+      : '';
+  const lngKey =
+    typeof input.userLng === 'number' && Number.isFinite(input.userLng)
+      ? input.userLng.toFixed(1)
+      : '';
   return JSON.stringify([
     (input.name || '').trim().toLocaleLowerCase('tr'),
     (input.mapsUrl || '').trim(),
     (input.promoUrl || '').trim(),
     (input.locationHint || '').trim().toLocaleLowerCase('tr'),
+    latKey,
+    lngKey,
   ]);
 }
 
@@ -244,9 +257,14 @@ export async function fetchPlaceAutoFill(
 
   const runRequest = async (): Promise<AutoFillPlaceResult> => {
   try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     const response = await fetch('/api/resolve?fn=autofill', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         name: input.name || '',
         mapsUrl: input.mapsUrl || '',
@@ -254,6 +272,12 @@ export async function fetchPlaceAutoFill(
         locationHint: input.locationHint || '',
         descriptionHint: input.descriptionHint || '',
         knownRegions: input.knownRegions || [],
+        ...(typeof input.userLat === 'number' &&
+        Number.isFinite(input.userLat) &&
+        typeof input.userLng === 'number' &&
+        Number.isFinite(input.userLng)
+          ? { userLat: input.userLat, userLng: input.userLng }
+          : {}),
       }),
       signal,
     });
@@ -278,14 +302,6 @@ export async function fetchPlaceAutoFill(
     }
 
     if (!payload.found) {
-      if (clientAutoFillCache.size >= CLIENT_AUTOFILL_CACHE_MAX) {
-        const oldestKey = clientAutoFillCache.keys().next().value;
-        if (oldestKey !== undefined) clientAutoFillCache.delete(oldestKey);
-      }
-      clientAutoFillCache.set(cacheKey, {
-        expiresAt: Date.now() + CLIENT_AUTOFILL_CACHE_TTL_MS,
-        result: empty,
-      });
       return empty;
     }
 
@@ -370,8 +386,14 @@ export async function fetchNearbyPlaces(
       params.set('q', query);
     }
 
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     const response = await fetch(`/api/resolve?${params.toString()}`, {
       signal,
+      headers,
       cache: 'default',
     });
     if (signal?.aborted) return empty;

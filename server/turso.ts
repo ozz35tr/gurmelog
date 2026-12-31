@@ -7,7 +7,7 @@ import {
   normalizePhotoList,
 } from './validators.js';
 
-const CURRENT_SCHEMA_VERSION = '2026-12-24-v7';
+const CURRENT_SCHEMA_VERSION = '2026-12-29-v8';
 export const LEGACY_OZAN_UIDS_META_KEY = 'legacy_ozan_uids_consolidated_v1';
 
 const MAX_READ_RETRIES = 3;
@@ -279,6 +279,17 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_place_favorites_user_place ON place_favorites(user_id, place_id)`,
   `DROP INDEX IF EXISTS idx_place_favorites_user`,
+  `CREATE TABLE IF NOT EXISTS place_visits (
+    place_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    visit_count INTEGER NOT NULL DEFAULT 1,
+    last_visited_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (place_id, user_id),
+    FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_place_visits_user_place ON place_visits(user_id, place_id)`,
   `CREATE TABLE IF NOT EXISTS review_likes (
     review_id TEXT NOT NULL,
     place_id TEXT NOT NULL,

@@ -14,6 +14,7 @@ import {
   handleReviewsDispatch,
   handleSitemap,
   handleUpload,
+  handleVisits,
   handleWishlist,
 } from './server/apiHandlers.js';
 import {
@@ -80,6 +81,7 @@ async function startServer() {
   app.all('/api/reviews', (req, res) => void handleReviewsDispatch(req, res));
   app.all('/api/admin', (req, res) => void handleAdminDispatch(req, res));
   app.all('/api/favorites', (req, res) => void handleFavorites(req, res));
+  app.all('/api/visits', (req, res) => void handleVisits(req, res));
   app.all('/api/review-likes', (req, res) => void handleReviewLikes(req, res));
   app.all('/api/wishlist', (req, res) => void handleWishlist(req, res));
   app.all('/api/migrate', (req, res) => void handleMigrate(req, res));

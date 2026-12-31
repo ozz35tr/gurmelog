@@ -36,6 +36,7 @@ import {
   getPublicPlacesData,
   getUserBootstrapState,
   importBackupData,
+  incrementPlaceVisit,
   listEditSuggestions,
   listPlacesMissingPhone,
   migrateChunkToTurso,
@@ -90,6 +91,7 @@ export async function handleBootstrap(req: UnifiedRequest, res: UnifiedResponse)
             myFavoritePlaceIds: [],
             myReviewedPlaceIds: [],
             myLikedReviewKeys: [],
+            myPlaceVisits: {},
             isAdmin: false,
           },
           {
@@ -398,6 +400,41 @@ export async function handleFavorites(req: UnifiedRequest, res: UnifiedResponse)
   }
 }
 
+export async function handleVisits(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
+  if (req.method !== 'POST') {
+    methodNotAllowed(res);
+    return;
+  }
+  try {
+    const actor = await requireVerifiedActor(req);
+    const body = await readJsonBody<{ placeId?: unknown }>(req);
+    const result = await incrementPlaceVisit(
+      actor.uid,
+      typeof body.placeId === 'string' ? body.placeId : ''
+    );
+    if (!result.ok) {
+      res.setHeader('Retry-After', String(Math.ceil(result.retryAfterMs / 1000)));
+      sendJson(res, 429, {
+        error: result.error,
+        placeId: result.placeId,
+        count: result.count,
+        lastVisitedAt: result.lastVisitedAt,
+        nextAllowedAt: result.nextAllowedAt,
+        retryAfterMs: result.retryAfterMs,
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      placeId: result.placeId,
+      count: result.count,
+      lastVisitedAt: result.lastVisitedAt,
+      nextAllowedAt: result.nextAllowedAt,
+    });
+  } catch (err) {
+    handleApiError(res, err, 'Gidilme sayısı güncellenemedi.');
+  }
+}
+
 export async function handleReviewLikes(req: UnifiedRequest, res: UnifiedResponse): Promise<void> {
   if (req.method !== 'POST') {
     methodNotAllowed(res);
@@ -472,6 +509,9 @@ export async function handleMigrate(req: UnifiedRequest, res: UnifiedResponse): 
 
     if (req.method === 'POST') {
       const actor = await requireVerifiedActor(req);
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Firestore aktarım işlemi için yönetici yetkisi gerekiyor.');
+      }
       const body = await readJsonBody<MigrationChunkInput>(req, LARGE_BODY_LIMIT);
       const result = await migrateChunkToTurso(actor.uid, actor.authorName, body);
       sendJson(res, 200, result);
@@ -498,6 +538,9 @@ export async function handleBackup(req: UnifiedRequest, res: UnifiedResponse): P
 
     if (req.method === 'POST') {
       const actor = await requireVerifiedActor(req);
+      if (!actor.isAdmin) {
+        throw new HttpError(403, 'Yedek yükleme işlemi için yönetici yetkisi gerekiyor.');
+      }
       const body = await readJsonBody<{ places?: unknown; reviews?: unknown }>(
         req,
         LARGE_BODY_LIMIT
@@ -547,6 +590,10 @@ export async function handleReviewsDispatch(
   const fn = getQueryParam(req, 'fn').trim().toLowerCase();
   if (fn === 'favorites') {
     await handleFavorites(req, res);
+    return;
+  }
+  if (fn === 'visits') {
+    await handleVisits(req, res);
     return;
   }
   if (fn === 'review-likes') {

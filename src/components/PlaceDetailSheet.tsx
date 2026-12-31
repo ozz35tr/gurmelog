@@ -61,6 +61,7 @@ import {
   adminMergePlaces,
   adminUpdatePlace,
   deleteReview,
+  formatVisitCooldownRemaining,
   isLocalDeviceRecord,
   markPlaceAsWishlist,
   removePlace,
@@ -71,7 +72,9 @@ import {
   updatePlaceMetadata,
   updatePromoUrl,
   updateReview,
+  VISIT_COOLDOWN_MS,
   type CloudActor,
+  type PlaceVisitEntry,
 } from '../lib/placeRepository';
 import {
   fetchEditSuggestions,
@@ -109,12 +112,16 @@ interface PlaceDetailSheetProps {
   allPlaces?: PlaceItem[];
   isInUserWishlist?: boolean;
   isFavorited?: boolean;
+  isMyVisited?: boolean;
+  visitEntry?: PlaceVisitEntry;
+  cooldownNowMs?: number;
   initialShowReviewForm?: boolean;
   initialReviewRating?: 1 | 2 | 3 | 4 | 5;
   initialReviewPriceRating?: 1 | 2 | 3 | 4 | 5;
   initialReviewComment?: string;
   onToggleUserWishlist?: (place: PlaceItem) => Promise<void> | void;
   onToggleFavorite?: (place: PlaceItem) => Promise<void> | void;
+  onIncrementVisit?: (place: PlaceItem) => Promise<void> | void;
   onRevertedToWishlist?: (place: PlaceItem) => void;
   onMerged?: (targetPlace: PlaceItem | null) => void;
   onFavoritesCleared?: (place: PlaceItem, clearedCount: number) => void;
@@ -145,12 +152,16 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   allPlaces = [],
   isInUserWishlist = false,
   isFavorited = false,
+  isMyVisited = false,
+  visitEntry,
+  cooldownNowMs,
   initialShowReviewForm = false,
   initialReviewRating = 5,
   initialReviewPriceRating = 3,
   initialReviewComment = '',
   onToggleUserWishlist,
   onToggleFavorite,
+  onIncrementVisit,
   onRevertedToWishlist,
   onMerged,
   onFavoritesCleared,
@@ -4293,6 +4304,42 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       <span>{isFavorited ? 'Favorimde' : 'Favoriye Ekle'}</span>
                     </button>
                   )}
+                  {!isUnreviewed && actor && isMyVisited && onIncrementVisit && (() => {
+                    const visitCount = Math.max(1, visitEntry?.count ?? 1);
+                    const nowForCooldown = cooldownNowMs ?? Date.now();
+                    const remainingMs =
+                      visitEntry && visitEntry.lastVisitedAt > 0
+                        ? Math.max(0, visitEntry.lastVisitedAt + VISIT_COOLDOWN_MS - nowForCooldown)
+                        : 0;
+                    const isOnCooldown = remainingMs > 0;
+                    const cooldownLabel = isOnCooldown ? formatVisitCooldownRemaining(remainingMs) : '';
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void onIncrementVisit(place)}
+                        title={
+                          isOnCooldown
+                            ? `${visitCount} kez gidildi · ${cooldownLabel} sonra tekrar artırılabilir`
+                            : `${visitCount} kez gidildi · +1 eklemek için dokunun`
+                        }
+                        aria-label={
+                          isOnCooldown
+                            ? `${place.name} gidilme sayısı ${visitCount}. ${cooldownLabel} sonra tekrar artırılabilir.`
+                            : `${place.name} gidilme sayısını artır (şu an ${visitCount})`
+                        }
+                        aria-disabled={isOnCooldown}
+                        className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                          isOnCooldown
+                            ? 'bg-sky-500/5 dark:bg-sky-500/10 border-sky-300/45 dark:border-sky-400/25 text-sky-700/65 dark:text-sky-300/65'
+                            : 'bg-sky-500/10 dark:bg-sky-500/15 border-sky-300/80 dark:border-sky-400/40 text-sky-700 dark:text-sky-200 hover:bg-sky-500/20 active:scale-95'
+                        }`}
+                      >
+                        <span className="font-mono">{visitCount}×</span>
+                        <span>gidildi</span>
+                        {!isOnCooldown && <Plus className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })()}
                   {!isUnreviewed && (place.favoriteCount ?? 0) > 0 && (
                     isAdmin ? (
                       <button

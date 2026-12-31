@@ -44,7 +44,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com; script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com https://maps.googleapis.com https://*.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://media.gurmelog.com https://*.r2.dev https://*.public.blob.vercel-storage.com https://fonts.googleapis.com https://fonts.gstatic.com https://accounts.google.com https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://*.firebaseio.com https://my-project-1520322965491.firebaseapp.com https://nominatim.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://tiles.openfreemap.org; frame-src 'self' https://accounts.google.com https://my-project-1520322965491.firebaseapp.com https://www.google.com; worker-src 'self' blob:; manifest-src 'self'"
+          "value": "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://accounts.google.com https://apis.google.com https://maps.googleapis.com https://*.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: data: https://media.gurmelog.com https://*.r2.dev https://*.public.blob.vercel-storage.com https://fonts.googleapis.com https://fonts.gstatic.com https://accounts.google.com https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.firebaseio.com https://my-project-1520322965491.firebaseapp.com https://nominatim.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://tiles.openfreemap.org; frame-src 'self' https://accounts.google.com https://my-project-1520322965491.firebaseapp.com https://www.google.com; worker-src 'self' blob:; manifest-src 'self'"
         }
       ]
     },
@@ -133,6 +133,10 @@
     {
       "source": "/api/favorites",
       "destination": "/api/reviews?fn=favorites"
+    },
+    {
+      "source": "/api/visits",
+      "destination": "/api/reviews?fn=visits"
     },
     {
       "source": "/api/review-likes",

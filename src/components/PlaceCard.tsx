@@ -11,6 +11,7 @@ import {
   Heart,
   MapPin,
   Phone,
+  Plus,
   Receipt,
   Share2,
   Star,
@@ -25,7 +26,13 @@ import { PromoPlatformIcon } from './PromoPlatformIcon';
 import { ResilientImage } from './ResilientImage';
 import { StatusRibbonBadge, type StatusRibbonVariant } from './StatusRibbonBadge';
 import { formatDistanceLabel, getPromoPlatformLabel, maskAuthorName } from '../lib/mapsLink';
-import { isLocalDeviceRecord, type CloudActor } from '../lib/placeRepository';
+import {
+  formatVisitCooldownRemaining,
+  isLocalDeviceRecord,
+  VISIT_COOLDOWN_MS,
+  type CloudActor,
+  type PlaceVisitEntry,
+} from '../lib/placeRepository';
 import {
   getCategoryLabel,
   getTelHref,
@@ -42,11 +49,14 @@ export interface PlaceCardProps {
   isMyReviewed: boolean;
   isMarkedWishlist: boolean;
   isFavorited: boolean;
+  visitEntry?: PlaceVisitEntry;
+  cooldownNowMs?: number;
   compact?: boolean;
   prioritizeImage?: boolean;
   onOpenDetail: (place: PlaceItem, options?: { openReviewForm?: boolean }) => void;
   onToggleWishlist: (place: PlaceItem) => void;
   onToggleFavorite: (place: PlaceItem) => void;
+  onIncrementVisit?: (place: PlaceItem) => void;
   onShare: (place: PlaceItem) => void;
   onDelete: (placeId: string, isWishlist: boolean) => void;
 }
@@ -118,11 +128,14 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   isMyReviewed,
   isMarkedWishlist,
   isFavorited,
+  visitEntry,
+  cooldownNowMs,
   compact = false,
   prioritizeImage = false,
   onOpenDetail,
   onToggleWishlist,
   onToggleFavorite,
+  onIncrementVisit,
   onShare,
   onDelete,
 }) => {
@@ -194,6 +207,23 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
       : visualTone === 'visited'
         ? 'Gidildi'
         : '';
+
+  const visitCount = Math.max(1, visitEntry?.count ?? 1);
+  const nowForCooldown = cooldownNowMs ?? Date.now();
+  const remainingVisitCooldownMs =
+    visitEntry && visitEntry.lastVisitedAt > 0
+      ? Math.max(0, visitEntry.lastVisitedAt + VISIT_COOLDOWN_MS - nowForCooldown)
+      : 0;
+  const isVisitOnCooldown = remainingVisitCooldownMs > 0;
+  const visitCooldownLabel = isVisitOnCooldown
+    ? formatVisitCooldownRemaining(remainingVisitCooldownMs)
+    : '';
+  const visitTooltip = isVisitOnCooldown
+    ? `${visitCount} kez gidildi · ${visitCooldownLabel} sonra tekrar artırılabilir`
+    : `${visitCount} kez gidildi · +1 eklemek için dokunun`;
+  const visitAriaLabel = isVisitOnCooldown
+    ? `${place.name} gidilme sayısı ${visitCount}. ${visitCooldownLabel} sonra tekrar artırılabilir.`
+    : `${place.name} gidilme sayısını artır (şu an ${visitCount})`;
 
   const stampVariant: StatusRibbonVariant =
     visualTone === 'visited'
@@ -275,6 +305,29 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                   <>
                     <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
                     <PriceRatingDisplay rating={place.avgPriceRating || 0} size="sm" />
+                  </>
+                )}
+                {isMyReviewed && actor && onIncrementVisit && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">·</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onIncrementVisit(place);
+                      }}
+                      title={visitTooltip}
+                      aria-label={visitAriaLabel}
+                      aria-disabled={isVisitOnCooldown}
+                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-semibold tabular-nums leading-none whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                        isVisitOnCooldown
+                          ? 'border-sky-300/45 dark:border-sky-400/25 bg-sky-500/5 text-sky-700/65 dark:text-sky-300/65 opacity-75'
+                          : 'border-sky-300/70 dark:border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-200 active:scale-90'
+                      }`}
+                    >
+                      <span>{visitCount}×</span>
+                      {!isVisitOnCooldown && <Plus className="w-2.5 h-2.5 shrink-0 stroke-[2.75]" />}
+                    </button>
                   </>
                 )}
                 {place.cuisineTypes.length > 0 && (
@@ -504,6 +557,26 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             {visualTone !== 'neutral' ? (
               <>
                 <span className="whitespace-nowrap">{statusLabel}</span>
+                {visualTone === 'visited' && actor && onIncrementVisit && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onIncrementVisit(place);
+                    }}
+                    title={visitTooltip}
+                    aria-label={visitAriaLabel}
+                    aria-disabled={isVisitOnCooldown}
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[10px] sm:text-[11px] font-mono font-semibold tabular-nums leading-none whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                      isVisitOnCooldown
+                        ? 'border-sky-300/45 dark:border-sky-400/25 bg-sky-500/5 text-sky-700/65 dark:text-sky-300/65 opacity-75'
+                        : 'border-sky-300/70 dark:border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-200 active:scale-90'
+                    }`}
+                  >
+                    <span>{visitCount}×</span>
+                    {!isVisitOnCooldown && <Plus className="w-2.5 h-2.5 shrink-0 stroke-[2.75]" />}
+                  </button>
+                )}
                 {visualTone === 'visited' && isFavorited && (
                   <>
                     <span className="text-slate-400 dark:text-zinc-500 font-normal" aria-hidden="true">

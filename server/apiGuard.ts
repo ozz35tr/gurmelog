@@ -78,11 +78,18 @@ export function extractCallerKey(req?: UnifiedRequest | null, actorUid?: string 
   }
   if (!req) return 'anon:internal';
 
-  const fwd = req.headers?.['x-forwarded-for'];
-  const fwdStr = Array.isArray(fwd) ? fwd[0] : fwd;
-  if (typeof fwdStr === 'string' && fwdStr.trim().length > 0) {
-    const firstIp = fwdStr.split(',')[0].trim();
+  // Prefer platform-set edge IP headers that clients cannot spoof directly.
+  const vercelFwd = req.headers?.['x-vercel-forwarded-for'];
+  const vercelFwdStr = Array.isArray(vercelFwd) ? vercelFwd[0] : vercelFwd;
+  if (typeof vercelFwdStr === 'string' && vercelFwdStr.trim().length > 0) {
+    const firstIp = vercelFwdStr.split(',')[0].trim();
     if (firstIp) return `ip:${firstIp.slice(0, 64)}`;
+  }
+
+  const cfIp = req.headers?.['cf-connecting-ip'];
+  const cfIpStr = Array.isArray(cfIp) ? cfIp[0] : cfIp;
+  if (typeof cfIpStr === 'string' && cfIpStr.trim().length > 0) {
+    return `ip:${cfIpStr.trim().slice(0, 64)}`;
   }
 
   const realIp = req.headers?.['x-real-ip'];
@@ -94,6 +101,17 @@ export function extractCallerKey(req?: UnifiedRequest | null, actorUid?: string 
   const remoteAddr = req.socket?.remoteAddress;
   if (typeof remoteAddr === 'string' && remoteAddr.trim().length > 0) {
     return `ip:${remoteAddr.trim().slice(0, 64)}`;
+  }
+
+  const fwd = req.headers?.['x-forwarded-for'];
+  const fwdStr = Array.isArray(fwd) ? fwd[0] : fwd;
+  if (typeof fwdStr === 'string' && fwdStr.trim().length > 0) {
+    const parts = fwdStr
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const edgeIp = parts[parts.length - 1];
+    if (edgeIp) return `ip:${edgeIp.slice(0, 64)}`;
   }
 
   const bearer = getBearerToken(req);

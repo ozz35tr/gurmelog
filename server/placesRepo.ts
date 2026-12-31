@@ -971,8 +971,10 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
                   (SELECT COUNT(*) FROM reviews WHERE owner_id IN (${placeholders})) +
                   (SELECT COUNT(*) FROM user_wishlist WHERE user_id IN (${placeholders}) OR owner_id IN (${placeholders}) OR cover_image_owner_id IN (${placeholders}) OR maps_url_owner_id IN (${placeholders}) OR promo_url_owner_id IN (${placeholders})) +
                   (SELECT COUNT(*) FROM place_favorites WHERE user_id IN (${placeholders})) +
+                  (SELECT COUNT(*) FROM place_visits WHERE user_id IN (${placeholders})) +
                   (SELECT COUNT(*) FROM review_likes WHERE user_id IN (${placeholders})) AS total`,
           args: [
+            ...legacyArgs,
             ...legacyArgs,
             ...legacyArgs,
             ...legacyArgs,
@@ -1048,6 +1050,17 @@ async function ensureLegacyOwnerUidsConsolidated(client: Client): Promise<void> 
             },
             {
               sql: `DELETE FROM place_favorites WHERE user_id IN (${placeholders})`,
+              args: legacyArgs,
+            },
+            {
+              sql: `INSERT OR IGNORE INTO place_visits (place_id, user_id, visit_count, last_visited_at, created_at, updated_at)
+                    SELECT place_id, ?, visit_count, last_visited_at, created_at, updated_at
+                    FROM place_visits
+                    WHERE user_id IN (${placeholders})`,
+              args: [OZAN_PRIMARY_UID, ...legacyArgs],
+            },
+            {
+              sql: `DELETE FROM place_visits WHERE user_id IN (${placeholders})`,
               args: legacyArgs,
             },
             {
@@ -1181,12 +1194,18 @@ async function recordAdminAuditLog(
   });
 }
 
+export interface PlaceVisitEntry {
+  count: number;
+  lastVisitedAt: number;
+}
+
 export interface BootstrapPayload {
   places: PlaceDto[];
   myWishlistPlaces: PlaceDto[];
   myFavoritePlaceIds: string[];
   myReviewedPlaceIds: string[];
   myLikedReviewKeys: string[];
+  myPlaceVisits: Record<string, PlaceVisitEntry>;
   isAdmin: boolean;
 }
 
@@ -1195,6 +1214,7 @@ export interface UserBootstrapState {
   myFavoritePlaceIds: string[];
   myReviewedPlaceIds: string[];
   myLikedReviewKeys: string[];
+  myPlaceVisits: Record<string, PlaceVisitEntry>;
   isAdmin: boolean;
 }
 
@@ -1256,7 +1276,7 @@ export async function getUserBootstrapState(
   const client = await ensureTursoSchema();
   await ensureLegacyOwnerUidsConsolidated(client);
 
-  const [wishlistRes, favRes, reviewedRes, likesRes] = await client.batch(
+  const [wishlistRes, favRes, reviewedRes, likesRes, visitsRes] = await client.batch(
     [
       {
         sql: `SELECT w.user_id, w.place_id, w.owner_id, w.author_name, w.name, w.category, w.category_owner_id,
@@ -1293,6 +1313,10 @@ export async function getUserBootstrapState(
         sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
         args: [userId],
       },
+      {
+        sql: `SELECT place_id, visit_count, last_visited_at FROM place_visits WHERE user_id = ?`,
+        args: [userId],
+      },
     ],
     'read'
   );
@@ -1303,6 +1327,16 @@ export async function getUserBootstrapState(
     if (rawSharedCover) sharedPlaceCoverMap.set(String(row.place_id), rawSharedCover);
   }
 
+  const myPlaceVisits: Record<string, PlaceVisitEntry> = {};
+  for (const row of visitsRes.rows) {
+    const pid = String(row.place_id || '');
+    if (!pid) continue;
+    myPlaceVisits[pid] = {
+      count: Math.max(1, Number(row.visit_count || 1)),
+      lastVisitedAt: Number(row.last_visited_at || 0),
+    };
+  }
+
   return {
     myWishlistPlaces: wishlistRes.rows.map((row) =>
       rowToWishlistPlace(row, { externalizeImages: true, sharedPlaceCoverMap })
@@ -1310,6 +1344,7 @@ export async function getUserBootstrapState(
     myFavoritePlaceIds: favRes.rows.map((r) => String(r.place_id)),
     myReviewedPlaceIds: reviewedRes.rows.map((r) => String(r.place_id)),
     myLikedReviewKeys: likesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+    myPlaceVisits,
     isAdmin: Boolean(isAdmin),
   };
 }
@@ -1336,11 +1371,12 @@ export async function getBootstrapData(
       myFavoritePlaceIds: [],
       myReviewedPlaceIds: [],
       myLikedReviewKeys: [],
+      myPlaceVisits: {},
       isAdmin: false,
     };
   }
 
-  const [placesRes, wishlistRes, favRes, reviewedRes, likesRes] = await client.batch(
+  const [placesRes, wishlistRes, favRes, reviewedRes, likesRes, visitsRes] = await client.batch(
     [
       placesStmt,
       {
@@ -1373,6 +1409,10 @@ export async function getBootstrapData(
         sql: `SELECT place_id, review_id FROM review_likes WHERE user_id = ?`,
         args: [userId],
       },
+      {
+        sql: `SELECT place_id, visit_count, last_visited_at FROM place_visits WHERE user_id = ?`,
+        args: [userId],
+      },
     ],
     'read'
   );
@@ -1383,6 +1423,16 @@ export async function getBootstrapData(
     if (rawCover) sharedPlaceCoverMap.set(String(row.id), rawCover);
   }
 
+  const myPlaceVisits: Record<string, PlaceVisitEntry> = {};
+  for (const row of visitsRes.rows) {
+    const pid = String(row.place_id || '');
+    if (!pid) continue;
+    myPlaceVisits[pid] = {
+      count: Math.max(1, Number(row.visit_count || 1)),
+      lastVisitedAt: Number(row.last_visited_at || 0),
+    };
+  }
+
   return {
     places: placesRes.rows.map((row) => rowToPlace(row, undefined, { externalizeImages: true })),
     myWishlistPlaces: wishlistRes.rows.map((row) =>
@@ -1391,6 +1441,7 @@ export async function getBootstrapData(
     myFavoritePlaceIds: favRes.rows.map((r) => String(r.place_id)),
     myReviewedPlaceIds: reviewedRes.rows.map((r) => String(r.place_id)),
     myLikedReviewKeys: likesRes.rows.map((r) => `${String(r.place_id)}:${String(r.review_id)}`),
+    myPlaceVisits,
     isAdmin: Boolean(isAdmin),
   };
 }
@@ -1957,6 +2008,17 @@ async function mergePlacesAsAdmin(
     },
     {
       sql: `DELETE FROM place_favorites WHERE place_id = ?`,
+      args: [sourcePlaceId],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO place_visits (place_id, user_id, visit_count, last_visited_at, created_at, updated_at)
+            SELECT ?, user_id, visit_count, last_visited_at, created_at, updated_at
+            FROM place_visits
+            WHERE place_id = ?`,
+      args: [targetPlaceId, sourcePlaceId],
+    },
+    {
+      sql: `DELETE FROM place_visits WHERE place_id = ?`,
       args: [sourcePlaceId],
     },
     {
@@ -3359,6 +3421,7 @@ export async function deletePlace(
       { sql: `DELETE FROM user_wishlist WHERE place_id = ?`, args: [placeId] },
       { sql: `DELETE FROM review_likes WHERE place_id = ?`, args: [placeId] },
       { sql: `DELETE FROM place_favorites WHERE place_id = ?`, args: [placeId] },
+      { sql: `DELETE FROM place_visits WHERE place_id = ?`, args: [placeId] },
       { sql: `DELETE FROM reviews WHERE place_id = ?`, args: [placeId] },
       { sql: `DELETE FROM places WHERE id = ?`, args: [placeId] }
     );
@@ -3925,6 +3988,116 @@ export async function togglePlaceFavorite(
     favorited: targetFavorited,
     favoriteCount: Number(countRes.rows[0]?.cnt || 0),
     favoriteIds: userFavsRes.rows.map((r) => String(r.place_id)),
+  };
+}
+
+export const VISIT_COOLDOWN_MS = 3 * 60 * 60 * 1000; // 3 saat
+
+function formatServerCooldownRemaining(remainingMs: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours} sa ${minutes} dk`;
+  if (hours > 0) return `${hours} sa`;
+  return `${minutes} dk`;
+}
+
+export async function incrementPlaceVisit(
+  userId: string,
+  placeIdRaw: string
+): Promise<
+  | {
+      ok: true;
+      placeId: string;
+      count: number;
+      lastVisitedAt: number;
+      nextAllowedAt: number;
+    }
+  | {
+      ok: false;
+      status: 429;
+      placeId: string;
+      count: number;
+      lastVisitedAt: number;
+      nextAllowedAt: number;
+      retryAfterMs: number;
+      error: string;
+    }
+> {
+  const client = await ensureTursoSchema();
+  const placeId = assertValidDocId(placeIdRaw, 'mekân');
+
+  const [placeRes, reviewedRes] = await client.batch(
+    [
+      {
+        sql: `SELECT id, owner_id, visit_status, review_count FROM places WHERE id = ?`,
+        args: [placeId],
+      },
+      {
+        sql: `SELECT 1 AS ok FROM reviews WHERE place_id = ? AND owner_id = ? LIMIT 1`,
+        args: [placeId, userId],
+      },
+    ],
+    'read'
+  );
+
+  const placeRow = placeRes.rows[0];
+  if (!placeRow) {
+    throw new HttpError(404, 'Mekân bulunamadı.');
+  }
+
+  const isUnreviewed =
+    (placeRow.visit_status === 'wishlist' || placeRow.visit_status === 'catalog') &&
+    Number(placeRow.review_count || 0) === 0;
+  const isUserVisited =
+    (String(placeRow.owner_id || '') === userId && placeRow.visit_status === 'visited') ||
+    reviewedRes.rows.length > 0;
+
+  if (isUnreviewed || !isUserVisited) {
+    throw new HttpError(400, 'Gidilme sayacı yalnızca gidilen mekânlar için artırılabilir.');
+  }
+
+  const nowMs = Date.now();
+  const writeRes = await client.execute({
+    sql: `INSERT INTO place_visits (place_id, user_id, visit_count, last_visited_at, created_at, updated_at)
+          VALUES (?, ?, 2, ?, ?, ?)
+          ON CONFLICT(place_id, user_id) DO UPDATE SET
+            visit_count = place_visits.visit_count + 1,
+            last_visited_at = excluded.last_visited_at,
+            updated_at = excluded.updated_at
+          WHERE (? - place_visits.last_visited_at) >= ?`,
+    args: [placeId, userId, nowMs, nowMs, nowMs, nowMs, VISIT_COOLDOWN_MS],
+  });
+
+  const currentRes = await client.execute({
+    sql: `SELECT visit_count, last_visited_at FROM place_visits WHERE place_id = ? AND user_id = ?`,
+    args: [placeId, userId],
+  });
+  const currentRow = currentRes.rows[0];
+  const count = Math.max(1, Number(currentRow?.visit_count ?? 2));
+  const lastVisitedAt = Number(currentRow?.last_visited_at ?? nowMs);
+  const nextAllowedAt = lastVisitedAt + VISIT_COOLDOWN_MS;
+
+  if (Number(writeRes.rowsAffected || 0) === 0) {
+    const retryAfterMs = Math.max(1000, nextAllowedAt - nowMs);
+    return {
+      ok: false,
+      status: 429,
+      placeId,
+      count,
+      lastVisitedAt,
+      nextAllowedAt,
+      retryAfterMs,
+      error: `Gidilme sayacı ${formatServerCooldownRemaining(retryAfterMs)} sonra tekrar artırılabilir.`,
+    };
+  }
+
+  return {
+    ok: true,
+    placeId,
+    count,
+    lastVisitedAt,
+    nextAllowedAt,
   };
 }
 
@@ -4813,8 +4986,10 @@ export async function importBackupData(
   places: Array<Record<string, unknown>>,
   reviews: Array<Record<string, unknown>>
 ): Promise<number> {
+  const boundedPlaces = places.slice(0, 250);
+  const boundedReviews = reviews.slice(0, 1000);
   const reviewsByPlace = new Map<string, Array<Record<string, unknown>>>();
-  for (const r of reviews) {
+  for (const r of boundedReviews) {
     if (r && typeof r.placeId === 'string' && typeof r.comment === 'string') {
       const list = reviewsByPlace.get(r.placeId) || [];
       list.push(r);
@@ -4823,7 +4998,7 @@ export async function importBackupData(
   }
 
   let imported = 0;
-  for (const p of places) {
+  for (const p of boundedPlaces) {
     if (!p || typeof p.name !== 'string' || p.name.trim().length < SERVER_LIMITS.NAME_MIN) continue;
     const oldId = typeof p.id === 'string' ? p.id : '';
     const related = reviewsByPlace.get(oldId) || [];
