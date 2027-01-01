@@ -389,7 +389,8 @@ export async function resolveGoogleMapsLink(
 
   const hintName = hints?.name?.trim().slice(0, 120) || '';
   const hintArea = hints?.locationArea?.trim().slice(0, 80) || '';
-  const cacheKey = `${url}|${hintName.toLocaleLowerCase('tr')}|${hintArea.toLocaleLowerCase('tr')}`;
+  const authScope = auth.currentUser?.uid || 'anon';
+  const cacheKey = `${authScope}|${url}|${hintName.toLocaleLowerCase('tr')}|${hintArea.toLocaleLowerCase('tr')}`;
   const cached = mapsResolveCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value;

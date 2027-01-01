@@ -923,12 +923,36 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
       if (!result.found || result.candidates.length === 0) {
         if (params.manual) {
-          setAutoFillInfo({
-            filledLabels: [],
-            noteSnippet: '',
-            sourceLabel: resolvedSourceLabel,
-            error: 'Bu mekân için eşleşen sonuç bulunamadı. Alanları alttaki Düzenle bölümünden elle tamamlayabilirsiniz.',
-          });
+          const current = latestFormRef.current;
+          const alreadyResolvedFromMaps =
+            (params.source === 'maps' || Boolean(cleanMaps)) &&
+            current.name.trim().length >= 2 &&
+            Boolean(
+              current.locationArea.trim() ||
+                (current.coords.lat !== null && current.coords.lng !== null) ||
+                current.phone.trim() ||
+                current.photos.length > 0
+            );
+          if (alreadyResolvedFromMaps) {
+            const existingFilledLabels = [
+              current.name.trim() ? 'Mekân Adı' : '',
+              current.locationArea.trim() ? 'Bölge' : '',
+              current.phone.trim() ? 'Telefon' : '',
+              current.photos.length > 0 ? 'Fotoğraf' : '',
+            ].filter(Boolean);
+            setAutoFillInfo({
+              filledLabels: existingFilledLabels,
+              noteSnippet: '',
+              sourceLabel: 'Google Haritalar',
+            });
+          } else {
+            setAutoFillInfo({
+              filledLabels: [],
+              noteSnippet: '',
+              sourceLabel: resolvedSourceLabel,
+              error: 'Bu mekân için eşleşen sonuç bulunamadı. Alanları alttaki Düzenle bölümünden elle tamamlayabilirsiniz.',
+            });
+          }
         }
         return;
       }
@@ -1501,7 +1525,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
               ? 'promo'
               : 'name',
       nameHint: activeName,
-      mapsUrl: cleanMapsUrl || undefined,
+      mapsUrl: resolvedMapsUrl || cleanMapsUrl || undefined,
       promoUrl: parsedPromo.url || undefined,
       locationHint: locationArea.trim() || undefined,
       manual: true,

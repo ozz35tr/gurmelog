@@ -238,6 +238,32 @@ function extractMetaTag(html: string, property: string): string {
   return reverseMatch?.[1] ? decodeHtmlEntities(reverseMatch[1].trim()) : '';
 }
 
+function sanitizeMapsOgDescription(raw: string): string {
+  if (!raw) return '';
+  const cleaned = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (!cleaned || /Find local businesses/i.test(cleaned) || /Yerel işletmeleri/i.test(cleaned)) {
+    return '';
+  }
+  const parts = cleaned
+    .split(/\s*[·•|]\s*/u)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const meaningful = parts.filter((part) => {
+    if (/^[★☆⭐\d.,\s()]+$/u.test(part)) return false;
+    if (/^[₺$€£+\-\s]+$/u.test(part)) return false;
+    if (
+      /^(restoran|restaurant|lokanta|esnaf lokantası|kafe|cafe|pastane|fırın|bakery|bar|pub|bistro|büfe|fast food|yemek|yiyecek|içecek|kahveci|kebapçı|köfteci|pideci|tatlıcı|kasap|şarküteri|hamburger|burger)$/i.test(
+        part
+      )
+    ) {
+      return false;
+    }
+    return part.length >= 2;
+  });
+  const candidate = (meaningful.join(', ') || parts[parts.length - 1] || '').trim();
+  return candidate.replace(/^★+\s*[\d.,]+\s*·?\s*/u, '').slice(0, 140);
+}
+
 function parseDetailsFromUrl(
   urlStr: string,
   depth = 0
@@ -776,8 +802,8 @@ export async function handleResolveMapsLink(
         name = cleanOgTitle;
       }
 
-      if (ogDesc && !/Find local businesses/i.test(ogDesc) && !/Yerel işletmeleri/i.test(ogDesc)) {
-        address = ogDesc.replace(/^★+\s*[\d.,]+\s*·\s*/u, '').trim();
+      if (ogDesc) {
+        address = sanitizeMapsOgDescription(ogDesc);
       }
     }
 
@@ -785,7 +811,8 @@ export async function handleResolveMapsLink(
     let photoFromOgImage = false;
     let phone = '';
     if (finalHtml) {
-      const ogImage = extractMetaTag(finalHtml, 'og:image');
+      const rawOgImage = extractMetaTag(finalHtml, 'og:image');
+      const ogImage = rawOgImage.startsWith('//') ? `https:${rawOgImage}` : rawOgImage;
       if (ogImage) {
         photoDataUrl = await fetchAndEncodeGooglePhotoUrl(ogImage);
         photoFromOgImage = Boolean(photoDataUrl);
@@ -830,6 +857,7 @@ export async function handleResolveMapsLink(
             pageSize: missingCoords ? 5 : 1,
             // Zero extra photo quota: if og:image already succeeded, still return ranked photoCandidates without downloading a second photo
             skipInitialPhotoFetch: Boolean(photoDataUrl),
+            skipCooldownOnFallbackKey: usingClientFallbackKey,
           });
           if (placesLookup.ok && placesLookup.candidates.length > 0) {
             const matchedCandidate = missingCoords
@@ -1135,8 +1163,8 @@ function isAllowedGooglePhotoHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return (
     host === 'streetviewpixels-pa.googleapis.com' ||
-    /^lh[3-6]\.googleusercontent\.com$/.test(host) ||
-    /^geo\d\.ggpht\.com$/.test(host)
+    /^lh\d+\.googleusercontent\.com$/.test(host) ||
+    /^(?:geo|lh)\d+\.ggpht\.com$/.test(host)
   );
 }
 
@@ -1158,7 +1186,9 @@ function isSafeGooglePhotoUrl(parsed: URL): boolean {
 
 async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
   try {
-    let currentUrl = new URL(rawUrl.trim());
+    const normalized = rawUrl.trim();
+    const withScheme = normalized.startsWith('//') ? `https:${normalized}` : normalized;
+    let currentUrl = new URL(withScheme);
     if (!isSafeGooglePhotoUrl(currentUrl)) return '';
 
     let response: Response | null = null;
@@ -1166,7 +1196,12 @@ async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
       const candidateRes = await fetch(currentUrl.toString(), {
         method: 'GET',
         redirect: 'manual',
-        signal: AbortSignal.timeout(4500),
+        headers: {
+          Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+        signal: AbortSignal.timeout(6000),
       });
       if (candidateRes.status >= 300 && candidateRes.status < 400) {
         const location = candidateRes.headers.get('location');
@@ -1184,7 +1219,7 @@ async function fetchAndEncodeGooglePhotoUrl(rawUrl: string): Promise<string> {
     const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') return '';
     const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.byteLength < 2500 || buffer.byteLength > 550000) return '';
+    if (buffer.byteLength < 2500 || buffer.byteLength > 1_800_000) return '';
     return `data:${contentType};base64,${buffer.toString('base64')}`;
   } catch {
     return '';
@@ -1262,7 +1297,8 @@ interface GooglePlacePhotoFetchResult {
 
 async function fetchGooglePlacePhotoWithQuota(
   photoResourceName: string,
-  apiKey: string
+  apiKey: string,
+  options?: { skipCooldownOnFallbackKey?: boolean }
 ): Promise<GooglePlacePhotoFetchResult> {
   if (isZeroGoogleMode()) {
     return {
@@ -1315,14 +1351,17 @@ async function fetchGooglePlacePhotoWithQuota(
           'X-Goog-Api-Key': apiKey,
           'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
         },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(5500),
       }
     );
     if (!mediaMetaRes.ok) {
       if (mediaMetaRes.status === 403 || mediaMetaRes.status === 429 || mediaMetaRes.status >= 500) {
         await releaseMeteredApiQuota('google_places_photo', quota.monthKey, quota.dayKey);
       }
-      if (mediaMetaRes.status === 429 || mediaMetaRes.status === 403) {
+      if (
+        !options?.skipCooldownOnFallbackKey &&
+        (mediaMetaRes.status === 429 || mediaMetaRes.status === 403)
+      ) {
         googlePlacesCooldownUntil =
           Date.now() +
           (mediaMetaRes.status === 403
@@ -1752,6 +1791,7 @@ async function searchPlacesWithGooglePlacesApi(params: {
   includeRatings?: boolean;
   skipPhotos?: boolean;
   skipInitialPhotoFetch?: boolean;
+  skipCooldownOnFallbackKey?: boolean;
 }): Promise<{
   ok: boolean;
   status: number;
@@ -1893,9 +1933,22 @@ async function searchPlacesWithGooglePlacesApi(params: {
       if (ranked.length > 0) {
         photoCandidates = ranked;
         if (!params.skipInitialPhotoFetch && i === 0) {
-          const encoded = await fetchGooglePlacePhotoDataUrl(ranked[0], params.apiKey);
-          if (encoded) {
-            photoDataUrl = encoded;
+          const firstPhoto = await fetchGooglePlacePhotoWithQuota(ranked[0], params.apiKey, {
+            skipCooldownOnFallbackKey: params.skipCooldownOnFallbackKey,
+          });
+          if (firstPhoto.dataUrl) {
+            photoDataUrl = firstPhoto.dataUrl;
+          } else if (
+            ranked.length > 1 &&
+            !firstPhoto.quotaDenied &&
+            (firstPhoto.status === 404 || firstPhoto.status === 422)
+          ) {
+            const secondPhoto = await fetchGooglePlacePhotoWithQuota(ranked[1], params.apiKey, {
+              skipCooldownOnFallbackKey: params.skipCooldownOnFallbackKey,
+            });
+            if (secondPhoto.dataUrl) {
+              photoDataUrl = secondPhoto.dataUrl;
+            }
           }
         }
       }
@@ -2484,8 +2537,8 @@ async function unwrapGoogleMapsUrlQuick(rawUrl: string): Promise<{
       name = cleanOgTitle;
     }
     const ogDesc = extractMetaTag(finalHtml, 'og:description');
-    if (ogDesc && !/Find local businesses/i.test(ogDesc) && !/Yerel işletmeleri/i.test(ogDesc)) {
-      area = ogDesc.replace(/^★+\s*[\d.,]+\s*·\s*/u, '').trim().slice(0, 120);
+    if (ogDesc) {
+      area = sanitizeMapsOgDescription(ogDesc).slice(0, 120);
     }
   }
 
@@ -2608,6 +2661,7 @@ export async function handleAutofillPlace(
       const placesResult = await searchPlacesWithGooglePlacesApi({
         apiKey: googleMapsApiKey,
         textQuery,
+        skipCooldownOnFallbackKey: usingClientFallbackKey,
         ...(effectiveBiasCoords && (Boolean(mapsBiasCoords) || !allowForeignScope)
           ? {
               locationBias: effectiveBiasCoords,
@@ -2641,17 +2695,34 @@ export async function handleAutofillPlace(
           return;
         }
 
-        // Single smart retry on Google Places if a bare name (no food keyword) returned 0 matches
-        if (
+        // Single smart retry on Google Places:
+        // - If locationHint caused 0 results (e.g. noisy Maps og:description), retry with clean place name + locationBias.
+        // - Otherwise, if a bare name (no food keyword) returned 0 matches, retry with "<name> restoran".
+        const cleanRetryName = buildSearchQueryText({
+          nameHint: effectiveNameHint,
+          locationHint: '',
+          mapsUrl,
+        });
+        const shouldRetryNameOnly =
+          Boolean(effectiveLocationHint) &&
+          cleanRetryName.length >= 2 &&
+          foldTurkishText(cleanRetryName) !== foldTurkishText(textQuery);
+        const shouldRetryWithRestoran =
+          !shouldRetryNameOnly &&
           !mapsUrl &&
           effectiveNameHint.length >= 2 &&
-          !OSM_QUERY_HAS_VENUE_KEYWORD_RE.test(foldTurkishText(textQuery))
-        ) {
+          !OSM_QUERY_HAS_VENUE_KEYWORD_RE.test(foldTurkishText(textQuery));
+
+        if (shouldRetryNameOnly || shouldRetryWithRestoran) {
           const retryPlaces = await searchPlacesWithGooglePlacesApi({
             apiKey: googleMapsApiKey,
-            textQuery: `${textQuery} restoran`,
-            ...(validUserCoords && !allowForeignScope
-              ? { locationBias: validUserCoords, radiusMeters: 35000 }
+            textQuery: shouldRetryNameOnly ? cleanRetryName : `${textQuery} restoran`,
+            skipCooldownOnFallbackKey: usingClientFallbackKey,
+            ...(effectiveBiasCoords && (Boolean(mapsBiasCoords) || !allowForeignScope)
+              ? {
+                  locationBias: effectiveBiasCoords,
+                  radiusMeters: mapsBiasCoords ? 3000 : 35000,
+                }
               : {}),
           });
           if (retryPlaces.ok && retryPlaces.candidates.length > 0) {
@@ -2961,12 +3032,36 @@ export async function handleAutofillPlace(
       expandFoodFallback: true,
     });
     nominatimRanOk = osmResult.ok;
-    if (osmResult.ok && osmResult.candidates.length > 0) {
+    let osmCandidates = osmResult.ok ? osmResult.candidates : [];
+
+    if (osmCandidates.length === 0 && effectiveLocationHint) {
+      const nameOnlyQuery = buildSearchQueryText({
+        nameHint: effectiveNameHint,
+        locationHint: '',
+        mapsUrl,
+      });
+      if (
+        nameOnlyQuery.length >= 2 &&
+        foldTurkishText(nameOnlyQuery) !== foldTurkishText(textQuery)
+      ) {
+        const osmRetry = await searchPlacesWithNominatim(nameOnlyQuery, {
+          biasLat: effectiveBiasCoords?.lat,
+          biasLng: effectiveBiasCoords?.lng,
+          expandFoodFallback: true,
+        });
+        nominatimRanOk = nominatimRanOk || osmRetry.ok;
+        if (osmRetry.ok && osmRetry.candidates.length > 0) {
+          osmCandidates = osmRetry.candidates;
+        }
+      }
+    }
+
+    if (osmCandidates.length > 0) {
       const okPayload = {
         found: true,
         provider: 'openstreetmap',
-        candidates: osmResult.candidates,
-        ...osmResult.candidates[0],
+        candidates: osmCandidates,
+        ...osmCandidates[0],
       };
       writeServerAutoFillCache(cacheKey, okPayload);
       sendJson(res, 200, okPayload);

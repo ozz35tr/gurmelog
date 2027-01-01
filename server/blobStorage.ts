@@ -491,19 +491,38 @@ async function putObjectToR2(params: {
   });
 
   if (!response.ok) {
+    let r2Code = '';
+    try {
+      const errText = (await response.text()).slice(0, 1024);
+      const codeMatch = errText.match(/<Code>\s*([A-Za-z0-9_.-]{1,64})\s*<\/Code>/i);
+      if (codeMatch) {
+        r2Code = codeMatch[1];
+      }
+    } catch {
+      // Ignore unreadable error body
+    }
+    console.error('[R2 Upload Error]', {
+      status: response.status,
+      code: r2Code || 'unknown',
+      bucket: cfg.bucketName,
+    });
+    const codeSuffix = r2Code ? ` (${r2Code})` : '';
     if (response.status === 401 || response.status === 403) {
       throw new HttpError(
         503,
-        'Cloudflare R2 erişimi reddedildi. R2 API token yetkilerinin (Object Read & Write) ve anahtar bilgilerinin doğru olduğundan emin olun.'
+        `Cloudflare R2 erişimi reddedildi${codeSuffix}. R2 API token süresini, yetkilerini (Object Read & Write) ve Vercel anahtar bilgilerini kontrol edin.`
       );
     }
     if (response.status === 404) {
       throw new HttpError(
         503,
-        'Cloudflare R2 bucket bulunamadı. R2_BUCKET_NAME ve R2_ACCOUNT_ID değerlerini kontrol edin.'
+        `Cloudflare R2 bucket bulunamadı${codeSuffix}. R2_BUCKET_NAME ve R2_ACCOUNT_ID değerlerini kontrol edin.`
       );
     }
-    throw new HttpError(502, `Görsel Cloudflare R2 deposuna yüklenemedi (${response.status}).`);
+    throw new HttpError(
+      502,
+      `Görsel Cloudflare R2 deposuna yüklenemedi (${response.status}${codeSuffix}).`
+    );
   }
 
   const directMediaUrl = buildPublicR2MediaUrl(objectKey);
