@@ -232,7 +232,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         ? 'wishlist'
         : 'explore';
 
-  const formattedDate = new Date(place.createdAt || place.updatedAt).toLocaleDateString('tr-TR', {
+  const hasRecordedVisitDate =
+    isMyReviewed && Boolean(actor) && Boolean(visitEntry && visitEntry.lastVisitedAt > 0);
+  const displayDateTimestamp = hasRecordedVisitDate
+    ? visitEntry!.lastVisitedAt
+    : place.createdAt || place.updatedAt;
+
+  const formattedDate = new Date(displayDateTimestamp).toLocaleDateString('tr-TR', {
     day: '2-digit',
     month: '2-digit',
     year: '2-digit',
@@ -614,7 +620,10 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               </>
             )}
           </div>
-          <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-400 tabular-nums shrink-0">
+          <span
+            title={hasRecordedVisitDate ? `Son gidilme: ${formattedDate}` : undefined}
+            className="font-mono text-[11px] text-slate-400 dark:text-zinc-400 tabular-nums shrink-0"
+          >
             {formattedDate}
           </span>
         </div>
